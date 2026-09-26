@@ -232,7 +232,7 @@ def _web_js():
     """The ordered browser bundle as served by web/index.html."""
     names = (
         "core.js", "now-playing.js", "catalog.js", "playback.js", "integrations.js",
-        "media.js", "discovery.js", "boot.js",
+        "source-management.js", "media.js", "discovery.js", "boot.js",
     )
     return "\n".join(_src(f"web/js/{name}") for name in names)
 
@@ -247,7 +247,7 @@ def _remote_api():
     names = (
         "remote.zig", "remote_http.zig", "remote_static.zig",
         "remote_status.zig", "remote_library_api.zig", "remote_transfer_api.zig",
-        "remote_plex_api.zig",
+        "remote_plex_api.zig", "remote_custom_sources_api.zig",
     )
     return "\n".join(_src(f"src/services/{name}") for name in names)
 
