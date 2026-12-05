@@ -16,3 +16,35 @@ function failBrowse(target, hint, message){
   $(hint).textContent = message;
 }
 
+function showComicLoadFailure(state) {
+  if (state.loading || !state.load_message) return false;
+  const status = $('cx-progress');
+  status.textContent = state.load_message;
+  if (state.publisher_url) {
+    const link = document.createElement('a');
+    link.href = state.publisher_url;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.textContent = 'Open publisher website';
+    status.append(' ', link);
+  }
+  $('cx-pages').replaceChildren();
+  return true;
+}
+
+function showComicCatalogStatus(state) {
+  const hint = $('cx-hint');
+  if (state.loading || !state.source_unavailable || state.results?.length) {
+    hint.textContent = state.loading ? 'Loading comics…' : `${(state.results || []).length} results.`;
+    return;
+  }
+  hint.textContent = 'ReadAllComics is unavailable. ';
+  const button = document.createElement('button');
+  button.className = 'more';
+  button.textContent = 'Search all sources';
+  button.onclick = () => {
+    $('cx-source').value = 'all';
+    runComics(true);
+  };
+  hint.append(button);
+}

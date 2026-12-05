@@ -48,8 +48,9 @@ pub fn imageItems(body: []const u8, base: []const u8, query: []const u8, page: u
     return count;
 }
 pub fn imagePages(body: []const u8, work: []const u8, out: []model.Page) ?usize {
-    const slash = (std.mem.lastIndexOfScalar(u8, work, '/') orelse return null) + 1;
-    const name = work[slash..];
+    const issue = std.mem.trimEnd(u8, work, "/");
+    const slash = (std.mem.lastIndexOfScalar(u8, issue, '/') orelse return null) + 1;
+    const name = issue[slash..];
     var prefix_buf: [512]u8 = undefined;
     const prefix = std.fmt.bufPrint(&prefix_buf, "https://cdn.imagecomics.com/files/read/{s}/", .{name}) catch return null;
     var pos: usize = 0;
@@ -218,4 +219,10 @@ test "GlobalComix catalog and issue directory require free releases" {
     try std.testing.expectEqualStrings("https://g.test/c/story/r/f63f8ee9-03dc-4eae-afdd-c30adebbd194", issues[0].url.get());
     try std.testing.expect(model.splitRoute("imagecomics:https://imagecomics.com/read/skyward") != null);
     try std.testing.expect(model.splitRoute("globalcomix:https://g.test/c/story|https://g.test/c/other/r/f63f8ee9-03dc-4eae-afdd-c30adebbd194") == null);
+}
+
+test "Image Comics reads an issue with a trailing slash on its publisher route" {
+    var pages: [1]model.Page = @splat(.{});
+    const body = "<img src='https://cdn.imagecomics.com/files/read/story/001.jpeg'>";
+    try std.testing.expectEqual(@as(usize, 1), imagePages(body, "https://imagecomics.com/read/story/", &pages).?);
 }

@@ -245,16 +245,8 @@ let novelIdx = 0;
 // because <img> cannot send an Authorization header (same as /poster).
 function renderComicSources(d){
   const picker = $('cx-source'); if (!picker) return;
-  const rows = [{id:'all',name:'All sources'}];
-  if (d.xkcd_installed) rows.push({id:'xkcd',name:'xkcd · archive / number'});
-  if (d.smbc_installed) rows.push({id:'smbc',name:'SMBC · recent comics'});
-  if (d.poorlydrawnlines_installed) rows.push({id:'poorlydrawnlines',name:'Poorly Drawn Lines'});
-  if (d.latestcomics_installed) rows.push({id:'latestcomics',name:'LatestComics'});
-  if (d.ysk_installed) rows.push({id:'ysk',name:'YSK Comics'});
-  if (d.xoxo_installed) rows.push({id:'xoxo',name:'XOXO (experimental)'});
-  if (d.imagecomics_installed) rows.push({id:'imagecomics',name:'Image Comics · free first issues'});
-  if (d.globalcomix_installed) rows.push({id:'globalcomix',name:'GlobalComix · free issues'});
-  const markup = rows.map(r => `<option value="${r.id}">${esc(r.name)}</option>`).join('');
+  const rows = d.sources || [{id:'all',name:'All sources'}];
+  const markup = rows.map(r => `<option value="${esc(r.id)}">${esc(r.name)}</option>`).join('');
   if (picker.innerHTML !== markup) picker.innerHTML = markup;
   picker.value = rows.some(r => r.id === d.source) ? d.source : 'all';
   picker.hidden = rows.length === 1;
@@ -265,14 +257,14 @@ async function refreshComics(generation = comicSearchGeneration){
   renderComicSources(d);
   renderComics(d.results || [], d.loading);
   $('cx-more').style.display = d.has_more ? '' : 'none';
-  $('cx-hint').textContent = d.loading ? 'Loading comics…' : `${(d.results || []).length} results.`;
+  showComicCatalogStatus(d);
   return d;
 }
 function loadComics(){ pollComics(++comicSearchGeneration); }
-async function runComics(){
+async function runComics(force = false){
   const q = $('cx-q').value.trim();
   const source = $('cx-source')?.value || 'all';
-  if (!q && source === 'all') return;
+  if (!q && source === 'all' && force !== true) return;
   const generation = ++comicSearchGeneration;
   clearInterval(cxWatch);
   $('cx-hint').textContent = 'Searching…';
@@ -364,23 +356,7 @@ async function openComic(url){
     try {
       const d = await api('/comics');
       if (generation !== comicGeneration) return;
-      if (!d.loading && d.load_message) {
-        clearInterval(cxPages);
-        const status = $('cx-progress');
-        status.textContent = d.load_message;
-        if (d.publisher_url) {
-          const link = document.createElement('a');
-          link.href = d.publisher_url;
-          link.target = '_blank';
-          link.rel = 'noopener noreferrer';
-          link.textContent = 'Open publisher website';
-          status.append(' ', link);
-        }
-        $('cx-pages').replaceChildren();
-        return;
-      }
-      // Download workers finish out of order; only request actual ready pages
-      // and keep their nodes in reading order as earlier pages arrive.
+      if (showComicLoadFailure(d)) return clearInterval(cxPages);
       $('cx-progress').textContent = d.loading ? 'Loading chapter…' : d.pages
         ? `${d.title || 'Reading'} — ${d.downloaded}/${d.pages} pages`
         : 'Loading…';

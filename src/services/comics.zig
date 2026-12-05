@@ -719,6 +719,7 @@ pub const LoadFailure = enum {
     missing_issue,
     too_large,
     age_confirmation,
+    creator_warning,
 
     pub fn message(self: LoadFailure) []const u8 {
         return switch (self) {
@@ -728,6 +729,7 @@ pub const LoadFailure = enum {
             .missing_issue => "This source does not have the requested issue.",
             .too_large => "This issue exceeds the reader limit.",
             .age_confirmation => "Image Comics requires age confirmation on its website.",
+            .creator_warning => "ComicFury requires you to confirm the creator’s content warning.",
         };
     }
 };
@@ -762,7 +764,11 @@ pub fn readerOpen() bool {
     return state.app.comic.is_loading.load(.acquire) or state.app.comic.page_count > 0 or loadFailure() != null;
 }
 
-pub fn publisherConfirmationUrl(route: []const u8) ?[]const u8 {
+pub fn publisherConfirmationUrl(route: []const u8, out: []u8) ?[]const u8 {
+    const comicfury_prefix = "comicfury:";
+    if (std.mem.startsWith(u8, route, comicfury_prefix)) {
+        return comicfury.firstPageUrl(out, "https://comicfury.com", route[comicfury_prefix.len..]);
+    }
     const identity = western.pure.splitRoute(route) orelse return null;
     if (identity.provider != .imagecomics) return null;
     for ([_][]const u8{ "https://imagecomics.com", "https://www.imagecomics.com" }) |origin| {
@@ -804,7 +810,7 @@ fn fetchComicThread(gen: u32) void {
         }
     }
     if (std.mem.startsWith(u8, url, "comicfury:")) {
-        const ok = loadComicFury(url["comicfury:".len..], gen);
+        const ok = loadComicFury(url["comicfury:".len..], gen, &failure);
         if (state.app.comic.dl_gen.load(.acquire) != gen) return;
         if (ok) downloadOpenedComic(gen) else logs.pushLog("error", "comics", "ComicFury returned no readable pages", true);
         return;
@@ -930,7 +936,7 @@ fn fetchComicThread(gen: u32) void {
     const html = html_buf[0..html_bytes];
 
     parseTitle(html);
-    parseImageUrls(html);
+    parseImageUrls(html, url);
     parseNavLinks(html);
     if (state.app.comic.page_count == 0) {
         failure = .no_pages;
@@ -1634,7 +1640,8 @@ fn loadMadaraPages(manga_url: []const u8) bool {
     state.app.comic.referer_len = rl;
 
     // ── 3. Chapter page images ──
-    const chap_buf = alloc.alloc(u8, 512 * 1024) catch return false;
+    // Long series repeat the full chapter selector on every reader page.
+    const chap_buf = alloc.alloc(u8, 2 * 1024 * 1024) catch return false;
     defer alloc.free(chap_buf);
     const cn = fetchMaybeUnblocked(chapter_url, chap_buf);
     if (cn == 0 or workers.isQuitting()) return false;
@@ -1825,35 +1832,85 @@ fn parseTitle(html: []const u8) void {
     }
 }
 
-fn parseImageUrls(html: []const u8) void {
-    // readallcomics.com uses images hosted on bp.blogspot.com
-    // Pattern: src="https://X.bp.blogspot.com/..."
+fn isReadAllComicsImage(url: []const u8) bool {
+    const uri = std.Uri.parse(url) catch return false;
+    if (!std.ascii.eqlIgnoreCase(uri.scheme, "https") or uri.user != null or uri.password != null) return false;
+    const host = (uri.host orelse return false).percent_encoded;
+    return std.ascii.eqlIgnoreCase(host, "blogger.googleusercontent.com") or
+        std.ascii.endsWithIgnoreCase(host, ".bp.blogspot.com");
+}
+
+fn parseImageUrls(html: []const u8, issue: []const u8) void {
+    const markup = @import("content_html_pure.zig");
+    var base_buf: [512]u8 = undefined;
+    var issue_buf: [512]u8 = undefined;
+    const configured = @import("../core/source_config.zig").copyValue("readallcomics", "base", &base_buf);
+    const mirror = if (configured) |base|
+        if (markup.sourceUrl(&issue_buf, base, issue) != null) base else null
+    else
+        null;
+    stageLegacyPageUrls(html, mirror);
+}
+
+fn stageLegacyPageUrls(html: []const u8, mirror: ?[]const u8) void {
+    const markup = @import("content_html_pure.zig");
     var count: usize = 0;
     var pos: usize = 0;
 
-    while (pos < html.len and count < 128) {
-        // Find img src
-        const src_start = findSubstring(html[pos..], "src=\"https://") orelse break;
-        const abs_start = pos + src_start + 5; // skip 'src="'
-        const src_end = std.mem.indexOfScalar(u8, html[abs_start..], '"') orelse break;
-        const img_url = html[abs_start .. abs_start + src_end];
-        pos = abs_start + src_end;
-
-        // Filter: only blogspot CDN images (actual comic pages)
-        if (std.mem.indexOf(u8, img_url, "bp.blogspot.com") == null and
-            std.mem.indexOf(u8, img_url, "blogger.googleusercontent") == null) continue;
-
-        // Skip tiny icons/thumbnails
-        if (src_end < 30) continue;
-
-        if (img_url.len < 512 and reader_pure.isSafeLink(img_url)) {
-            @memcpy(state.app.comic.page_urls[count][0..img_url.len], img_url);
-            state.app.comic.page_url_lens[count] = img_url.len;
-            count += 1;
+    while (count < state.app.comic.page_urls.len) {
+        const at = std.mem.indexOfScalarPos(u8, html, pos, '<') orelse break;
+        const end = std.mem.indexOfScalarPos(u8, html, at, '>') orelse break;
+        const tag = html[at .. end + 1];
+        pos = end + 1;
+        if (std.mem.startsWith(u8, tag, "<script") or std.mem.startsWith(u8, tag, "<style")) {
+            const close = if (std.mem.startsWith(u8, tag, "<script")) "</script>" else "</style>";
+            pos = (std.mem.indexOfPos(u8, html, pos, close) orelse break) + close.len;
+            continue;
         }
+        if (tag.len <= 4 or !std.mem.startsWith(u8, tag, "<img") or !std.ascii.isWhitespace(tag[4])) continue;
+        const src = markup.attr(tag, "data-src") orelse markup.attr(tag, "data-original") orelse markup.attr(tag, "src") orelse continue;
+        var resolved: [512]u8 = undefined;
+        const url = if (isReadAllComicsImage(src)) src else blk: {
+            const base = mirror orelse continue;
+            // A compatible mirror can serve its own files. Restrict these to
+            // explicitly marked pages on the configured site.
+            var classes = std.mem.tokenizeAny(u8, markup.attr(tag, "class") orelse continue, " \t\r\n");
+            while (classes.next()) |class| {
+                if (std.mem.eql(u8, class, "comic-page")) break;
+            } else continue;
+            break :blk markup.sourceUrl(&resolved, base, src) orelse continue;
+        };
+        if (url.len >= state.app.comic.page_urls[count].len or !reader_pure.isSafeLink(url)) continue;
+        @memcpy(state.app.comic.page_urls[count][0..url.len], url);
+        state.app.comic.page_url_lens[count] = url.len;
+        count += 1;
     }
-
     state.app.comic.page_count = count;
+}
+
+test "Browse regression configured ReadAllComics mirror accepts only its marked pages and the original CDN" {
+    const comic = &state.app.comic;
+    const saved_count = comic.page_count;
+    const saved_urls = comic.page_urls;
+    const saved_lens = comic.page_url_lens;
+    defer {
+        comic.page_count = saved_count;
+        comic.page_urls = saved_urls;
+        comic.page_url_lens = saved_lens;
+    }
+    const body =
+        "<img src='/banner.png'>" ++
+        "<script>let bad = \"<img class='comic-page' src='/script.png'>\"</script>" ++
+        "<img class='lazy comic-page' data-src='/pages/001.png'>" ++
+        "<img class='comic-page' src='//foreign.example/002.png'>" ++
+        "<img src='https://other.example/blogger.googleusercontent.com/003.jpg'>" ++
+        "<img src='https://blogger.googleusercontent.com/img/004.jpg'>";
+    stageLegacyPageUrls(body, "https://mirror.example");
+    try std.testing.expectEqual(@as(usize, 2), comic.page_count);
+    try std.testing.expectEqualStrings("https://mirror.example/pages/001.png", comic.page_urls[0][0..comic.page_url_lens[0]]);
+    try std.testing.expectEqualStrings("https://blogger.googleusercontent.com/img/004.jpg", comic.page_urls[1][0..comic.page_url_lens[1]]);
+    stageLegacyPageUrls(body, null);
+    try std.testing.expectEqual(@as(usize, 1), comic.page_count);
 }
 
 fn parseNavLinks(html: []const u8) void {
@@ -2289,7 +2346,7 @@ pub fn copySearchSnapshot(out: []OwnedSearchRow) usize {
 //     source to search come from source_config ("suwayomi"/"base",
 //     "suwayomi"/"source"), so it is INERT until the user configures it. Cards
 //     carry a `suwayomi:<mangaId>` pseudo-URL routed by fetchComicThread.
-const Source = enum(u8) { all, readallcomics, mangadex, heancms, mangathemesia, madara, suwayomi, weebcentral, comicbookplus, comicfury, xkcd, smbc, poorlydrawnlines, latestcomics, ysk, xoxo, imagecomics, globalcomix };
+pub const Source = enum(u8) { all, readallcomics, mangadex, heancms, mangathemesia, madara, suwayomi, weebcentral, comicbookplus, comicfury, xkcd, smbc, poorlydrawnlines, latestcomics, ysk, xoxo, imagecomics, globalcomix };
 var active_source = std.atomic.Value(Source).init(.all);
 
 fn sourceAvailable(source: Source) bool {
@@ -2298,6 +2355,30 @@ fn sourceAvailable(source: Source) bool {
         .all, .mangadex => true,
         .suwayomi => suwayomiBase() != null and suwayomiSourceId() != null,
         else => source_config.has(@tagName(source)),
+    };
+}
+
+pub fn sourceFilters() [@typeInfo(Source).@"enum".field_names.len]browse_filters.Item {
+    const glyphs = icons.tvg.lucide;
+    return .{
+        sourceFilter(.all, "All", glyphs.@"layout-grid"),
+        sourceFilter(.readallcomics, "ReadAllComics", glyphs.@"book-open"),
+        sourceFilter(.mangadex, "MangaDex", glyphs.@"book-copy"),
+        sourceFilter(.weebcentral, "Weeb Central", glyphs.compass),
+        sourceFilter(.latestcomics, "LatestComics", glyphs.@"clock-3"),
+        sourceFilter(.ysk, "YSK Comics", glyphs.zap),
+        sourceFilter(.xoxo, "XOXO (experimental)", glyphs.@"flask-conical"),
+        sourceFilter(.imagecomics, "Image Comics · free #1s", glyphs.images),
+        sourceFilter(.globalcomix, "GlobalComix · free issues", glyphs.globe),
+        sourceFilter(.comicbookplus, "ComicBookPlus", glyphs.@"library-big"),
+        sourceFilter(.comicfury, "ComicFury", glyphs.@"pen-tool"),
+        sourceFilter(.xkcd, "xkcd archive", glyphs.@"pen-line"),
+        sourceFilter(.smbc, "SMBC recent", glyphs.newspaper),
+        sourceFilter(.poorlydrawnlines, "Poorly Drawn Lines", glyphs.brush),
+        sourceFilter(.mangathemesia, "MangaThemesia", glyphs.@"panels-top-left"),
+        sourceFilter(.madara, "Madara", glyphs.@"book-text"),
+        sourceFilter(.heancms, "HeanCms", glyphs.layers),
+        sourceFilter(.suwayomi, "Suwayomi", glyphs.server),
     };
 }
 
@@ -2835,6 +2916,14 @@ fn loadExpandedComic(id: []const u8, raw_detail: []const u8, gen: u32) bool {
     return count > 0;
 }
 
+// The failed listing belongs to the search that queried the configured site.
+var readallcomics_failure: std.atomic.Value(u64) = .init(0);
+
+pub fn readAllComicsUnavailable() bool {
+    return active_source.load(.acquire) == .readallcomics and
+        readallcomics_failure.load(.acquire) == @as(u64, search_gen.load(.acquire)) + 1;
+}
+
 fn fetchReadAllComicsPage(query: []const u8, paged: u32, gen: u32, start: usize) usize {
     var base_buf: [512]u8 = undefined;
     const configured = @import("../core/source_config.zig").copyValue("readallcomics", "base", &base_buf) orelse return 0;
@@ -2845,7 +2934,10 @@ fn fetchReadAllComicsPage(query: []const u8, paged: u32, gen: u32, start: usize)
     const html_buf = alloc.alloc(u8, 512 * 1024) catch return 0;
     defer alloc.free(html_buf);
     const n = fetchSearchHtml(url, html_buf);
-    if (n == 0) return 0;
+    if (n == 0) {
+        if (search_gen.load(.acquire) == gen) readallcomics_failure.store(@as(u64, gen) + 1, .release);
+        return 0;
+    }
 
     // A newer search superseded us while curl was running — drop these results.
     if (search_gen.load(.acquire) != gen) return 0;
@@ -3936,27 +4028,7 @@ pub fn renderContent() void {
             });
         }
 
-        const glyphs = icons.tvg.lucide;
-        const sources = [_]browse_filters.Item{
-            sourceFilter(.all, "All", glyphs.@"layout-grid"),
-            sourceFilter(.readallcomics, "ReadAllComics", glyphs.@"book-open"),
-            sourceFilter(.mangadex, "MangaDex", glyphs.@"book-copy"),
-            sourceFilter(.weebcentral, "Weeb Central", glyphs.compass),
-            sourceFilter(.latestcomics, "LatestComics", glyphs.@"clock-3"),
-            sourceFilter(.ysk, "YSK Comics", glyphs.zap),
-            sourceFilter(.xoxo, "XOXO (experimental)", glyphs.@"flask-conical"),
-            sourceFilter(.imagecomics, "Image Comics · free #1s", glyphs.images),
-            sourceFilter(.globalcomix, "GlobalComix · free issues", glyphs.globe),
-            sourceFilter(.comicbookplus, "ComicBookPlus", glyphs.@"library-big"),
-            sourceFilter(.comicfury, "ComicFury", glyphs.@"pen-tool"),
-            sourceFilter(.xkcd, "xkcd archive", glyphs.@"pen-line"),
-            sourceFilter(.smbc, "SMBC recent", glyphs.newspaper),
-            sourceFilter(.poorlydrawnlines, "Poorly Drawn Lines", glyphs.brush),
-            sourceFilter(.mangathemesia, "MangaThemesia", glyphs.@"panels-top-left"),
-            sourceFilter(.madara, "Madara", glyphs.@"book-text"),
-            sourceFilter(.heancms, "HeanCms", glyphs.layers),
-            sourceFilter(.suwayomi, "Suwayomi", glyphs.server),
-        };
+        const sources = sourceFilters();
         if (bar.menu(@src(), .{ .items = &sources, .selected = @backingInt(active_source.load(.acquire)) })) |id| {
             const source: Source = @fromBackingInt(@intCast(id));
             if (source != active_source.load(.acquire)) {
@@ -4004,6 +4076,12 @@ pub fn renderContent() void {
         return;
     }
     if (visible_count == 0) {
+        if (readAllComicsUnavailable()) {
+            if (components.emptyStateCta(icons.tvg.lucide.@"book-open", "ReadAllComics is unavailable", "Opal could not load the configured site. You can try the same search across your other sources.", "Search all sources")) {
+                queueComicSearch(sr_query_buf[0..sr_query_len], .all);
+            }
+            return;
+        }
         _ = dvui.label(@src(), "No comics found. Try another title.", .{}, .{
             .color_text = .{ .color = theme.colors.text_secondary },
             .gravity_x = 0.5,
@@ -4491,9 +4569,10 @@ pub fn renderPaneContent(pane_idx: usize) void {
         var actions = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_x = 0.5 });
         defer actions.deinit();
         if (components.actionButton(@src(), "Back to comics", .secondary, 1)) closeComic();
-        if (failure == .age_confirmation) {
+        if (failure == .age_confirmation or failure == .creator_warning) {
             const comic = &state.app.comic;
-            if (publisherConfirmationUrl(comic.url_buf[0..comic.url_len])) |url| {
+            var publisher_buf: [512]u8 = undefined;
+            if (publisherConfirmationUrl(comic.url_buf[0..comic.url_len], &publisher_buf)) |url| {
                 if (components.actionButton(@src(), "Open publisher website", .primary, 2)) {
                     var buf: [512]u8 = undefined;
                     const link = @import("opal-fmt").bufPrintZ(&buf, "{s}", .{url}) catch return;
@@ -5445,20 +5524,36 @@ test "Comic catalog action copies rendered identity before result replacement" {
     try std.testing.expectEqualStrings("newurl", ownedSearchRow(0).?.url[0..6]);
 }
 
-fn loadComicFury(profile: []const u8, gen: u32) bool {
+fn loadComicFury(profile: []const u8, gen: u32, failure: *LoadFailure) bool {
     var base_buf: [512]u8 = undefined;
     const configured = @import("../core/source_config.zig").copyValue("comicfury", "base", &base_buf) orelse return false;
     const base = base_buf[0..configured.len];
     var url_buf: [1024]u8 = undefined;
-    const page_url = comicfury.firstPageUrl(&url_buf, base, profile) orelse return false;
+    const author_allowed = std.mem.eql(u8, std.mem.trimEnd(u8, base, "/"), "https://comicfury.com");
+    var author = if (author_allowed) comicfury.authorOrigin(profile) else null;
+    var page_url = if (author != null) profile else comicfury.firstPageUrl(&url_buf, base, profile) orelse return false;
     const body = alloc.alloc(u8, 2 * 1024 * 1024) catch return false;
     defer alloc.free(body);
     var headers: [2048]u8 = undefined;
+    const epoch: @import("../core/bounded_process.zig").CancelEpoch = .{ .epoch32 = .{ .value = &state.app.comic.dl_gen, .expected = gen } };
     @import("../core/rate_limit.zig").acquireUrl(page_url, 2.0);
-    const response = @import("reliable_fetch.zig").request(page_url, body, &headers, .{ .timeout_secs = 12, .cancel_epoch = .{ .epoch32 = .{ .value = &state.app.comic.dl_gen, .expected = gen } } });
-    const n = if (response.ok()) response.body.len else 0;
-    if (n == 0 or workers.isQuitting() or state.app.comic.dl_gen.load(.acquire) != gen) return false;
-    var it = comicfury.ImageIter{ .body = body[0..n] };
+    var response = @import("reliable_fetch.zig").request(page_url, body, &headers, .{ .timeout_secs = 12, .cancel_epoch = epoch, .https_only = true, .follow_redirects = author == null });
+
+    var author_buf: [512]u8 = undefined;
+    if (author == null and author_allowed and (response.status == 404 or response.ok())) {
+        if (comicfury.authorHome(&author_buf, page_url, response.body)) |home| {
+            page_url = home;
+            author = comicfury.authorOrigin(home);
+            @import("../core/rate_limit.zig").acquireUrl(home, 2.0);
+            response = @import("reliable_fetch.zig").request(home, body, &headers, .{ .timeout_secs = 12, .cancel_epoch = epoch, .https_only = true, .follow_redirects = false });
+        }
+    }
+    if (!response.ok() or workers.isQuitting() or state.app.comic.dl_gen.load(.acquire) != gen) return false;
+    if (std.mem.indexOf(u8, response.body, "<title>Content Warning - Comic Fury") != null) {
+        failure.* = .creator_warning;
+        return false;
+    }
+    var it = comicfury.ImageIter{ .body = response.body };
     var count: usize = 0;
     while (it.next()) |image| {
         if (count >= state.app.comic.page_urls.len) break;
@@ -5469,8 +5564,13 @@ fn loadComicFury(profile: []const u8, gen: u32) bool {
         count += 1;
     }
     if (state.app.comic.dl_gen.load(.acquire) != gen) return false;
-    if (comicfury.adjacentRoute(&state.app.comic.next_url, base, page_url, body[0..n], true)) |next| state.app.comic.next_url_len = next.len;
-    if (comicfury.adjacentRoute(&state.app.comic.prev_url, base, page_url, body[0..n], false)) |previous| state.app.comic.prev_url_len = previous.len;
+    if (author) |origin| {
+        if (comicfury.authorAdjacent(&state.app.comic.next_url, origin, response.body, "next")) |next| state.app.comic.next_url_len = next.len;
+        if (comicfury.authorAdjacent(&state.app.comic.prev_url, origin, response.body, "prev")) |previous| state.app.comic.prev_url_len = previous.len;
+    } else {
+        if (comicfury.adjacentRoute(&state.app.comic.next_url, base, page_url, response.body, true)) |next| state.app.comic.next_url_len = next.len;
+        if (comicfury.adjacentRoute(&state.app.comic.prev_url, base, page_url, response.body, false)) |previous| state.app.comic.prev_url_len = previous.len;
+    }
     state.app.comic.page_count = count;
     return count > 0;
 }

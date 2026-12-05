@@ -91,7 +91,8 @@ pub fn issueOwned(provider: Provider, base: []const u8, work: []const u8, url: [
         const stem = std.mem.trimEnd(u8, work, "/");
         if (!std.mem.startsWith(u8, url, stem) or url.len <= stem.len or url[stem.len] != '/') return false;
         const name = std.mem.trimEnd(u8, url[stem.len + 1 ..], "/");
-        return slug(name) and (std.mem.startsWith(u8, name, "issue-") or std.mem.startsWith(u8, name, "tpb-"));
+        return slug(name) and (std.mem.eql(u8, name, "full") or
+            std.mem.startsWith(u8, name, "issue-") or std.mem.startsWith(u8, name, "tpb-"));
     }
     const name = work[b.len + "/en/comic/".len .. work.len - 5];
     if (!std.mem.startsWith(u8, path, "/en/") or !std.mem.startsWith(u8, path[4..], name)) return false;
@@ -436,4 +437,16 @@ test "collected editions do not become the initial regular issue" {
     try std.testing.expect(htmlIssues("<a href='/en/story/story-tpb-1.html'>Collected edition</a><a href='/en/story/story-issue-2.html'>Issue 2</a><a href='/en/story/story-issue-1.html'>Issue 1</a>", .latestcomics, "https://l.test", "https://l.test/en/comic/story.html", &issues, &count));
     sortIssues(issues[0..count]);
     try std.testing.expectEqualStrings("Issue 1", issues[0].title.get());
+}
+
+test "XOXO accepts a one-shot's exact full issue route" {
+    const base = "https://x.test";
+    const work = base ++ "/comic/one-shot";
+    var issues: [3]Issue = @splat(.{});
+    var count: usize = 0;
+    const body = "<a href='/comic/one-shot/full'>Full</a><a href='/comic/other/full'>Other</a><a href='/comic/one-shot/full-unrelated'>Unrelated</a>";
+    try std.testing.expect(htmlIssues(body, .xoxo, base, work, &issues, &count));
+    try std.testing.expectEqual(@as(usize, 1), count);
+    try std.testing.expectEqualStrings(work ++ "/full", issues[0].url.get());
+    try std.testing.expect(splitRoute("xoxo:" ++ work ++ "|" ++ work ++ "/full") != null);
 }

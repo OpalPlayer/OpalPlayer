@@ -40,7 +40,7 @@ class WebcomicSources(unittest.TestCase):
         self.addCleanup(self.fixture.server_close);self.addCleanup(self.fixture.shutdown)
         self.opal=live.IsolatedOpal(self);self.addCleanup(self.opal.stop)
         profile=self.opal.config_root/'opal';sources=profile/'plugins'/'sources';sources.mkdir(parents=True)
-        for provider in ('xkcd','smbc'):(sources/(provider+'.json')).write_text(json.dumps({'base':self.fixture.base,'_v':'1.0.0'}))
+        for provider in ('xkcd','smbc','readallcomics'):(sources/(provider+'.json')).write_text(json.dumps({'base':self.fixture.base,'_v':'1.0.0'}))
         with live.database(profile/'opal.db') as db:
             db.execute("CREATE TABLE config(key TEXT PRIMARY KEY,value TEXT NOT NULL DEFAULT '')")
             db.executemany('INSERT INTO config VALUES(?,?)',[('web_port',str(live.PORT)),('web_bind','loopback'),('search_sources','32'),('auto_download_subs','0'),('content_cache_enabled','0')])
@@ -89,6 +89,15 @@ class WebcomicSources(unittest.TestCase):
         self.api('comics/load?'+urlencode({'url':'xkcd:12'}))
         recovered = self.until('comics', lambda d: d['url'] == 'xkcd:12' and d['downloaded'] == 1)
         self.assertIsNone(recovered.get('load_message'))
+    def test_catalog_reports_unavailable_sources_and_uses_the_native_source_list(self):
+        self.api('comics/search?'+urlencode({'source':'readallcomics','q':'fixture'}))
+        unavailable = self.until('comics/results', lambda d: d['source'] == 'readallcomics' and not d['loading'] and d.get('source_unavailable'))
+        self.assertEqual(unavailable['results'], [])
+        self.assertEqual({s['id'] for s in unavailable['sources']}, {'all', 'mangadex', 'readallcomics', 'xkcd', 'smbc'})
+
+        self.api('comics/search?'+urlencode({'source':'xkcd','q':'12'}))
+        available = self.until('comics/results', lambda d: d['source'] == 'xkcd' and not d['loading'] and len(d['results']) == 1)
+        self.assertFalse(available['source_unavailable'])
     def test_xkcd_archive_numeric_search_reaches_real_reader(self):self.check_reader('xkcd','12')
     def test_smbc_recent_search_reaches_full_main_panel_reader(self):self.check_reader('smbc','Fixture SMBC')
 if __name__=='__main__':
