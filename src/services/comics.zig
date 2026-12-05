@@ -374,6 +374,8 @@ fn loadComicIssue(url: []const u8, issue: ?f64) void {
     if (state.app.comic.is_loading.load(.acquire)) return;
     if (url.len == 0 or url.len >= 512) return;
 
+    freeComicPages();
+
     // Stop any active narration
     state.app.comic.narrating = false;
     state.app.comic.show_ocr_overlay = false;
@@ -406,8 +408,6 @@ fn loadComicIssue(url: []const u8, issue: ?f64) void {
     pse_resume_key_len = 0;
     armResumeForCurrent();
 
-    freeComicPages();
-
     // freeComicPages() just bumped dl_gen; capture the fresh generation and hand
     // it to the fetch/download pipeline so every worker it spawns is tagged with
     // THIS load. Workers from a superseded comic carry a stale gen and bail
@@ -419,7 +419,9 @@ fn loadComicIssue(url: []const u8, issue: ?f64) void {
 
     // Comics read inside the Browse › Comics tab now (the player route is for
     // playback only) — no player pane is claimed here.
-    workers.spawn(fetchComicThread, .{my_gen}) catch {};
+    workers.spawn(fetchComicThread, .{my_gen}) catch {
+        finishComicLoad(my_gen, .unavailable);
+    };
 }
 
 /// Drive the reader from a pre-enumerated OPDS-PSE (Page Streaming Extension)
@@ -441,6 +443,8 @@ pub fn loadPseBook(title: []const u8, template: []const u8, count: u32, auth: []
         return;
     }
 
+    freeComicPages();
+
     state.app.comic.narrating = false;
     state.app.comic.show_ocr_overlay = false;
     state.app.comic.url_len = 0; // not a scraper URL — reader header uses the title
@@ -452,7 +456,6 @@ pub fn loadPseBook(title: []const u8, template: []const u8, count: u32, auth: []
     state.app.comic.dl_progress.store(0, .release);
     state.app.comic.current_page = 0;
 
-    freeComicPages();
     const my_gen = state.app.comic.dl_gen.load(.acquire);
 
     // Basic-auth header applied to every page fetch (empty for an anonymous server).
@@ -548,7 +551,11 @@ pub fn freeComicPages() void {
     // call back into the UI thread, so this can't self-deadlock; the wait is
     // bounded by curl's --max-time (fast in the common case — an actively
     // downloading worker sees the cancel on its next read chunk).
-    _ = state.app.comic.dl_gen.fetchAdd(1, .acq_rel);
+    {
+        pages_mutex.lock();
+        defer pages_mutex.unlock();
+        _ = state.app.comic.dl_gen.fetchAdd(1, .acq_rel);
+    }
     resetPageDecodes();
     while (state.app.comic.dl_in_flight.load(.acquire) > 0) {
         @import("../core/io_global.zig").sleep(1 * std.time.ns_per_ms);
@@ -640,8 +647,6 @@ fn loadCbzPages(path_in: []const u8, gen: u32) void {
     var path_buf: [512]u8 = undefined;
     const path = path_buf[0..@min(path_in.len, path_buf.len)];
     @memcpy(path, path_in[0..path.len]);
-    defer if (state.app.comic.dl_gen.load(.acquire) == gen) state.app.comic.is_loading.store(false, .release);
-
     const file = io_global.openFileAbsolute(path, .{}) catch {
         logs.pushLog("error", "comics", "Could not open the comic archive", true);
         state.showToastTyped("Could not open this comic archive", .warning);
@@ -707,10 +712,81 @@ fn loadCbzPages(path_in: []const u8, gen: u32) void {
     }
 }
 
+pub const LoadFailure = enum {
+    unavailable,
+    no_issues,
+    no_pages,
+    missing_issue,
+    too_large,
+    age_confirmation,
+
+    pub fn message(self: LoadFailure) []const u8 {
+        return switch (self) {
+            .unavailable => "Could not load this comic. Try again or choose another source.",
+            .no_issues => "This source has no readable issues for this title.",
+            .no_pages => "This issue has no readable pages from this source.",
+            .missing_issue => "This source does not have the requested issue.",
+            .too_large => "This issue exceeds the reader limit.",
+            .age_confirmation => "Image Comics requires age confirmation on its website.",
+        };
+    }
+};
+
+// Guarded by pages_mutex. A result belongs to the generation that opened it.
+var load_failure: ?struct { gen: u32, reason: LoadFailure } = null;
+
+pub fn loadFailure() ?LoadFailure {
+    pages_mutex.lock();
+    defer pages_mutex.unlock();
+    const failure = load_failure orelse return null;
+    return if (failure.gen == state.app.comic.dl_gen.load(.acquire)) failure.reason else null;
+}
+
+fn finishComicLoad(gen: u32, reason: LoadFailure) void {
+    {
+        pages_mutex.lock();
+        defer pages_mutex.unlock();
+        if (workers.isQuitting() or state.app.comic.dl_gen.load(.acquire) != gen) return;
+        if (state.app.comic.dl_progress.load(.acquire) == 0) {
+            load_failure = .{
+                .gen = gen,
+                .reason = if (state.app.comic.page_count > 0) .no_pages else reason,
+            };
+        }
+        state.app.comic.is_loading.store(false, .release);
+    }
+    state.wakeUi();
+}
+
+pub fn readerOpen() bool {
+    return state.app.comic.is_loading.load(.acquire) or state.app.comic.page_count > 0 or loadFailure() != null;
+}
+
+pub fn publisherConfirmationUrl(route: []const u8) ?[]const u8 {
+    const identity = western.pure.splitRoute(route) orelse return null;
+    if (identity.provider != .imagecomics) return null;
+    for ([_][]const u8{ "https://imagecomics.com", "https://www.imagecomics.com" }) |origin| {
+        if (western.pure.series(.imagecomics, origin, identity.work)) return identity.work;
+    }
+    return null;
+}
+
+fn downloadOpenedComic(gen: u32) void {
+    {
+        pages_mutex.lock();
+        defer pages_mutex.unlock();
+        if (state.app.comic.dl_gen.load(.acquire) != gen) return;
+        state.app.comic.is_loading.store(false, .release);
+    }
+    state.wakeUi();
+    downloadPages(gen);
+}
+
 fn fetchComicThread(gen: u32) void {
     workers.enter();
     defer workers.leave();
-    defer if (!workers.isQuitting() and state.app.comic.dl_gen.load(.acquire) == gen) state.wakeUi();
+    var failure: LoadFailure = .unavailable;
+    defer finishComicLoad(gen, failure);
     const url = state.app.comic.url_buf[0..state.app.comic.url_len];
 
     if (reader_pure.localArchivePath(url)) |path| {
@@ -723,23 +799,20 @@ fn fetchComicThread(gen: u32) void {
         if (std.mem.startsWith(u8, url, scheme)) {
             const ok = loadPublicWebcomic(provider, url[scheme.len..], gen);
             if (state.app.comic.dl_gen.load(.acquire) != gen) return;
-            state.app.comic.is_loading.store(false, .release);
-            if (ok) downloadPages(gen) else logs.pushLog("error", "comics", "Publisher comic could not be loaded", true);
+            if (ok) downloadOpenedComic(gen) else logs.pushLog("error", "comics", "Publisher comic could not be loaded", true);
             return;
         }
     }
     if (std.mem.startsWith(u8, url, "comicfury:")) {
         const ok = loadComicFury(url["comicfury:".len..], gen);
         if (state.app.comic.dl_gen.load(.acquire) != gen) return;
-        state.app.comic.is_loading.store(false, .release);
-        if (ok) downloadPages(gen) else logs.pushLog("error", "comics", "ComicFury returned no readable pages", true);
+        if (ok) downloadOpenedComic(gen) else logs.pushLog("error", "comics", "ComicFury returned no readable pages", true);
         return;
     }
     if (western.pure.splitRoute(url) != null) {
-        const ok = loadWesternComic(url, gen);
+        const ok = loadWesternComic(url, gen, &failure);
         if (state.app.comic.dl_gen.load(.acquire) != gen) return;
-        state.app.comic.is_loading.store(false, .release);
-        if (ok) downloadPages(gen);
+        if (ok) downloadOpenedComic(gen);
         return;
     }
     inline for (.{ "weebcentral", "comicbookplus" }) |id| {
@@ -747,8 +820,7 @@ fn fetchComicThread(gen: u32) void {
         if (std.mem.startsWith(u8, url, scheme)) {
             const ok = loadExpandedComic(id, url[scheme.len..], gen);
             if (state.app.comic.dl_gen.load(.acquire) != gen) return;
-            state.app.comic.is_loading.store(false, .release);
-            if (ok) downloadPages(gen) else logs.pushLog("error", "comics", "Reading source returned no pages", true);
+            if (ok) downloadOpenedComic(gen) else logs.pushLog("error", "comics", "Reading source returned no pages", true);
             return;
         }
     }
@@ -761,13 +833,12 @@ fn fetchComicThread(gen: u32) void {
     if (pure.mangaIdFromRoute(url)) |manga_id| {
         const ok = loadMangadexPages(manga_id, pure.chapterOffsetFromRoute(url) orelse 0, gen);
         if (state.app.comic.dl_gen.load(.acquire) != gen) return;
-        state.app.comic.is_loading.store(false, .release);
         if (!ok) {
             logs.pushLog("error", "comics", "MangaDex chapter failed to load", true);
             return;
         }
         logs.pushLog("info", "comics", "Comic loaded (MangaDex)", false);
-        downloadPages(gen);
+        downloadOpenedComic(gen);
         return;
     }
 
@@ -776,14 +847,13 @@ fn fetchComicThread(gen: u32) void {
     // images), so route BEFORE the generic scraper, exactly like MangaDex. Once
     // page_urls are staged, downloadPages() takes over unchanged.
     if (heancms.slugFromRoute(url)) |slug| {
-        const ok = loadHeancmsPages(slug, heancms.chapterIdFromRoute(url));
-        state.app.comic.is_loading.store(false, .release);
+        const ok = loadHeancmsPages(slug, heancms.chapterIdFromRoute(url), &failure);
         if (!ok) {
             logs.pushLog("error", "comics", "HeanCms chapter failed to load", true);
             return;
         }
         logs.pushLog("info", "comics", "Comic loaded (HeanCms)", false);
-        downloadPages(gen);
+        downloadOpenedComic(gen);
         return;
     }
     // ── MangaThemesia cards carry a `themesia:<manga-detail-url>` pseudo-URL ──
@@ -794,13 +864,12 @@ fn fetchComicThread(gen: u32) void {
     if (std.mem.startsWith(u8, url, mt.SCHEME)) {
         const detail_url = url[mt.SCHEME.len..];
         const ok = loadThemesiaPages(detail_url);
-        state.app.comic.is_loading.store(false, .release);
         if (!ok) {
             logs.pushLog("error", "comics", "MangaThemesia chapter failed to load", true);
             return;
         }
         logs.pushLog("info", "comics", "Comic loaded (MangaThemesia)", false);
-        downloadPages(gen);
+        downloadOpenedComic(gen);
         return;
     }
     // ── Madara cards carry a `madara:<mangaUrl>` pseudo-URL ──
@@ -809,13 +878,12 @@ fn fetchComicThread(gen: u32) void {
     // page_urls are staged the shared downloadPages() pipeline takes over.
     if (madara.mangaUrlFromRoute(url)) |manga_url| {
         const ok = loadMadaraPages(manga_url);
-        state.app.comic.is_loading.store(false, .release);
         if (!ok) {
             logs.pushLog("error", "comics", "Madara chapter failed to load", true);
             return;
         }
         logs.pushLog("info", "comics", "Comic loaded (Madara)", false);
-        downloadPages(gen);
+        downloadOpenedComic(gen);
         return;
     }
 
@@ -825,21 +893,19 @@ fn fetchComicThread(gen: u32) void {
     // the generic scraper. Once page_urls are staged, downloadPages() takes over.
     if (suwayomi.mangaIdFromRoute(url)) |manga_id| {
         const ok = loadSuwayomiPages(manga_id);
-        state.app.comic.is_loading.store(false, .release);
         if (!ok) {
             logs.pushLog("error", "comics", "Suwayomi chapter failed to load", true);
             return;
         }
         logs.pushLog("info", "comics", "Comic loaded (Suwayomi)", false);
-        downloadPages(gen);
+        downloadOpenedComic(gen);
         return;
     }
 
     // Try external plugins first
     if (tryPlugins(url)) {
         logs.pushLog("info", "comics", "Comic loaded via plugin", false);
-        state.app.comic.is_loading.store(false, .release);
-        downloadPages(gen);
+        downloadOpenedComic(gen);
         return;
     }
 
@@ -847,20 +913,17 @@ fn fetchComicThread(gen: u32) void {
     // anti-block fetch layer so a Cloudflare/DDoS-Guard-fronted source resolves
     // via the anti-detect browser instead of handing back a challenge page.
     const html_buf = alloc.alloc(u8, 512 * 1024) catch {
-        state.app.comic.is_loading.store(false, .release);
         return;
     };
     defer alloc.free(html_buf);
     const html_bytes = fetchMaybeUnblocked(url, html_buf);
 
     if (workers.isQuitting()) {
-        state.app.comic.is_loading.store(false, .release);
         return;
     }
 
     if (html_bytes == 0) {
         logs.pushLog("error", "comics", "Empty response from scrape fetch", true);
-        state.app.comic.is_loading.store(false, .release);
         return;
     }
 
@@ -869,10 +932,13 @@ fn fetchComicThread(gen: u32) void {
     parseTitle(html);
     parseImageUrls(html);
     parseNavLinks(html);
+    if (state.app.comic.page_count == 0) {
+        failure = .no_pages;
+        return;
+    }
 
     logs.pushLog("info", "comics", "Comic loaded (native)", false);
-    state.app.comic.is_loading.store(false, .release);
-    downloadPages(gen);
+    downloadOpenedComic(gen);
 }
 
 /// curl a URL into `dst`; returns bytes read (0 on failure). Plain-slice URL
@@ -1124,7 +1190,7 @@ fn heancmsCdn(out: []u8) []const u8 {
 ///   1. /series/{slug}                              → the numeric series id + title
 ///   2. /chapter/query?series_id={id}&perPage=1000  → the first FREE chapter slug
 ///   3. /series/{slug}/{chapterSlug}                → one image URL per page
-fn loadHeancmsPages(slug: []const u8, chapter_id: ?[]const u8) bool {
+fn loadHeancmsPages(slug: []const u8, chapter_id: ?[]const u8, failure: *LoadFailure) bool {
     var api_buf: [256]u8 = undefined;
     const api = heancmsApiHost(&api_buf) orelse {
         logs.pushLog("warn", "comics", "HeanCms: source not installed (inert)", false);
@@ -1135,7 +1201,7 @@ fn loadHeancmsPages(slug: []const u8, chapter_id: ?[]const u8) bool {
 
     // Iken first — every catalog site that still answers moved to it (Nov 2026).
     // null ⇒ the host did not answer in the Iken shape → legacy HeanCms chain.
-    if (loadIkenPages(api, cdn, slug, chapter_id)) |ok| return ok;
+    if (loadIkenPages(api, cdn, slug, chapter_id, failure)) |ok| return ok;
 
     // Chapter-specific routes must never fall back to the legacy first chapter.
     if (chapter_id != null) return false;
@@ -1179,6 +1245,7 @@ fn loadHeancmsPages(slug: []const u8, chapter_id: ?[]const u8) bool {
     if (chap_n == 0 or workers.isQuitting()) return false;
 
     const chapter = heancms.firstFreeChapter(chap_buf[0..chap_n]) orelse {
+        failure.* = .no_issues;
         logs.pushLog("warn", "comics", "HeanCms: no free chapter (all paywalled?)", false);
         return false;
     };
@@ -1206,6 +1273,7 @@ fn loadHeancmsPages(slug: []const u8, chapter_id: ?[]const u8) bool {
     if (pages_n == 0 or workers.isQuitting()) return false;
 
     const images = heancms.pagesNode(pages_buf[0..pages_n]) orelse {
+        failure.* = .no_pages;
         logs.pushLog("warn", "comics", "HeanCms: chapter has no readable pages", false);
         return false;
     };
@@ -1257,7 +1325,7 @@ fn setHeancmsTitle(series_title: []const u8, chapter_label: []const u8) void {
 ///   2. /api/chapters?postId={id}&skip=S&take=100&order=asc (paged) → the
 ///      requested (or first) FREE chapter + its free neighbours → prev/next routes
 ///   3. /api/chapter?postId={id}&chapterId={cid}        → images[].url
-fn loadIkenPages(api: []const u8, cdn: []const u8, slug: []const u8, chapter_id: ?[]const u8) ?bool {
+fn loadIkenPages(api: []const u8, cdn: []const u8, slug: []const u8, chapter_id: ?[]const u8, failure: *LoadFailure) ?bool {
     var url_buf: [512]u8 = undefined;
     const buf = alloc.alloc(u8, 512 * 1024) catch return false;
     defer alloc.free(buf);
@@ -1293,6 +1361,7 @@ fn loadIkenPages(api: []const u8, cdn: []const u8, slug: []const u8, chapter_id:
         skip = heancms.ikenNextSkip(skip, count, heancms.ikenTotalChapterCount(buf[0..n]), nav.next != null) orelse break;
     }
     const chapter = nav.current orelse {
+        failure.* = if (chapter_id == null) .no_issues else .missing_issue;
         logs.pushLog("warn", "comics", "Iken: requested chapter unavailable or locked", false);
         return false;
     };
@@ -1320,6 +1389,7 @@ fn loadIkenPages(api: []const u8, cdn: []const u8, slug: []const u8, chapter_id:
         count += 1;
     }
     if (count == 0) {
+        failure.* = .no_pages;
         logs.pushLog("warn", "comics", "Iken: chapter has no readable pages", false);
         return false;
     }
@@ -2467,15 +2537,20 @@ fn readerChapterRow(index: usize, is_western: bool) ?WesternChapterRow {
     @memcpy(row.title_buf[0..md.title_len], md.title());
     return row;
 }
-fn loadWesternComic(value: []const u8, gen: u32) bool {
+fn loadWesternComic(value: []const u8, gen: u32, failure: *LoadFailure) bool {
     read_hint_mutex.lock();
     const issue = if (read_hint.generation == gen) read_hint.issue else null;
     read_hint_mutex.unlock();
     const book = western.loadIssue(value, .{ .epoch32 = .{ .value = &state.app.comic.dl_gen, .expected = gen } }, issue) catch |err| {
-        if (state.app.comic.dl_gen.load(.acquire) == gen) {
-            logs.pushLog("error", "comics", @errorName(err), true);
-            state.showToastTyped(if (err == error.MissingIssue) "This source does not have the requested issue. Choose another source." else if (err == error.ConfirmationRequired) "This publisher requires age confirmation on its website" else if (err == error.TooLarge) "This issue exceeds the reader limit; choose another issue" else "Could not load this issue. Try another source or retry.", .warning);
-        }
+        failure.* = switch (err) {
+            error.NoIssues => .no_issues,
+            error.NoPages => .no_pages,
+            error.MissingIssue => .missing_issue,
+            error.ConfirmationRequired => .age_confirmation,
+            error.TooLarge => .too_large,
+            else => .unavailable,
+        };
+        if (state.app.comic.dl_gen.load(.acquire) == gen) logs.pushLog("error", "comics", @errorName(err), true);
         return false;
     };
     defer book.deinit();
@@ -3773,7 +3848,7 @@ pub fn renderContent() void {
     }
     // A comic is open → the reader fills the whole tab (images + tools live in
     // renderPaneContent). Reading happens here in Browse, not the player route.
-    if (state.app.comic.is_loading.load(.acquire) or state.app.comic.page_count > 0) {
+    if (readerOpen()) {
         // Restore the persisted page once the issue's pages exist, then keep the
         // last-read page persisted (debounced) for as long as the reader is up.
         applyPendingResume();
@@ -4399,6 +4474,33 @@ pub fn renderPaneContent(pane_idx: usize) void {
             .gravity_y = 0.5,
             .expand = .both,
         });
+        return;
+    }
+
+    if (loadFailure()) |failure| {
+        var panel = dvui.box(@src(), .{ .dir = .vertical }, .{
+            .gravity_x = 0.5,
+            .gravity_y = 0.5,
+            .margin = dvui.Rect.all(16),
+        });
+        defer panel.deinit();
+        _ = dvui.label(@src(), "{s}", .{failure.message()}, .{
+            .color_text = .{ .color = theme.colors.text_primary },
+            .gravity_x = 0.5,
+        });
+        var actions = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_x = 0.5 });
+        defer actions.deinit();
+        if (components.actionButton(@src(), "Back to comics", .secondary, 1)) closeComic();
+        if (failure == .age_confirmation) {
+            const comic = &state.app.comic;
+            if (publisherConfirmationUrl(comic.url_buf[0..comic.url_len])) |url| {
+                if (components.actionButton(@src(), "Open publisher website", .primary, 2)) {
+                    var buf: [512]u8 = undefined;
+                    const link = @import("opal-fmt").bufPrintZ(&buf, "{s}", .{url}) catch return;
+                    _ = @import("../core/c.zig").sdl.SDL_OpenURL(link.ptr);
+                }
+            }
+        }
         return;
     }
 

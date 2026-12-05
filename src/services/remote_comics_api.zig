@@ -122,8 +122,18 @@ pub fn apiComics(stream: std.Io.net.Stream, api_path: []const u8, query: []const
     escJsonWrite(&w, cm.next_url[0..@min(cm.next_url_len, cm.next_url.len)]);
     w.writeAll("\",\"prev_url\":\"") catch return;
     escJsonWrite(&w, cm.prev_url[0..@min(cm.prev_url_len, cm.prev_url.len)]);
-    w.writeAll("\",\"chapters\":[") catch return;
     const comics_svc = @import("comics.zig");
+    if (!reader_loading) if (comics_svc.loadFailure()) |failure| {
+        w.writeAll("\",\"load_message\":\"") catch return;
+        escJsonWrite(&w, failure.message());
+        if (failure == .age_confirmation) {
+            if (comics_svc.publisherConfirmationUrl(cm.url_buf[0..@min(cm.url_len, cm.url_buf.len)])) |url| {
+                w.writeAll("\",\"publisher_url\":\"") catch return;
+                escJsonWrite(&w, url);
+            }
+        }
+    };
+    w.writeAll("\",\"chapters\":[") catch return;
     if (@import("comics_pure.zig").mangaIdFromRoute(cm.url_buf[0..@min(cm.url_len, cm.url_buf.len)]) != null and !reader_loading) {
         var i: usize = 0;
         while (comics_svc.mangaDexChapterRow(i)) |row| : (i += 1) {

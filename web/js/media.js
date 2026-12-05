@@ -364,6 +364,21 @@ async function openComic(url){
     try {
       const d = await api('/comics');
       if (generation !== comicGeneration) return;
+      if (!d.loading && d.load_message) {
+        clearInterval(cxPages);
+        const status = $('cx-progress');
+        status.textContent = d.load_message;
+        if (d.publisher_url) {
+          const link = document.createElement('a');
+          link.href = d.publisher_url;
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+          link.textContent = 'Open publisher website';
+          status.append(' ', link);
+        }
+        $('cx-pages').replaceChildren();
+        return;
+      }
       // Download workers finish out of order; only request actual ready pages
       // and keep their nodes in reading order as earlier pages arrive.
       $('cx-progress').textContent = d.loading ? 'Loading chapter…' : d.pages

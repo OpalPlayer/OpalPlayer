@@ -80,6 +80,15 @@ class WebcomicSources(unittest.TestCase):
         self.assertTrue(browse['results'][0]['url'].startswith(provider+':'))
         denied=live.request('GET','/api/comics/search?q=Fixture&source=unknown',host=self.opal.loopback_authority,extra_headers=self.headers)
         self.assertEqual(denied.status,400)
+    def test_reader_reports_failed_issue_and_clears_after_a_successful_open(self):
+        self.api('comics/load?'+urlencode({'url':'xkcd:13'}))
+        failure = self.until('comics', lambda d: d['url'] == 'xkcd:13' and not d['loading'])
+        self.assertEqual(failure.get('load_message'), 'Could not load this comic. Try again or choose another source.')
+        self.assertEqual(failure['pages'], 0)
+
+        self.api('comics/load?'+urlencode({'url':'xkcd:12'}))
+        recovered = self.until('comics', lambda d: d['url'] == 'xkcd:12' and d['downloaded'] == 1)
+        self.assertIsNone(recovered.get('load_message'))
     def test_xkcd_archive_numeric_search_reaches_real_reader(self):self.check_reader('xkcd','12')
     def test_smbc_recent_search_reaches_full_main_panel_reader(self):self.check_reader('smbc','Fixture SMBC')
 if __name__=='__main__':
