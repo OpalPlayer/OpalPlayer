@@ -7,7 +7,7 @@ pkgver=0.8.5
 pkgrel=1
 pkgdesc="Play everything — media player, universal search, torrent streaming, local AI (official binary)"
 arch=('x86_64')
-url="https://github.com/debpalash/Opal"
+url="https://github.com/OpalPlayer/OpalPlayer"
 license=('GPL-3.0-only')
 provides=("opal-media-player=$pkgver")
 conflicts=('opal-media-player')
@@ -27,8 +27,8 @@ optdepends=(
 )
 makedepends=('gcc' 'boost' 'pkgconf')
 source=(
-    "https://github.com/debpalash/Opal/releases/download/v$pkgver/opal-$pkgver-linux-x86_64.tar.gz"
-    "Opal-$pkgver.tar.gz::https://github.com/debpalash/Opal/archive/refs/tags/v$pkgver.tar.gz"
+    "https://github.com/OpalPlayer/OpalPlayer/releases/download/v$pkgver/opal-$pkgver-linux-x86_64.tar.gz"
+    "OpalPlayer-$pkgver.tar.gz::https://github.com/OpalPlayer/OpalPlayer/archive/refs/tags/v$pkgver.tar.gz"
 )
 sha256sums=('SKIP' 'SKIP') # filled by updpkgsums at submission time
 
@@ -36,7 +36,7 @@ build() {
     # The wrapper owns the C++ ABI. Rebuild it against the Arch libtorrent
     # installed at package build time, without rebuilding the Opal binary.
     # Full RELRO by hand: makepkg's hardening LDFLAGS are not on this line.
-    cd "Opal-$pkgver"
+    cd "OpalPlayer-$pkgver"
     g++ -std=c++17 -O3 -shared -fPIC -Wl,-soname,libtorrent_wrapper.so \
         -Wl,-z,relro -Wl,-z,now \
         $(pkg-config --cflags libtorrent-rasterbar) src/torrent_wrapper.cpp \

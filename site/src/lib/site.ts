@@ -1,6 +1,6 @@
 export const SITE_URL = "https://opal.palash.dev";
 export const SITE_NAME = "Opal Media Player";
-export const REPO = "https://github.com/debpalash/Opal";
+export const REPO = "https://github.com/OpalPlayer/OpalPlayer";
 export const AUTHOR_URL = "https://x.com/idebpalash";
 export const SOCIAL_IMAGE = "/assets/social-preview.png";
 

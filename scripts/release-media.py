@@ -36,7 +36,7 @@ def load(tag, root=ROOT):
             raise ValueError('visual is too small to show a feature clearly')
     return data
 
-def markdown(data, repo='debpalash/Opal'):
+def markdown(data, repo='OpalPlayer/OpalPlayer'):
     rows = ['### A look at this release', '']
     for item in data['items']:
         rows += [f"![{item['alt']}](https://raw.githubusercontent.com/{repo}/{data['tag']}/{item['path']})", '', item['caption'], '']
@@ -47,7 +47,7 @@ if __name__ == '__main__':
     parser.add_argument('tag')
     parser.add_argument('--markdown', action='store_true')
     parser.add_argument('--optional', action='store_true', help='older tags may have no manifest')
-    parser.add_argument('--repo', default='debpalash/Opal')
+    parser.add_argument('--repo', default='OpalPlayer/OpalPlayer')
     args = parser.parse_args()
     try:
         if args.optional and not (ROOT / 'docs/releases' / args.tag / 'media.json').exists():

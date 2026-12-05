@@ -164,7 +164,7 @@ pub fn renderAboutTab() void {
                 .margin = .{ .x = 0, .y = theme.spacing.xs, .w = 0, .h = 0 },
             });
             defer links.deinit();
-            aboutLink(2540, brands.icon(.github), "GitHub", "https://github.com/debpalash/Opal", theme.colors.text_secondary);
+            aboutLink(2540, brands.icon(.github), "GitHub", "https://github.com/OpalPlayer/OpalPlayer", theme.colors.text_secondary);
             aboutLink(2541, icons.tvg.lucide.scale, "License (GPL-3.0)", "https://www.gnu.org/licenses/gpl-3.0.html", theme.colors.text_secondary);
             aboutLink(2542, icons.tvg.lucide.heart, "Donate · PayPal", "https://paypal.me/palashCoder", theme.colors.danger);
             aboutLink(2543, icons.tvg.lucide.coffee, "Buy me a Ko-fi", "https://ko-fi.com/debpalash", theme.colors.warning);

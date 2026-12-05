@@ -118,6 +118,8 @@ jobs:
         working-directory: extension
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: true
       - uses: actions/setup-node@v4
         with:
           # The extension's unit tests import TypeScript sources directly, which needs
@@ -277,6 +279,8 @@ jobs:
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: true
       - uses: mlugg/setup-zig@v2
         with:
           version: 0.17.0

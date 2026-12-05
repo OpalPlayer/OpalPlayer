@@ -32,7 +32,7 @@ const std = @import("std");
 /// MusicBrainz *requires* a descriptive, contactable User-Agent; a generic
 /// browser UA is explicitly against their rules and gets you blocked.
 pub const USER_AGENT = "Opal/" ++ @import("build_options").app_version ++
-    " (+https://github.com/debpalash/Opal)";
+    " (+https://github.com/OpalPlayer/OpalPlayer)";
 
 /// MusicBrainz enforces ~1 request/second per client. ListenBrainz labs is more
 /// forgiving but we stay polite.

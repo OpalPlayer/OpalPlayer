@@ -230,9 +230,9 @@ without sandboxing, and a Lua plugin can request unsandboxed execution via
 ## Changes to this policy
 
 This policy may be updated as Opal evolves. The authoritative version lives in
-the project repository: <https://github.com/debpalash/Opal>.
+the project repository: <https://github.com/OpalPlayer/OpalPlayer>.
 
 ## Contact
 
 Privacy questions or concerns: open an issue at
-<https://github.com/debpalash/Opal/issues>.
+<https://github.com/OpalPlayer/OpalPlayer/issues>.

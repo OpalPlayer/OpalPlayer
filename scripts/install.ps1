@@ -7,7 +7,7 @@
   to run there and tells you to go download the .msi by hand. This is the missing
   half: the same one-command install, in the shell Windows actually has.
 
-    irm https://raw.githubusercontent.com/debpalash/Opal/main/scripts/install.ps1 | iex
+    irm https://raw.githubusercontent.com/OpalPlayer/OpalPlayer/main/scripts/install.ps1 | iex
 
   Every download is verified against the release's SHA256SUMS.txt, exactly as the
   sh installer does.
@@ -32,7 +32,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-$Repo = 'debpalash/Opal'
+$Repo = 'OpalPlayer/OpalPlayer'
 $Api  = "https://api.github.com/repos/$Repo"
 $Dl   = "https://github.com/$Repo/releases/download"
 

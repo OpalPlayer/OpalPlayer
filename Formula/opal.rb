@@ -2,8 +2,8 @@ class Opal < Formula
   # The release app bundles its media and torrent dylibs; the bare CLI tarball
   # needs a matching Homebrew mpv/FFmpeg and cannot be installed independently.
   desc "Pure-Zig desktop media browser and AI copilot"
-  homepage "https://github.com/debpalash/Opal"
-  url "https://github.com/debpalash/Opal/releases/download/v0.8.7/Opal-0.8.7-macos-arm64.app.zip"
+  homepage "https://github.com/OpalPlayer/OpalPlayer"
+  url "https://github.com/OpalPlayer/OpalPlayer/releases/download/v0.8.7/Opal-0.8.7-macos-arm64.app.zip"
   sha256 "055aeb52eeca077852b357e222e3c8675e30b32a6e2927a7c781513b0dc35e49"
   license "GPL-3.0-only"
 

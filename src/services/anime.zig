@@ -610,7 +610,7 @@ pub fn loadTrendingAnime() void {
 }
 
 // ══════════════════════════════════════════════════════════
-// `lists` source plugin — anime index from debpalash/opal-plugins (lists/)
+// `lists` source plugin — anime index from OpalPlayer/plugins (lists/)
 // ══════════════════════════════════════════════════════════
 //
 // ENDPOINT: this is a METADATA source, so it ships with a working default and an
@@ -653,7 +653,7 @@ const LISTS_MAX_BYTES: usize = 4 * 1024 * 1024;
 /// Built-in default. An installed `lists` plugin overrides it (see listsBase).
 // The id-mapping data was consolidated from debpalash/lists into the
 // opal-plugins repo (lists/ subdir); the old repo is an archived mirror.
-const LISTS_DEFAULT_BASE = "https://raw.githubusercontent.com/debpalash/opal-plugins/main/lists";
+const LISTS_DEFAULT_BASE = "https://raw.githubusercontent.com/OpalPlayer/plugins/main/lists";
 
 /// The installed plugin's endpoint if there is one, else the built-in default.
 ///
@@ -662,7 +662,10 @@ const LISTS_DEFAULT_BASE = "https://raw.githubusercontent.com/debpalash/opal-plu
 /// plugin installed — i.e. every machine — so the chip was permanently hidden.
 fn listsBase() ?[]const u8 {
     if (@import("../core/source_config.zig").get("lists", "base")) |b| {
-        if (b.len > 0) return b;
+        const previous = "https://raw.githubusercontent.com/debpalash/opal-plugins/main/lists";
+        const former_org_path = "https://raw.githubusercontent.com/OpalPlayer/opal-plugins/main/lists";
+        const trimmed = std.mem.trimEnd(u8, b, "/");
+        if (trimmed.len > 0 and !std.mem.eql(u8, trimmed, previous) and !std.mem.eql(u8, trimmed, former_org_path)) return b;
     }
     return LISTS_DEFAULT_BASE;
 }

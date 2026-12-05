@@ -25,9 +25,9 @@ class UpdaterTest(unittest.TestCase):
             "tag_name": "v99.0.0",
             "assets": [
                 {"name": "Opal-99.0.0-macos-arm64.dmg",
-                 "browser_download_url": "https://github.com/debpalash/Opal/releases/download/v99.0.0/Opal-99.0.0-macos-arm64.dmg"},
+                 "browser_download_url": "https://github.com/OpalPlayer/OpalPlayer/releases/download/v99.0.0/Opal-99.0.0-macos-arm64.dmg"},
                 {"name": "SHA256SUMS.txt",
-                 "browser_download_url": "https://github.com/debpalash/Opal/releases/download/v99.0.0/SHA256SUMS.txt"},
+                 "browser_download_url": "https://github.com/OpalPlayer/OpalPlayer/releases/download/v99.0.0/SHA256SUMS.txt"},
             ],
         }
         response.write_text(json.dumps(release))
@@ -35,7 +35,7 @@ class UpdaterTest(unittest.TestCase):
         helper.write_text(
             "#!" + sys.executable + "\n"
             "import os, sys, time\n"
-            "if any('api.github.com/repos/debpalash/Opal/releases/latest' in a for a in sys.argv):\n"
+            "if any('api.github.com/repos/OpalPlayer/OpalPlayer/releases/latest' in a for a in sys.argv):\n"
             "    data = open(os.environ['OPAL_TEST_RELEASE'], 'rb').read()\n"
             "    if data == b'SLOW':\n"
             "        open(os.environ['OPAL_TEST_RELEASE'] + '.pid', 'w').write(str(os.getpid()))\n"

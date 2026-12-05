@@ -12,14 +12,14 @@
 Manga & comic reader · Jellyfin & Plex client · Casting · Watch parties · Subtitles · Translation<br>
 Downloads · RSS · Plugins · Local AI · Voice control · Agent `
 
-[![Latest release](https://img.shields.io/github/v/release/debpalash/Opal?label=release&color=8b5cf6)](https://github.com/debpalash/Opal/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/debpalash/Opal/total?color=8b5cf6)](https://github.com/debpalash/Opal/releases)
+[![Latest release](https://img.shields.io/github/v/release/OpalPlayer/OpalPlayer?label=release&color=8b5cf6)](https://github.com/OpalPlayer/OpalPlayer/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/OpalPlayer/OpalPlayer/total?color=8b5cf6)](https://github.com/OpalPlayer/OpalPlayer/releases)
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-8b5cf6)](LICENSE)
-[![CI](https://github.com/debpalash/Opal/actions/workflows/ci.yml/badge.svg)](https://github.com/debpalash/Opal/actions/workflows/ci.yml)
+[![CI](https://github.com/OpalPlayer/OpalPlayer/actions/workflows/ci.yml/badge.svg)](https://github.com/OpalPlayer/OpalPlayer/actions/workflows/ci.yml)
 
 **macOS · Linux · Windows · iOS · Android (preview)**
 
-**[Download](https://github.com/debpalash/Opal/releases/latest)** · [Website](https://opal.palash.dev) · [Features](#everything-in-one-app) · [Install](#get-it) · [What’s new](CHANGELOG.md)
+**[Download](https://github.com/OpalPlayer/OpalPlayer/releases/latest)** · [Website](https://opal.palash.dev) · [Features](#everything-in-one-app) · [Install](#get-it) · [What’s new](CHANGELOG.md)
 
 </div>
 
@@ -94,10 +94,10 @@ Streaming is split across subscriptions, servers, and a dozen apps. Opal puts it
 One command detects your platform and verifies the download:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/debpalash/Opal/main/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/OpalPlayer/OpalPlayer/main/scripts/install.sh | sh
 ```
 
-Or grab a package from [Releases](https://github.com/debpalash/Opal/releases/latest):
+Or grab a package from [Releases](https://github.com/OpalPlayer/OpalPlayer/releases/latest):
 
 | Platform | Install |
 | --- | --- |
@@ -112,7 +112,7 @@ Or grab a package from [Releases](https://github.com/debpalash/Opal/releases/lat
 
 - **macOS:** if an unnotarized DMG shows “damaged,” run `sudo xattr -cr /Applications/Opal.app`. Intel Macs need a source build with `HOMEBREW_PREFIX=/usr/local`.
 - **Linux:** standard builds need glibc 2.38+. Ubuntu 20.04/22.04, Debian 12, and Mint 21 should use `_compat_amd64.deb` (glibc 2.31+); the installer picks it for you. [Compatibility details](packaging/linux-compat/README.md).
-- **Windows:** expect SmartScreen prompts and rough edges. [Report an issue](https://github.com/debpalash/Opal/issues).
+- **Windows:** expect SmartScreen prompts and rough edges. [Report an issue](https://github.com/OpalPlayer/OpalPlayer/issues).
 - **Updates:** Opal checks for updates and installs them in place on macOS. Package-managed installs update through their package manager.
 
 </details>
@@ -122,7 +122,7 @@ Or grab a package from [Releases](https://github.com/debpalash/Opal/releases/lat
 ## Control it from anywhere
 
 - **From your phone:** enable **Settings → Web UI**, set **Network** to **LAN**, and scan the QR code. [Phone guide](docs/web-companion.md)
-- **From your browser:** the [Opal Connect](extension/README.md) extension for Chrome, Edge, and Firefox sends videos to Opal and controls playback.
+- **From your browser:** the [Opal Connect](https://github.com/OpalPlayer/extension) extension for Chrome, Edge, and Firefox sends videos to Opal and controls playback.
 - **From an AI agent:** turn on **Settings → Agent Access** and connect `opal-mcp` to Claude Code, Codex, Gemini CLI, or any MCP client. Destructive tools are off until you opt in. [Agent guide](docs/mcp.md)
 
 <a id="building-from-source"></a>
@@ -133,7 +133,7 @@ Or grab a package from [Releases](https://github.com/debpalash/Opal/releases/lat
 
 ```sh
 brew install mpv sqlite sdl2 libtorrent-rasterbar webp
-git clone https://github.com/debpalash/Opal.git && cd Opal
+git clone https://github.com/OpalPlayer/OpalPlayer.git && cd Opal
 zig build run
 ```
 
@@ -155,9 +155,9 @@ zig build run
 
 ## Support
 
-If Opal replaces a subscription for you, [star the repo](https://github.com/debpalash/Opal/stargazers) to help others find it.
+If Opal replaces a subscription for you, [star the repo](https://github.com/OpalPlayer/OpalPlayer/stargazers) to help others find it.
 
-[Report a bug](.github/SUPPORT.md) · [Discussions](https://github.com/debpalash/Opal/discussions) · [Ko-fi](https://ko-fi.com/debpalash) · [PayPal](https://paypal.me/palashCoder)
+[Report a bug](.github/SUPPORT.md) · [Discussions](https://github.com/OpalPlayer/OpalPlayer/discussions) · [Ko-fi](https://ko-fi.com/debpalash) · [PayPal](https://paypal.me/palashCoder)
 
 ---
 

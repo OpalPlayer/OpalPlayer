@@ -557,7 +557,7 @@ def test_anime_lists_plugin():
     # infringing endpoints, and Jikan and AniList, the other two anime metadata
     # APIs, are both hardcoded.
     # The data was consolidated from the former debpalash/lists repo into
-    # debpalash/opal-plugins (lists/ subdir); the base URL points there now.
+    # OpalPlayer/plugins (lists/ subdir); the base URL points there now.
     import json as _json
     an = _src("src/services/anime.zig")
     pure = _src("src/services/anime_lists_pure.zig")

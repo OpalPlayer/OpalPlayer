@@ -88,7 +88,7 @@ void opal_app_identity_init(void) {
 - (void)toggleOpalFullscreen:(id)sender { (void)sender; opal_menu_push(OPAL_MENU_FULLSCREEN); }
 - (void)openHelp:(id)sender {
     (void)sender;
-    [[NSWorkspace sharedWorkspace] openURL:[NSURL URLWithString:@"https://github.com/debpalash/Opal"]];
+    [[NSWorkspace sharedWorkspace] openURL:[NSURL URLWithString:@"https://github.com/OpalPlayer/OpalPlayer"]];
 }
 @end
 

@@ -33,7 +33,7 @@ const WAYS: Way[] = [
     label: "pacman",
     note: "Opal is not in the official repositories. Download the .pkg.tar.zst from the latest release, then install it with pacman.",
     lines: [
-      "curl -s https://api.github.com/repos/debpalash/Opal/releases/latest | grep -o 'https://[^\"]*x86_64\\.pkg\\.tar\\.zst' | xargs curl -LO",
+      "curl -s https://api.github.com/repos/OpalPlayer/OpalPlayer/releases/latest | grep -o 'https://[^\"]*x86_64\\.pkg\\.tar\\.zst' | xargs curl -LO",
       "sudo pacman -U ./opal-*-x86_64.pkg.tar.zst",
     ],
   },

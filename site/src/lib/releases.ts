@@ -8,10 +8,10 @@
  * in a single unauthenticated request, which matters: api.github.com allows 60
  * an hour per IP, and every island firing its own would burn that on one visit.
  */
-const REPO_API = "https://api.github.com/repos/debpalash/Opal";
+const REPO_API = "https://api.github.com/repos/OpalPlayer/OpalPlayer";
 const LIST = `${REPO_API}/releases?per_page=100`;
 
-export const REPO = "https://github.com/debpalash/Opal";
+export const REPO = "https://github.com/OpalPlayer/OpalPlayer";
 
 export type Asset = {
   name: string;

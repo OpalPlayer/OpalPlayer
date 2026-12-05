@@ -892,7 +892,7 @@ def test_version_reaches_host_api_and_user_agents():
 def test_release_notes():
     """Every release through v0.6.4 published a body of exactly one line:
 
-        **Full Changelog**: https://github.com/debpalash/Opal/compare/v0.6.2...v0.6.3
+        **Full Changelog**: https://github.com/OpalPlayer/OpalPlayer/compare/v0.6.2...v0.6.3
 
     The publish job set `generate_release_notes: true`, and this repo lands
     work by direct commit rather than PR — so GitHub had nothing to summarise

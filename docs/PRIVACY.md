@@ -23,7 +23,7 @@ the next sprint (tracked in the `ROADMAP.md` v2 section).
 
 | Endpoint | Trigger | Request payload | PII | Toggle |
 |---|---|---|---|---|
-| `https://api.github.com/repos/debpalash/Opal/releases/latest` | `appInit` background thread fires `updater.checkAsync()` on every launch (`src/main.zig:144`) | GET, `Accept: application/vnd.github+json`, `User-Agent: Opal-Updater`. No body. (`src/services/updater.zig:103-130`) | None besides IP + UA | No UI toggle today. Hardcoded fire-on-launch. **Flag: should be opt-in.** |
+| `https://api.github.com/repos/OpalPlayer/OpalPlayer/releases/latest` | `appInit` background thread fires `updater.checkAsync()` on every launch (`src/main.zig:144`) | GET, `Accept: application/vnd.github+json`, `User-Agent: Opal-Updater`. No body. (`src/services/updater.zig:103-130`) | None besides IP + UA | No UI toggle today. Hardcoded fire-on-launch. **Flag: should be opt-in.** |
 | `https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos` (or `…/yt-dlp` on Linux) | `appInit` calls `ytdlp.ensureAvailable()` (`src/main.zig:140`). Downloads only if `~/.config/zigzag/bin/yt-dlp` is missing. | GET, no auth, redirected via `curl -L`. (`src/services/ytdlp.zig:69-115`) | None besides IP | No UI toggle. Skipped if the binary already exists. **Flag: should at minimum show a "fetch yt-dlp from GitHub?" prompt.** |
 
 Everything else in this document is user-initiated.

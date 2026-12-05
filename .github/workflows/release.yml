@@ -560,7 +560,7 @@ jobs:
 
           Windows support is alpha: it is the newest port and is not yet at
           parity with macOS and Linux. Expect rough edges. Bug reports at
-          https://github.com/debpalash/Opal/issues are what move it forward.
+          https://github.com/OpalPlayer/OpalPlayer/issues are what move it forward.
 
           Run opal.exe. Keep every DLL in this folder next to it — they are
           the MSYS2/MINGW64 runtime (plus Microsoft's onnxruntime and the
@@ -569,7 +569,7 @@ jobs:
           Prefer a normal installer? Grab Opal-${VERSION}-windows-x86_64.msi
           from the same release page (Start Menu shortcut included).
 
-          https://github.com/debpalash/Opal
+          https://github.com/OpalPlayer/OpalPlayer
           EOF
           echo "--- staged payload ---"
           ls -l staging/
@@ -788,13 +788,15 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: true
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
       - name: Build Opal Connect (Chrome + Firefox)
         working-directory: extension
         run: |
-          npm install
+          npm ci --ignore-scripts
           npx extension build --browser chrome  --zip --polyfill
           npx extension build --browser firefox --zip --polyfill
           VER=$(node -p "require('./manifest.json').version")

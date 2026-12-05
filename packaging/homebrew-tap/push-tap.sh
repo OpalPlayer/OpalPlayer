@@ -34,13 +34,13 @@ cat > "$workdir/README.md" <<'EOF'
 brew install debpalash/tap/opal
 ```
 
-Formulae here track [Opal](https://github.com/debpalash/Opal) releases.
+Formulae here track [Opal](https://github.com/OpalPlayer/OpalPlayer) releases.
 EOF
 
 cd "$workdir"
 git add -A
 git diff --cached --quiet || {
-    git commit -m "opal: sync formula from debpalash/Opal"
+    git commit -m "opal: sync formula from OpalPlayer/OpalPlayer"
     git push origin HEAD
 }
 echo "✓ tap published — brew install debpalash/tap/opal"

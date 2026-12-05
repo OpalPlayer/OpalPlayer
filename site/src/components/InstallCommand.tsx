@@ -1,7 +1,7 @@
 import { useState } from "react";
 
 const INSTALL =
-  "curl -fsSL https://raw.githubusercontent.com/debpalash/Opal/main/scripts/install.sh | sh";
+  "curl -fsSL https://raw.githubusercontent.com/OpalPlayer/OpalPlayer/main/scripts/install.sh | sh";
 
 /**
  * The install one-liner, with a copy button.

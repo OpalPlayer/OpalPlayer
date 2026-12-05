@@ -23,4 +23,4 @@ Opal ships with no content sources enabled and hosts no content.
 
 ## Source
 
-- [GitHub repository](https://github.com/debpalash/Opal): source code, issues and releases
+- [GitHub repository](https://github.com/OpalPlayer/OpalPlayer): source code, issues and releases

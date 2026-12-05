@@ -690,7 +690,7 @@ test "regression: MangaDex hosts get the API UA, scrapers keep the browser UA" {
     // bot), so search returned nothing and every cover was blank. Verified live.
     var buf: [768]u8 = undefined;
     const id = "801513ba-a712-498c-8f57-cae55b38cc92";
-    const app_ua = "Opal/test-version (+https://github.com/debpalash/Opal)";
+    const app_ua = "Opal/test-version (+https://github.com/OpalPlayer/OpalPlayer)";
 
     try std.testing.expectEqualStrings(app_ua, userAgentFor(buildSearchUrl(&buf, "x", 20, 0).?, app_ua));
     try std.testing.expectEqualStrings(app_ua, userAgentFor(buildFeedUrl(&buf, id, 1, 0).?, app_ua));
@@ -708,7 +708,7 @@ test "regression: MangaDex hosts get the API UA, scrapers keep the browser UA" {
 test "regression: Poorly Drawn Lines images get the app UA, not the spoofed browser UA" {
     // Verified live (Nov 2026): the Chrome UA gets a connection reset on
     // poorlydrawnlines.com/wp-content/uploads/…; the app UA gets 200 image/png.
-    const app_ua = "Opal/test-version (+https://github.com/debpalash/Opal)";
+    const app_ua = "Opal/test-version (+https://github.com/OpalPlayer/OpalPlayer)";
     try std.testing.expectEqualStrings(app_ua, userAgentFor("https://poorlydrawnlines.com/wp-content/uploads/2013/10/bear_and_penguin.png", app_ua));
     try std.testing.expectEqualStrings(app_ua, userAgentFor("https://www.poorlydrawnlines.com/wp-json/wp/v2/posts/4080", app_ua));
     // Only the HOST decides: a path or query that merely names a listed host

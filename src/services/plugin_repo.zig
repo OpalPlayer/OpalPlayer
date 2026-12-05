@@ -191,7 +191,7 @@ fn setMsg(comptime fmt: []const u8, args: anytype) void {
 }
 
 pub fn repo() []const u8 {
-    return if (repo_len > 0) repo_buf[0..repo_len] else "debpalash/opal-plugins";
+    return if (repo_len > 0) repo_buf[0..repo_len] else "OpalPlayer/plugins";
 }
 
 fn tokenPath(buf: []u8) []const u8 {

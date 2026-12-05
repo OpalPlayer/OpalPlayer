@@ -1,7 +1,7 @@
 #!/bin/sh
 # Opal — official one-command installer / updater / version manager.
 #
-#   curl -fsSL https://raw.githubusercontent.com/debpalash/Opal/main/scripts/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/OpalPlayer/OpalPlayer/main/scripts/install.sh | sh
 #
 # Commands (pass after the script, or via `sh -s -- <cmd>` when piping):
 #   install        install the latest release (default)
@@ -24,7 +24,7 @@
 #   Windows                not handled by this script (deliberately — a sh
 #                          installer is the wrong tool there). Download the
 #                          .msi installer or the portable .zip from
-#                          https://github.com/debpalash/Opal/releases
+#                          https://github.com/OpalPlayer/OpalPlayer/releases
 #
 # Standard Linux artifacts require glibc 2.38+. Releases from v0.8.8 include
 # a private-runtime .deb for Debian/Ubuntu hosts with glibc 2.31–2.37.
@@ -33,7 +33,7 @@
 # Every download is verified against the release's SHA256SUMS.txt.
 set -eu
 
-REPO="debpalash/Opal"
+REPO="OpalPlayer/OpalPlayer"
 API="https://api.github.com/repos/$REPO"
 DL="https://github.com/$REPO/releases/download"
 STATE_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/opal"

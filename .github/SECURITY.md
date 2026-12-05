@@ -24,7 +24,7 @@ Report privately through either channel:
 
 - **GitHub Private Advisory (preferred):** open a report via the repository's
   **Security → Report a vulnerability** tab
-  (<https://github.com/debpalash/Opal/security/advisories/new>). This keeps the
+  (<https://github.com/OpalPlayer/OpalPlayer/security/advisories/new>). This keeps the
   discussion private until a fix is available.
 
 When reporting, please include where practical:

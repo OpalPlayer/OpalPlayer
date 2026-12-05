@@ -49,7 +49,7 @@ make run    # forces -fsys=sdl2 + SDL_VIDEODRIVER=wayland
 ### Clone
 
 ```sh
-git clone https://github.com/debpalash/Opal.git
+git clone --recurse-submodules https://github.com/OpalPlayer/OpalPlayer.git
 cd Opal
 zig build run
 ```
@@ -204,7 +204,7 @@ Report the pass/fail/skip tally in your PR description. `tests/test_features.py`
 1. **Fork** and **branch** off `main` (don't push directly to `main`): `git checkout -b feat/my-feature`.
 2. Make your change, **add/update the required test(s)**, and run `just fmt`.
 3. Run the full gate: `zig build test` **and** `python3 tests/test_features.py` — both at 0 fail.
-4. Open a PR against `debpalash/Opal:main` (use the `gh` CLI for GitHub operations).
+4. Open a PR against `OpalPlayer/OpalPlayer:main` (use the `gh` CLI for GitHub operations).
 5. In the PR description, include:
    - What changed and why.
    - The test you added/updated.

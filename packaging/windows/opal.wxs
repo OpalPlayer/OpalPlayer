@@ -38,7 +38,7 @@
              Compressed="yes"
              InstallScope="perMachine"
              Description="Opal - play everything. The evolved media player."
-             Comments="https://github.com/debpalash/Opal" />
+             Comments="https://github.com/OpalPlayer/OpalPlayer" />
 
     <MajorUpgrade AllowSameVersionUpgrades="$(var.AllowSameVersionUpgrades)"
                   Schedule="$(var.UpgradeSchedule)"
@@ -47,8 +47,8 @@
 
     <Icon Id="OpalIcon" SourceFile="$(var.IconPath)" />
     <Property Id="ARPPRODUCTICON" Value="OpalIcon" />
-    <Property Id="ARPURLINFOABOUT" Value="https://github.com/debpalash/Opal" />
-    <Property Id="ARPHELPLINK" Value="https://github.com/debpalash/Opal/issues" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/OpalPlayer/OpalPlayer" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/OpalPlayer/OpalPlayer/issues" />
 
     <Directory Id="TARGETDIR" Name="SourceDir">
       <!-- Per-machine, 64-bit: C:\Program Files\Opal -->

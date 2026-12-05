@@ -335,7 +335,7 @@
       "type": "anime",
       "version": "1.0.0",
       "endpoints": {
-        "base": "https://raw.githubusercontent.com/debpalash/opal-plugins/main/lists"
+        "base": "https://raw.githubusercontent.com/OpalPlayer/plugins/main/lists"
       }
     },
     {

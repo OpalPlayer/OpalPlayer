@@ -47,7 +47,7 @@ Additional source probes:
 
 ## Earlier supplied links
 
-The original research is in the sibling `opal-plugins` repository:
+The source manifest, lists, and research are maintained in the [Opal plugins repository](https://github.com/OpalPlayer/plugins).
 
 - `catalog/SCAN_LOG.md`: aggregator coverage, user-pasted Reddit lists and gaps.
 - `catalog/anime-sources.json`: anime source candidates and exclusions.

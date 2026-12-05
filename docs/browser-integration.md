@@ -748,3 +748,11 @@ Not built: it cannot be done safely with the time left, and a half-built cookie 
 - Nothing was run against a real Cloudflare page or a real logged-in site.
 - Both queue play paths pass the stored headers; only one (a player already open) ran live.
 - Cookie import (14.6) and the WebSocket channel (13.4) remain unbuilt.
+
+## Lightpanda source rendering
+
+The Apple silicon macOS app bundles a source-built Lightpanda helper and enables it by default for Standard Ebooks search and chapter lists and for search on the public Wuxia site. Opal checks ordinary HTTPS first and tries the renderer if the parser finds no entries. Each render uses a fresh process with a time and output limit. Lightpanda uses anonymous sessions, applies robots rules, and blocks private network addresses. Turn it off under **Settings → Network → Lightpanda source browser**.
+
+In **Plugins → Sources**, select **Check source health** on an installed Madara or MangaThemesia card. Opal checks the first catalog page over HTTPS and reports how many titles its Comics parser can display. A successful response with zero titles triggers a Lightpanda check when the helper is enabled and available. Browser challenges and HTTP errors are reported on the card.
+
+Run `bash scripts/build-source-browser.sh` to build the helper beside the development executable. The macOS app build includes the helper and the pinned Lightpanda source. Set `OPAL_BUNDLE_SOURCE_BROWSER=0` to omit it in a local app build.

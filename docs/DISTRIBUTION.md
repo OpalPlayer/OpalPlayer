@@ -23,7 +23,7 @@ Rules of engagement:
       `CONTENT_POLICY.md` — going public with a blank takedown contact is
       asking for the wrong kind of first issue.
 - [ ] Confirm every artifact below is attached to the
-      [v0.1.0 release](https://github.com/debpalash/Opal/releases) with a
+      [v0.1.0 release](https://github.com/OpalPlayer/OpalPlayer/releases) with a
       `SHA256SUMS` file alongside.
 - [ ] Load the README logged-out: badges, screenshots, GIFs all render.
 
@@ -238,14 +238,14 @@ entries below; adjust section placement to whatever the list's TOC calls it.
       section):
 
       ```
-      - [Opal](https://github.com/debpalash/Opal) — Local-first media app: universal search, torrent streaming, and an on-device AI copilot, built on dvui + mpv.
+      - [Opal](https://github.com/OpalPlayer/OpalPlayer) — Local-first media app: universal search, torrent streaming, and an on-device AI copilot, built on dvui + mpv.
       ```
 
 - [ ] **awesome-zig (C-BJ)** — <https://github.com/C-BJ/awesome-zig>
       (separate list, separate PR; match its section style):
 
       ```
-      * [Opal](https://github.com/debpalash/Opal) - Local-first media app with universal search, torrent streaming, and an on-device AI copilot (dvui + mpv).
+      * [Opal](https://github.com/OpalPlayer/OpalPlayer) - Local-first media app with universal search, torrent streaming, and an on-device AI copilot (dvui + mpv).
       ```
 
 - [ ] **awesome-selfhosted** — <https://github.com/awesome-selfhosted/awesome-selfhosted>
@@ -259,21 +259,21 @@ entries below; adjust section placement to whatever the list's TOC calls it.
       expect a debate. Rendered entry:
 
       ```
-      - [Opal](https://github.com/debpalash/Opal) - Local-first media app that finds, curates and plays media from your disk, Jellyfin and sources you configure, with a phone-friendly web remote and JSON API. `GPL-3.0` `Zig`
+      - [Opal](https://github.com/OpalPlayer/OpalPlayer) - Local-first media app that finds, curates and plays media from your disk, Jellyfin and sources you configure, with a phone-friendly web remote and JSON API. `GPL-3.0` `Zig`
       ```
 
 - [ ] **awesome-mac** — <https://github.com/jaywcjlove/awesome-mac> (Video
       section; keep their icon suffixes):
 
       ```
-      * [Opal](https://github.com/debpalash/Opal) - Local-first media player that searches all your sources at once, streams torrents like files, and ships an on-device AI. [![Open-Source Software][OSS Icon]](https://github.com/debpalash/Opal) ![Freeware][Freeware Icon]
+      * [Opal](https://github.com/OpalPlayer/OpalPlayer) - Local-first media player that searches all your sources at once, streams torrents like files, and ships an on-device AI. [![Open-Source Software][OSS Icon]](https://github.com/OpalPlayer/OpalPlayer) ![Freeware][Freeware Icon]
       ```
 
 - [ ] **awesome-mpv** — <https://github.com/stax76/awesome-mpv> (front-ends
       / GUI section):
 
       ```
-      - [Opal](https://github.com/debpalash/Opal) - Local-first media app built on libmpv: universal search, torrent streaming, on-device AI copilot, watch parties.
+      - [Opal](https://github.com/OpalPlayer/OpalPlayer) - Local-first media app built on libmpv: universal search, torrent streaming, on-device AI copilot, watch parties.
       ```
 
 - [ ] **awesome-privacy** — <https://github.com/Lissy93/awesome-privacy>
@@ -281,7 +281,7 @@ entries below; adjust section placement to whatever the list's TOC calls it.
       which Opal clears on the merits):
 
       ```
-      - [Opal](https://github.com/debpalash/Opal) - Local-first media player and aggregator: no accounts, no telemetry, no cloud — history and AI memory live in a local SQLite file you own.
+      - [Opal](https://github.com/OpalPlayer/OpalPlayer) - Local-first media player and aggregator: no accounts, no telemetry, no cloud — history and AI memory live in a local SQLite file you own.
       ```
 
 - [ ] **AlternativeTo** — <https://alternativeto.net> — not a PR; create the
@@ -413,7 +413,7 @@ the launch).
       > Opal is public: one app that finds, curates, and plays whatever
       > you're in the mood for — with an AI that never leaves your machine.
       > Zig + mpv, no accounts, no telemetry, GPL-3.0.
-      > https://github.com/debpalash/Opal
+      > https://github.com/OpalPlayer/OpalPlayer
 
 <a id="what-we-will-not-do"></a>
 
