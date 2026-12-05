@@ -2025,6 +2025,7 @@ fn downloadSinglePage(i: usize, gen: u32) void {
         .headers = if (referer.len > 0) &accept_hdr else &.{},
         .secret_headers = secret[0..secret_n],
         .timeout_secs = 15,
+        .force_curl = comicfury.authorOrigin(referer) != null,
         .cancel_epoch = .{ .epoch32 = .{ .value = &state.app.comic.dl_gen, .expected = gen } },
     };
     var body = fetch.fetch(url, tmp_buf, opts) orelse tmp_buf[0..0];
@@ -5565,6 +5566,10 @@ fn loadComicFury(profile: []const u8, gen: u32, failure: *LoadFailure) bool {
     }
     if (state.app.comic.dl_gen.load(.acquire) != gen) return false;
     if (author) |origin| {
+        if (page_url.len <= state.app.comic.referer.len) {
+            @memcpy(state.app.comic.referer[0..page_url.len], page_url);
+            state.app.comic.referer_len = page_url.len;
+        }
         if (comicfury.authorAdjacent(&state.app.comic.next_url, origin, response.body, "next")) |next| state.app.comic.next_url_len = next.len;
         if (comicfury.authorAdjacent(&state.app.comic.prev_url, origin, response.body, "prev")) |previous| state.app.comic.prev_url_len = previous.len;
     } else {
