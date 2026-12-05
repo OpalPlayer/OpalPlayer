@@ -469,9 +469,9 @@ pub const AppState = struct {
     // Opt-in browser fallback for blocked scraper fetches: when a plain HTTP
     // fetch comes back as a Cloudflare / DDoS-Guard / captcha challenge, retry
     // through the paired browser, then the anti-detect engine
-    // (services/extraction_policy_pure.zig). Default OFF: no extraction path
-    // starts or borrows a browser until the user turns this on.
+    // (services/extraction_policy_pure.zig). This retry setting defaults OFF.
     extraction_browser_opt_in: bool = false,
+    source_browser_enabled: std.atomic.Value(bool) = .init(@import("../services/source_browser.zig").supported()),
 
     // ── Playback options verified present in upstream mpv (2026-08-01) ──
     // All three default OFF: each trades something real, so none should turn

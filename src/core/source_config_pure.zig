@@ -71,10 +71,16 @@ pub fn fingerprintEntries(entries: anytype) u64 {
     }
     return result;
 }
-pub fn copyEntryFields(entries: anytype, id: []const u8, out: []FieldSnapshot) ?usize {
+pub fn copyEntryFields(entries: anytype, id: []const u8, names: []const []const u8, out: []FieldSnapshot) ?usize {
     var count: usize = 0;
     for (entries) |entry| {
         if (!std.mem.eql(u8, id, entry.id[0..entry.id_len])) continue;
+        if (names.len != 0) {
+            const field = entry.field[0..entry.field_len];
+            for (names) |name| {
+                if (std.mem.eql(u8, name, field)) break;
+            } else continue;
+        }
         if (count >= out.len) return null; // Never publish partial credentials.
         out[count] = .{ .field_len = entry.field_len, .val_len = entry.val_len };
         @memcpy(out[count].field[0..entry.field_len], entry.field[0..entry.field_len]);
@@ -90,13 +96,15 @@ test "source snapshots own values and configuration identity ignores enumeration
     const a = Entry{ .id = "source", .id_len = 6, .field = "base", .field_len = 4, .val = &value, .val_len = 1 };
     const b = Entry{ .id = "source", .id_len = 6, .field = "user", .field_len = 4, .val = "b", .val_len = 1 };
     var fields: [2]FieldSnapshot = undefined;
-    try std.testing.expectEqual(@as(?usize, 2), copyEntryFields(&[_]Entry{ a, b }, "source", &fields));
+    try std.testing.expectEqual(@as(?usize, 2), copyEntryFields(&[_]Entry{ a, b }, "source", &.{}, &fields));
     const before = fingerprintEntries(&[_]Entry{ a, b });
     try std.testing.expectEqual(before, fingerprintEntries(&[_]Entry{ b, a }));
     value[0] = 'c';
     try std.testing.expectEqualStrings("a", fields[0].value("base").?);
     try std.testing.expect(before != fingerprintEntries(&[_]Entry{ a, b }));
-    try std.testing.expectEqual(@as(?usize, null), copyEntryFields(&[_]Entry{ a, b }, "source", fields[0..1]));
+    try std.testing.expectEqual(@as(?usize, null), copyEntryFields(&[_]Entry{ a, b }, "source", &.{}, fields[0..1]));
+    try std.testing.expectEqual(@as(?usize, 1), copyEntryFields(&[_]Entry{ a, b }, "source", &.{"user"}, fields[0..1]));
+    try std.testing.expectEqualStrings("b", fields[0].value("user").?);
 }
 
 /// Whether a source id is safe to use as a filename.

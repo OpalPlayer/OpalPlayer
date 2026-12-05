@@ -166,6 +166,52 @@ pub fn parseInto(body: []const u8, base: []const u8, source: Source, out: []Item
     result.valid_listing = result.valid_listing or (std.mem.indexOf(u8, body, "name=\"query\"") != null and std.mem.indexOf(u8, body, "Standard Ebooks") != null);
     return result;
 }
+
+/// A hydrated public Wuxia search can expose cards before it publishes the
+/// metadata required by the ordinary JSON parser. Keep the same work identities.
+pub fn parseRenderedInto(body: []const u8, base: []const u8, source: Source, out: []Item) Result {
+    var result = parseInto(body, base, source, out);
+    if (result.count != 0 or source != .wuxiaclick or !modernWuxia(base) or !validBase(base))
+        return result;
+
+    var prefix_buf: [1024]u8 = undefined;
+    const prefix = std.fmt.bufPrint(&prefix_buf, "{s}/novel/", .{std.mem.trimEnd(u8, base, "/")}) catch return result;
+    var cards: html.AnchorIter = .{ .html = body, .path = "/novel/" };
+    while (result.count < out.len) {
+        const card = cards.next() orelse break;
+        var item: Item = .{};
+        const url = html.sourceUrl(&item.url, base, card.url) orelse continue;
+        if (!std.mem.startsWith(u8, url, prefix) or !slugValid(url[prefix.len..])) continue;
+        for (out[0..result.count]) |*prior| {
+            if (std.mem.eql(u8, prior.url[0..prior.url_len], url)) break;
+        } else {
+            item.url_len = url.len;
+            item.title_len = text.htmlToText(card.title, &item.title);
+            if (item.title_len == 0) continue;
+            copyCover(&item, base, card.cover);
+            out[result.count] = item;
+            result.count += 1;
+        }
+    }
+    result.valid_listing = result.valid_listing or result.count > 0;
+    return result;
+}
+
+test "rendered Wuxia cards recover unique same-origin works from hydrated markup" {
+    const body =
+        "<a href='/novel/story'><span>Story &amp; Song</span></a>" ++
+        "<a href='/novel/story'>Duplicate</a>" ++
+        "<a href='https://example.org/novel/external'>External</a>" ++
+        "<a href='/novel/story/chapter/one'>Chapter</a>";
+    var items: [4]Item = undefined;
+    try std.testing.expectEqual(@as(usize, 0), parseInto(body, "https://wuxia.click", .wuxiaclick, &items).count);
+    const result = parseRenderedInto(body, "https://wuxia.click", .wuxiaclick, &items);
+    try std.testing.expect(result.valid_listing);
+    try std.testing.expectEqual(@as(usize, 1), result.count);
+    try std.testing.expectEqualStrings("Story & Song", items[0].title[0..items[0].title_len]);
+    try std.testing.expectEqualStrings("https://wuxia.click/novel/story", items[0].url[0..items[0].url_len]);
+}
+
 pub fn chapterListUrl(out: []u8, base: []const u8, source: Source, work: []const u8) ?[]const u8 {
     var owned: [1024]u8 = undefined;
     const checked = html.sourceUrl(&owned, base, work) orelse return null;

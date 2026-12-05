@@ -35,6 +35,7 @@ playback backend).
 | yt-dlp | Unlicense | YouTube and playlist extraction; system or auto-downloaded binary, used via mpv's ytdl-hook. |
 | qBittorrent search engine plugins | MIT (some adapted from GPL qBittorrent plugins; original terms preserved — see `engines/LICENSE_NOTICE`) | Bundled Python scrapers in `engines/engines/*.py`, run via the `engines/nova2.py` subprocess harness. |
 | streamlink | BSD-2-Clause | Live-stream HLS resolution (Twitch/Kick/etc.), invoked as an external Python tool via `scripts/streamlink_resolve.py`. |
+| Lightpanda | AGPL-3.0-only | The Apple silicon macOS app builds a separate source renderer from the revision in `vendor/lightpanda/revision`. The app bundle includes the upstream source, Opal's helper and build patch, and Lightpanda's license in `Contents/Resources/lightpanda-source`. |
 
 ## macOS system frameworks
 

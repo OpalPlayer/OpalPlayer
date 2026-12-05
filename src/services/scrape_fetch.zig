@@ -6,6 +6,7 @@ const pure = @import("scrape_fetch_pure.zig");
 const reliable_fetch = @import("reliable_fetch.zig");
 const browser_fetch = @import("browser_fetch.zig");
 const policy = @import("extraction_policy_pure.zig");
+const CancelEpoch = @import("../core/bounded_process.zig").CancelEpoch;
 
 // ══════════════════════════════════════════════════════════
 // Anti-block scrape fetch
@@ -67,42 +68,28 @@ pub fn errorJson(buf: []u8, outcome: policy.Outcome) []const u8 {
     return std.fmt.bufPrint(buf, "{{\"error\":\"fetch failed\",\"outcome\":\"{s}\"}}", .{outcome.label()}) catch "{\"error\":\"fetch failed\"}";
 }
 
-/// Plain HTTP GET via curl, capturing the final status code, response headers,
-/// and body. Body → out_buf; headers → hdr_buf. Returns the body slice (into
-/// out_buf) or null. Headers/status feed the pure block detector.
-///
-/// curl writes headers to stderr (`-D /dev/stderr`) and the body to stdout, so
-/// the two streams come back on separate pipes with no interleaving to untangle.
 fn plainFetch(
     url: []const u8,
     post_body: ?[]const u8,
     out_buf: []u8,
     hdr_buf: []u8,
-    hdr_len: *usize,
-    status: *u16,
-    succeeded: *bool,
-    cancel_epoch: ?@import("../core/bounded_process.zig").CancelEpoch,
+    cancel_epoch: ?CancelEpoch,
     connect_to: ?[]const u8,
-) ?[]const u8 {
-    hdr_len.* = 0;
-    status.* = 0;
-    succeeded.* = false;
+    diagnostic: bool,
+) reliable_fetch.FetchResult {
     const form_headers = [_]reliable_fetch.Header{.{ .name = "Content-Type", .value = "application/x-www-form-urlencoded" }};
-    const result = reliable_fetch.request(url, out_buf, hdr_buf, .{
+    return reliable_fetch.request(url, out_buf, hdr_buf, .{
         .user_agent = BROWSER_UA,
         .headers = if (post_body != null) &form_headers else &.{},
         .post_body = post_body,
-        .timeout_secs = 20,
+        .timeout_secs = if (diagnostic) 6 else 20,
+        .https_only = diagnostic,
+        .use_dpi_proxy = !diagnostic,
         .cancel_epoch = cancel_epoch,
         // Hops are checked here. curl must not follow a redirect on its own.
         .follow_redirects = false,
         .connect_to = connect_to,
     });
-    hdr_len.* = result.headers.len;
-    status.* = result.status;
-    succeeded.* = result.ok();
-    if (result.body.len == 0 and result.status == 0) return null;
-    return result.body;
 }
 
 /// Fetch `url` into `out_buf`. A challenge page is retried through a browser
@@ -142,74 +129,103 @@ fn cancelled(epoch: ?@import("../core/bounded_process.zig").CancelEpoch) bool {
 }
 
 const cancelled_fetch: Fetch = .{ .outcome = .cancelled };
-const refused_fetch: Fetch = .{ .outcome = .refused_target };
 
-fn scrapeFetchBody(requested_url: []const u8, requested_post: ?[]const u8, out_buf: []u8, cancel_epoch: ?@import("../core/bounded_process.zig").CancelEpoch) Fetch {
-    announceReady();
-    if (cancelled(cancel_epoch)) return cancelled_fetch;
-    if (requested_url.len == 0 or out_buf.len == 0 or requested_url.len > 2048) return refused_fetch;
+pub const PlainInspection = union(enum) {
+    content: []const u8,
+    challenge,
+    http_error: u16,
+    unreachable_host,
+    refused_target,
+    cancelled,
+};
 
+/// Fetch an anonymous listing over HTTPS with each redirect confined to the
+/// installed public origin. On success, url_buf holds the final listing URL.
+pub fn inspectPlain(base: []const u8, url: []const u8, out_buf: []u8, url_buf: *[2048]u8, url_len: *usize) PlainInspection {
+    var post: ?[]const u8 = null;
+    return fetchPlain(url, &post, out_buf, url_buf, url_len, null, base);
+}
+
+fn fetchPlain(
+    requested_url: []const u8,
+    post: *?[]const u8,
+    out_buf: []u8,
+    url_buf: *[2048]u8,
+    url_len: *usize,
+    cancel_epoch: ?CancelEpoch,
+    origin: ?[]const u8,
+) PlainInspection {
+    if (cancelled(cancel_epoch)) return .cancelled;
+    if (requested_url.len == 0 or out_buf.len == 0 or requested_url.len > url_buf.len) return .refused_target;
     const targets = @import("fetch_target.zig");
     const target_policy = @import("fetch_target_pure.zig");
     const http_pure = @import("../core/http_std_pure.zig");
 
-    var url_buf: [2048]u8 = undefined;
     @memcpy(url_buf[0..requested_url.len], requested_url);
-    var current_len: usize = requested_url.len;
-    var post = requested_post;
+    url_len.* = requested_url.len;
 
+    const max_redirects = if (origin != null) @as(u8, 2) else http_pure.max_redirects;
     var hdr_buf: [16 * 1024]u8 = undefined;
-    var hdr_len: usize = 0;
-    var status: u16 = 0;
-    var plain_succeeded = false;
-    var body: ?[]const u8 = null;
+    var result: reliable_fetch.FetchResult = undefined;
     var hop: u8 = 0;
     while (true) {
-        if (cancelled(cancel_epoch)) return cancelled_fetch;
-        const current = url_buf[0..current_len];
+        if (cancelled(cancel_epoch)) return .cancelled;
+        const current = url_buf[0..url_len.*];
+        if (origin) |base| {
+            if (!@import("browser_fetch_pure.zig").samePublicHttpsOrigin(base, current)) return .refused_target;
+        }
         var pin_buf: [512]u8 = undefined;
         const pin = targets.vetScrape(current, &pin_buf) orelse {
             logs.pushLog("warn", "scrape", "Blocked private network target", false);
-            return refused_fetch;
+            return .refused_target;
         };
-        body = plainFetch(current, post, out_buf, &hdr_buf, &hdr_len, &status, &plain_succeeded, cancel_epoch, if (pin.len > 0) pin else null);
-        if (cancelled(cancel_epoch)) return cancelled_fetch;
-        if (!http_pure.isRedirect(status)) break;
-        if (hop == http_pure.max_redirects) return .{ .outcome = .http_error };
-        const loc = target_policy.locationHeader(hdr_buf[0..hdr_len]) orelse return .{ .outcome = .http_error };
+        result = plainFetch(current, post.*, out_buf, &hdr_buf, cancel_epoch, if (pin.len > 0) pin else null, origin != null);
+        if (cancelled(cancel_epoch) or (origin != null and result.failure == .cancelled)) return .cancelled;
+        if (!http_pure.isRedirect(result.status)) break;
+        if (hop == max_redirects) return .{ .http_error = result.status };
+        const loc = target_policy.locationHeader(result.headers) orelse return .{ .http_error = result.status };
         var next_buf: [2048]u8 = undefined;
-        const next = target_policy.joinRedirect(current, loc, &next_buf) orelse return refused_fetch;
-        if (next.len > url_buf.len) return refused_fetch;
+        const next = target_policy.joinRedirect(current, loc, &next_buf) orelse return .refused_target;
+        if (next.len > url_buf.len) return .refused_target;
         @memcpy(url_buf[0..next.len], next);
-        current_len = next.len;
-        if (http_pure.redirectDropsBody(status, post != null, false)) post = null;
+        url_len.* = next.len;
+        if (http_pure.redirectDropsBody(result.status, post.* != null, false)) post.* = null;
         hop += 1;
     }
 
-    // Names match the browser-bridge call the feature tests lock in: the URL is
-    // the hop that was fetched (already vetted), and the body is dropped after
-    // a 301/302/303.
-    const url = url_buf[0..current_len];
-    const post_body = post;
-    const body_head = if (body) |b| b[0..@min(b.len, 16 * 1024)] else "";
-    const headers = hdr_buf[0..hdr_len];
-
-    // A redirect body is not content; the loop above only arrives here for a
-    // non-redirect status. A 4xx/5xx document is never scraper content either.
-    switch (policy.classifyPlain(.{
-        .succeeded = plain_succeeded,
-        .status = status,
-        .challenge = pure.needsBrowser(status, headers, body_head),
+    const body_head = result.body[0..@min(result.body.len, 16 * 1024)];
+    const empty_success = origin != null and result.failure == .empty and
+        result.status >= 200 and result.status < 300;
+    return switch (policy.classifyPlain(.{
+        .succeeded = result.ok() or empty_success,
+        .status = result.status,
+        .challenge = pure.needsBrowser(result.status, result.headers, body_head),
     })) {
-        .content => return .{ .outcome = .ok, .body = body orelse out_buf[0..0] },
+        .content => .{ .content = result.body },
+        .http_error => .{ .http_error = result.status },
+        .unreachable_host => .unreachable_host,
+        .challenge => .challenge,
+    };
+}
+
+fn scrapeFetchBody(requested_url: []const u8, requested_post: ?[]const u8, out_buf: []u8, cancel_epoch: ?CancelEpoch) Fetch {
+    announceReady();
+    var url_buf: [2048]u8 = undefined;
+    var url_len: usize = 0;
+    var post_body = requested_post;
+    switch (fetchPlain(requested_url, &post_body, out_buf, &url_buf, &url_len, cancel_epoch, null)) {
+        .content => |body| return .{ .outcome = .ok, .body = body },
         .http_error => return .{ .outcome = .http_error },
         .unreachable_host => return .{ .outcome = .unreachable_host },
+        .refused_target => return .{ .outcome = .refused_target },
+        .cancelled => return cancelled_fetch,
         .challenge => {},
     }
 
     // Blocked. Every browser tier below comes from policy.browserTiers, which
     // is empty unless the user opted in. The URL is the hop that was actually
     // fetched, already vetted above.
+    const url = url_buf[0..url_len];
     const avail = availability();
     const plan = policy.browserTiers(avail);
     var tried: usize = 0;

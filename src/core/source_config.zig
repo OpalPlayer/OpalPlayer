@@ -40,9 +40,14 @@ pub const EntryFieldSnapshot = pure.FieldSnapshot;
 /// Owned atomic multi-field source view. Null means absent or insufficient
 /// output capacity; callers must never use partially copied credentials.
 pub fn copyEntry(id: []const u8, out: []EntryFieldSnapshot) ?usize {
+    return copyEntryFields(id, &.{}, out);
+}
+
+/// Copy just the requested fields from one installed source under one lock.
+pub fn copyEntryFields(id: []const u8, names: []const []const u8, out: []EntryFieldSnapshot) ?usize {
     mutex.lock();
     defer mutex.unlock();
-    return pure.copyEntryFields(entries[0..entry_count], id, out);
+    return pure.copyEntryFields(entries[0..entry_count], id, names, out);
 }
 
 pub fn copyValue(id: []const u8, field: []const u8, out: []u8) ?[]const u8 {

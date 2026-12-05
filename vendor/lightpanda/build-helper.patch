@@ -1,0 +1,27 @@
+diff --git a/build.zig b/build.zig
+--- a/build.zig
++++ b/build.zig
+@@ -183,6 +183,12 @@
+         version_info_step.dependOn(&version_info_run.step);
+     }
+
++    {
++        const helper = addExe(b, exe_config, "opal-source-helper", "opal_source_helper_check", "src/opal_source_helper.zig");
++        const step = b.step("opal-source-helper", "Build Opal's source browser");
++        step.dependOn(&b.addInstallArtifact(helper, .{}).step);
++    }
++
+     {
+         // snapshot creator
+         const exe = addExe(b, exe_config, "lightpanda-snapshot-creator", "snapshot_creator_check", "src/main_snapshot_creator.zig");
+@@ -600,8 +606,10 @@
+         // needed for proxying on mac
+         const framework_path = if (b.graph.environ_map.get("SDKROOT")) |sdk_root|
+             b.pathJoin(&.{ sdk_root, "System/Library/Frameworks" })
+         else
+             "/System/Library/Frameworks";
++        curl.root_module.addSystemFrameworkPath(.{ .cwd_relative = framework_path });
++        if (b.graph.environ_map.get("SDKROOT")) |sdk_root| mod.addLibraryPath(.{ .cwd_relative = b.pathJoin(&.{ sdk_root, "usr/lib" }) });
+         mod.addSystemFrameworkPath(.{ .cwd_relative = framework_path });
+         mod.linkFramework("CoreFoundation", .{});
+         mod.linkFramework("SystemConfiguration", .{});

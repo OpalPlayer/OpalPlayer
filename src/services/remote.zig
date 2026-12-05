@@ -3397,6 +3397,7 @@ fn settingValueWrite(w: *std.Io.Writer, k: sap.Key) void {
     if (std.mem.eql(u8, k.name, "ui_scale_auto")) return w.writeAll(b.j(state.app.ui_scale_auto)) catch {};
     if (std.mem.eql(u8, k.name, "taste_enabled")) return w.writeAll(b.j(state.app.taste_enabled)) catch {};
     if (std.mem.eql(u8, k.name, "extraction_browser_opt_in")) return w.writeAll(b.j(state.app.extraction_browser_opt_in)) catch {};
+    if (std.mem.eql(u8, k.name, "source_browser_enabled")) return w.writeAll(b.j(state.app.source_browser_enabled.load(.acquire))) catch {};
     if (std.mem.eql(u8, k.name, "ui_scale")) return w.print("{d}", .{@as(i32, @intFromFloat(state.app.ui_scale * 100))}) catch {};
     if (std.mem.eql(u8, k.name, "theme")) {
         w.writeAll("\"") catch return;
@@ -3487,6 +3488,8 @@ fn settingApply(k: sap.Key, raw: []const u8) bool {
                 state.app.taste_enabled = v;
             } else if (std.mem.eql(u8, k.name, "extraction_browser_opt_in")) {
                 state.app.extraction_browser_opt_in = v;
+            } else if (std.mem.eql(u8, k.name, "source_browser_enabled")) {
+                state.app.source_browser_enabled.store(v, .release);
             } else return false;
         },
         .integer => {

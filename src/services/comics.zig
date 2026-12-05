@@ -1939,7 +1939,8 @@ fn downloadSinglePage(i: usize, gen: u32) void {
 // six pages so infinite-scroll can grow the listing well past one screen.
 pub const MAX_SEARCH_RESULTS = 120;
 const RESULTS_PER_PAGE = 20; // readallcomics page size (confirmed from live HTML)
-var sr_urls: [MAX_SEARCH_RESULTS][256]u8 = undefined;
+const listing_route_bytes = 256;
+var sr_urls: [MAX_SEARCH_RESULTS][listing_route_bytes]u8 = undefined;
 var sr_url_lens: [MAX_SEARCH_RESULTS]usize = std.mem.zeroes([MAX_SEARCH_RESULTS]usize);
 var sr_titles: [MAX_SEARCH_RESULTS][160]u8 = undefined;
 var search_rows_mutex: @import("../core/sync.zig").Mutex = .{};
@@ -3496,6 +3497,83 @@ fn loadSuwayomiPages(manga_id: []const u8) bool {
     return true;
 }
 
+const ListingItem = struct {
+    route: []const u8,
+    title: []const u8,
+};
+
+fn themesiaListingItem(item: mt.SearchItem, base: []const u8, route_out: []u8, title_out: []u8) ?ListingItem {
+    // Absolute manga-detail URL, wrapped in the `themesia:` scheme so the card
+    // routes to loadThemesiaPages rather than the generic HTML scraper.
+    var abs_buf: [512]u8 = undefined;
+    const abs = mt.resolveUrl(base, item.url, &abs_buf);
+    if (abs.len == 0) return null;
+    const route = std.fmt.bufPrint(route_out, "{s}{s}", .{ mt.SCHEME, abs }) catch return null;
+
+    // Title: the `title="…"` attr, else derive from the URL slug.
+    var title_buf: [256]u8 = undefined;
+    var title: []const u8 = "";
+    if (item.title.len > 0) {
+        const raw = decodeEntities(item.title, title_buf[0..]);
+        title = std.mem.trim(u8, title_buf[0..raw], " \t\r\n");
+    }
+    if (title.len == 0) {
+        // Slug fallback: the last non-empty path segment of the detail URL.
+        const trimmed = std.mem.trimEnd(u8, abs, "/");
+        const slug = if (std.mem.lastIndexOfScalar(u8, trimmed, '/')) |s| trimmed[s + 1 ..] else trimmed;
+        title = slug;
+    }
+    title = @import("../core/text.zig").safeUtf8Buf(title[0..@min(title.len, 255)], title_out);
+    if (title.len == 0) return null;
+    return .{ .route = route, .title = title };
+}
+
+fn madaraListingItem(item: madara.SearchItem, b: []const u8, route_out: []u8, title_out: []u8) ?ListingItem {
+    // Resolve the manga URL to absolute, then wrap it in the madara: route.
+    var murl_buf: [512]u8 = undefined;
+    const manga_url = madara.resolveUrl(b, item.url, &murl_buf);
+    if (manga_url.len == 0) return null;
+    const route = madara.buildRouteUrl(route_out, manga_url) orelse return null;
+
+    // Title: decode the handful of HTML entities Madara emits, then clamp to a
+    // UTF-8 boundary so a truncated multi-byte char can't reach dvui.
+    var t_dec: [320]u8 = undefined;
+    const t_len = decodeEntities(item.title, &t_dec);
+    const title = @import("../core/text.zig").safeUtf8Buf(t_dec[0..@min(t_len, 255)], title_out);
+    if (title.len == 0) return null;
+    return .{ .route = route, .title = title };
+}
+
+pub const Framework = enum { madara, mangathemesia };
+
+/// Count the cards that fit on an empty first page, using the same item rules
+/// as Browse without touching its results or caches.
+pub fn countFrameworkListing(framework: Framework, html: []const u8, base: []const u8) usize {
+    return switch (framework) {
+        .madara => countListingItems(madara.SearchIter{ .html = html }, base, madaraListingItem),
+        .mangathemesia => countListingItems(mt.SearchIter{ .html = html }, base, themesiaListingItem),
+    };
+}
+
+fn countListingItems(items: anytype, base: []const u8, comptime normalize: anytype) usize {
+    var iter = items;
+    var routes: [RESULTS_PER_PAGE][listing_route_bytes]u8 = undefined;
+    var lengths: [RESULTS_PER_PAGE]usize = undefined;
+    var count: usize = 0;
+    while (count < routes.len) {
+        const item = iter.next() orelse break;
+        var title: [256]u8 = undefined;
+        const row = normalize(item, base, &routes[count], &title) orelse continue;
+        for (routes[0..count], lengths[0..count]) |*previous, len| {
+            if (std.mem.eql(u8, previous[0..len], row.route)) break;
+        } else {
+            lengths[count] = row.route.len;
+            count += 1;
+        }
+    }
+    return count;
+}
+
 /// Parse a MangaThemesia browse/search page into sr_* from slot `start`.
 /// Returns the number of NEW rows appended. Mirrors parseMangadexResults exactly:
 /// worker-thread only, it NEVER frees textures/pixels — it just stamps each slot
@@ -3515,31 +3593,11 @@ fn parseThemesiaResults(html: []const u8, base: []const u8, gen: u32, start_hint
     while (it.next()) |item| {
         if (count >= @min(MAX_SEARCH_RESULTS, start + RESULTS_PER_PAGE)) break;
 
-        // Absolute manga-detail URL, wrapped in the `themesia:` scheme so the card
-        // routes to loadThemesiaPages rather than the generic HTML scraper.
-        var abs_buf: [512]u8 = undefined;
-        const abs = mt.resolveUrl(base, item.url, &abs_buf);
-        if (abs.len == 0) continue;
-        var route_buf: [560]u8 = undefined;
-        const route = std.fmt.bufPrint(&route_buf, "{s}{s}", .{ mt.SCHEME, abs }) catch continue;
-        if (route.len > sr_urls[count].len) continue;
-
-        // Title: the `title="…"` attr, else derive from the URL slug.
+        var route_buf: [listing_route_bytes]u8 = undefined;
         var title_buf: [256]u8 = undefined;
-        var title: []const u8 = "";
-        if (item.title.len > 0) {
-            const raw = decodeEntities(item.title, title_buf[0..]);
-            title = std.mem.trim(u8, title_buf[0..raw], " \t\r\n");
-        }
-        if (title.len == 0) {
-            // Slug fallback: the last non-empty path segment of the detail URL.
-            const trimmed = std.mem.trimEnd(u8, abs, "/");
-            const slug = if (std.mem.lastIndexOfScalar(u8, trimmed, '/')) |s| trimmed[s + 1 ..] else trimmed;
-            title = slug;
-        }
-        var t_safe: [256]u8 = undefined;
-        title = @import("../core/text.zig").safeUtf8Buf(title[0..@min(title.len, 255)], &t_safe);
-        if (title.len == 0) continue;
+        const row = themesiaListingItem(item, base, &route_buf, &title_buf) orelse continue;
+        const route = row.route;
+        const title = row.title;
 
         // De-dupe against every row already collected (paginated pages can
         // resurface a title, and `all` concatenates the sources).
@@ -3608,21 +3666,11 @@ fn parseMadaraResults(html: []const u8, gen: u32, start_hint: usize) usize {
     while (it.next()) |item| {
         if (count >= @min(MAX_SEARCH_RESULTS, start + RESULTS_PER_PAGE)) break;
 
-        // Resolve the manga URL to absolute, then wrap it in the madara: route.
-        var murl_buf: [512]u8 = undefined;
-        const manga_url = madara.resolveUrl(b, item.url, &murl_buf);
-        if (manga_url.len == 0) continue;
-        var route_buf: [520]u8 = undefined;
-        const route = madara.buildRouteUrl(&route_buf, manga_url) orelse continue;
-        if (route.len > sr_urls[count].len) continue;
-
-        // Title: decode the handful of HTML entities Madara emits, then clamp to a
-        // UTF-8 boundary so a truncated multi-byte char can't reach dvui.
-        var t_dec: [320]u8 = undefined;
-        const t_len = decodeEntities(item.title, &t_dec);
-        var t_safe: [256]u8 = undefined;
-        const title = @import("../core/text.zig").safeUtf8Buf(t_dec[0..@min(t_len, 255)], &t_safe);
-        if (title.len == 0) continue;
+        var route_buf: [listing_route_bytes]u8 = undefined;
+        var title_buf: [256]u8 = undefined;
+        const row = madaraListingItem(item, b, &route_buf, &title_buf) orelse continue;
+        const route = row.route;
+        const title = row.title;
 
         // De-dupe against every row already collected (paginated pages / `all`).
         {

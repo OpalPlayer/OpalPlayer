@@ -42,6 +42,12 @@ mkdir -p "$APP_DIR/Contents/Resources/licenses"
 cp "$ROOT/docs/licenses/libwebp.txt" "$APP_DIR/Contents/Resources/licenses/"
 chmod +x "$APP_DIR/Contents/MacOS/Opal"
 
+if [[ "$(uname -m)" == arm64 && "${OPAL_BUNDLE_SOURCE_BROWSER:-1}" == 1 ]]; then
+    echo "[build-app] Building Lightpanda source browser…"
+    bash "$ROOT/scripts/build-source-browser.sh" \
+        "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources/lightpanda-source"
+fi
+
 # ── 2b. Bundle runtime resources resolved relative to the resource root ────────
 # The app spawns `python3 engines/nova2.py` (torrent search). From a /Applications
 # launch the CWD is "/", so the binary locates these via SDL_GetBasePath() →

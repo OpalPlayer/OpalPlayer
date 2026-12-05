@@ -32,6 +32,7 @@ const nsp = @import("novel_sources_pure.zig");
 const archive = @import("archive_pure.zig");
 const expanded = @import("expanded_reading_pure.zig");
 const reading_provider = @import("reading_provider_pure.zig");
+const source_browser = @import("source_browser.zig");
 const books = @import("public_books_pure.zig");
 const source_config = @import("../core/source_config.zig");
 // Anti-block fetch layer — used by the HTML-scraper engines' GETs so a
@@ -641,7 +642,14 @@ fn fetchReadingProvider(query: []const u8, gen: u32, start_hint: usize, page: u3
     defer alloc.free(body);
     const items = alloc.alloc(reading_provider.Item, 12) catch return 0;
     defer alloc.free(items);
-    const parsed = reading_provider.parseInto(body, base, provider, items);
+    var parsed = reading_provider.parseInto(body, base, provider, items);
+    if (parsed.count == 0 and search_request.isCurrent(gen)) {
+        if (renderReadingHtml(base, provider, url, browseEpoch())) |rendered| {
+            defer alloc.free(rendered);
+            const hydrated = reading_provider.parseRenderedInto(rendered, base, provider, items);
+            if (hydrated.count != 0) parsed = hydrated;
+        }
+    }
     if (!parsed.valid_listing or !search_request.isCurrent(gen)) return 0;
     parse_mutex.lock();
     defer parse_mutex.unlock();
@@ -1164,7 +1172,19 @@ fn chaptersReadingProvider(job: ReaderJob) void {
         const url = if (modern) std.fmt.bufPrint(&page_url, "{s}?page={d}&order=asc", .{ directory, page }) catch return else directory;
         const body = fetchReaderBody(url, 4 * 1024 * 1024, job.generation, false) orelse return;
         defer alloc.free(body);
-        const part = reading_provider.chaptersPageTargetInto(body, base, provider, work, job.chapter_offset, job.resume_target[0..job.resume_target_len], seen, rows);
+        const resume_target = job.resume_target[0..job.resume_target_len];
+        var part = reading_provider.chaptersPageTargetInto(body, base, provider, work, job.chapter_offset, resume_target, seen, rows);
+        if (provider == .standardebooks and part.total == 0) {
+            const epoch = @import("../core/bounded_process.zig").CancelEpoch{ .epoch32 = .{
+                .value = &chapters_gen,
+                .expected = job.generation,
+            } };
+            if (renderReadingHtml(base, provider, url, epoch)) |rendered| {
+                defer alloc.free(rendered);
+                const hydrated = reading_provider.chaptersPageTargetInto(rendered, base, provider, work, job.chapter_offset, resume_target, seen, rows);
+                if (hydrated.total != 0) part = hydrated;
+            }
+        }
         seen += part.page_count;
         window.count += part.count;
         window.total = part.total;
@@ -2095,6 +2115,22 @@ fn loadResume() usize {
 // ══════════════════════════════════════════════════════════
 // Networking
 // ══════════════════════════════════════════════════════════
+
+fn renderReadingHtml(base: []const u8, provider: reading_provider.Source, url: []const u8, epoch: ?@import("../core/bounded_process.zig").CancelEpoch) ?[]u8 {
+    if (comptime !source_browser.supported()) return null;
+    if (!state.app.source_browser_enabled.load(.acquire) or
+        (provider == .wuxiaclick and !reading_provider.modernWuxia(base)))
+        return null;
+    const buf = alloc.alloc(u8, source_browser.max_html_bytes) catch return null;
+    const html = source_browser.render(base, url, buf, epoch) orelse {
+        alloc.free(buf);
+        return null;
+    };
+    return alloc.realloc(buf, html.len) catch {
+        alloc.free(buf);
+        return null;
+    };
+}
 
 fn fetchReaderBody(url: []const u8, cap: usize, generation: u32, text: bool) ?[]u8 {
     const buf = alloc.alloc(u8, cap) catch return null;

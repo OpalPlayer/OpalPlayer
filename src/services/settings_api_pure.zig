@@ -43,6 +43,7 @@ pub const KEYS = [_]Key{
     // Off by default: a blocked page is never retried through a browser (the
     // paired one or the anti-detect engine) without this. extraction_policy_pure.
     .{ .name = "extraction_browser_opt_in", .kind = .boolean, .group = "Network", .label = "Retry blocked pages through a browser" },
+    .{ .name = "source_browser_enabled", .kind = .boolean, .group = "Network", .label = "Lightpanda source browser (Apple silicon macOS)" },
     // Storage
     .{ .name = "save_path", .kind = .text, .group = "Storage", .label = "Download folder", .max_len = 255 },
     // AI & Voice. Speed is an integer PERCENT on the wire (f32 internally):

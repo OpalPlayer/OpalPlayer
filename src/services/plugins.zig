@@ -1617,6 +1617,11 @@ fn renderSourcePlugins() void {
                 .corners = theme.dims.rad_md,
             });
             defer rowb.deinit();
+            const comic_health = @import("comic_source_health.zig");
+            const listing = if (installed) blk: {
+                const framework = comic_health.frameworkFor(p.idSlice()) orelse break :blk null;
+                break :blk comic_health.installedListing(framework);
+            } else null;
             const glyph = switch (cat) {
                 .torrent => icons.tvg.lucide.magnet,
                 .stremio => icons.tvg.lucide.play,
@@ -1627,10 +1632,12 @@ fn renderSourcePlugins() void {
                 .other => icons.tvg.lucide.puzzle,
             };
             dvui.icon(@src(), "", if (brands.forName(p.nameSlice())) |brand| brands.icon(brand) else glyph, .{}, .{ .min_size_content = theme.iconSize(.sm), .color_text = .{ .color = if (installed) theme.colors.accent else theme.colors.text_secondary }, .gravity_y = 0.5, .margin = .{ .w = 10 } });
-            var identity = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .gravity_y = 0.5, .max_size_content = .{ .w = card_width - 100, .h = std.math.floatMax(f32) } });
+            const identity_width = card_width - if (listing != null) @as(f32, 136) else 100;
+            var identity = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .gravity_y = 0.5, .max_size_content = .{ .w = identity_width, .h = std.math.floatMax(f32) } });
             var name_wd: dvui.WidgetData = undefined;
             dvui.labelNoFmt(@src(), p.nameSlice(), .{}, .{ .data_out = &name_wd, .color_text = .{ .color = theme.colors.text_primary }, .padding = dvui.Rect.all(0), .expand = .horizontal });
             const health = @import("source_request.zig").snapshot(p.idSlice());
+            const listing_report = if (listing) |*target| comic_health.snapshot(target) else null;
             const status_label = if (!installed) "Available" else switch (health.state) {
                 .unchecked => "Installed",
                 .fetching => "Checking…",
@@ -1642,12 +1649,29 @@ fn renderSourcePlugins() void {
             const meta = if (p.version_len > 0) std.fmt.bufPrint(&meta_buf, "{s} · v{s}", .{ status_label, p.version[0..p.version_len] }) catch status_label else status_label;
             var meta_wd: dvui.WidgetData = undefined;
             dvui.labelNoFmt(@src(), meta, .{}, .{ .data_out = &meta_wd, .color_text = .{ .color = if (installed and health.state == .unavailable) theme.colors.warning else theme.colors.text_tertiary }, .padding = .{ .y = 5 }, .font = dvui.themeGet().font_body.withSize(11), .expand = .horizontal });
+            if (listing_report) |report| {
+                var message_buf: [96]u8 = undefined;
+                var message = dvui.textLayout(@src(), .{}, .{
+                    .expand = .horizontal,
+                    .font = dvui.themeGet().font_body.withSize(11),
+                    .color_text = .{ .color = theme.colors.text_secondary },
+                });
+                message.addText(report.label(&message_buf), .{});
+                message.deinit();
+            }
             if (@import("builtin").is_test and source_rect_count < source_name_rects.len) {
                 source_name_rects[source_rect_count] = name_wd.borderRectScale().r;
                 source_meta_rects[source_rect_count] = meta_wd.borderRectScale().r;
                 source_rect_count += 1;
             }
             identity.deinit();
+            if (listing) |target| {
+                const checking = listing_report != null and listing_report.? == .checking;
+                if (components.iconButtonEx(@src(), icons.tvg.lucide.activity, "Check source health", false, !checking)) {
+                    comic_health.start(target);
+                    state.wakeUi();
+                }
+            }
             if (std.mem.eql(u8, p.idSlice(), "jackett")) {
                 if (components.iconButton(@src(), icons.tvg.lucide.settings, "Set up Jackett", false)) @import("jackett_server.zig").openConnection();
             }

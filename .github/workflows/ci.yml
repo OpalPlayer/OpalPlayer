@@ -213,6 +213,7 @@ jobs:
           ./scripts/install-macos-deps.sh
           ./scripts/install-macos-ffmpeg.sh
           ./scripts/install-macos-mpv.sh
+          rustup toolchain install stable --profile minimal
       - name: Build isolated headless provider fixture binary
         timeout-minutes: 15
         run: zig build -Dheadless=true --prefix "$RUNNER_TEMP/opal-provider-fixtures"
@@ -265,6 +266,8 @@ jobs:
         run: |
           ./scripts/build-app.sh
           test -x dist/Opal.app/Contents/MacOS/Opal
+          test -x dist/Opal.app/Contents/MacOS/opal-source-helper
+          test -f dist/Opal.app/Contents/Resources/lightpanda-source/LICENSING.md
       - name: Bundled player shutdown, session restore and video seeking
         timeout-minutes: 5
         run: |

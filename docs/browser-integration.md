@@ -751,7 +751,7 @@ Not built: it cannot be done safely with the time left, and a half-built cookie 
 
 ## Lightpanda source rendering
 
-The Apple silicon macOS app bundles a source-built Lightpanda helper and enables it by default for Standard Ebooks search and chapter lists and for search on the public Wuxia site. Opal checks ordinary HTTPS first and tries the renderer if the parser finds no entries. Each render uses a fresh process with a time and output limit. Lightpanda uses anonymous sessions, applies robots rules, and blocks private network addresses. Turn it off under **Settings → Network → Lightpanda source browser**.
+The Apple silicon macOS app bundles a source-built Lightpanda helper and enables it by default for search and chapter lists on Standard Ebooks, search on the public Wuxia site, and on-demand Madara and MangaThemesia listing checks in Plugins. Opal checks ordinary HTTPS first and tries the renderer if the parser finds no entries. Each render uses a fresh process with a time and output limit. Lightpanda uses anonymous sessions, applies robots rules, and blocks private network addresses. Turn it off under **Settings → Network → Lightpanda source browser**.
 
 In **Plugins → Sources**, select **Check source health** on an installed Madara or MangaThemesia card. Opal checks the first catalog page over HTTPS and reports how many titles its Comics parser can display. A successful response with zero titles triggers a Lightpanda check when the helper is enabled and available. Browser challenges and HTTP errors are reported on the card.
 

@@ -79,6 +79,37 @@ pub fn hostOf(url: []const u8) []const u8 {
     return a[0..colon];
 }
 
+/// Public HTTPS origins on the standard port, for anonymous source rendering.
+pub fn samePublicHttpsOrigin(base: []const u8, url: []const u8) bool {
+    const host = publicHttpsHost(base) orelse return false;
+    return std.ascii.eqlIgnoreCase(host, publicHttpsHost(url) orelse return false);
+}
+
+fn publicHttpsHost(url: []const u8) ?[]const u8 {
+    validateTarget(url) catch return null;
+    const uri = std.Uri.parse(url) catch return null;
+    if (!std.ascii.eqlIgnoreCase(uri.scheme, "https") or (uri.port orelse 443) != 443 or uri.fragment != null)
+        return null;
+    const host = hostOf(url);
+    return if (publicHost(host)) host else null;
+}
+
+test "source browser confines requests to the installed public HTTPS origin" {
+    const base = "https://example.org";
+    try std.testing.expect(samePublicHttpsOrigin(base, "https://EXAMPLE.org:443/catalog?q=books"));
+    for ([_][]const u8{
+        "https://example.org.attacker.com/catalog",
+        "https://example.org:8443/catalog",
+        "https://example.org@attacker.com/catalog",
+        "https://example.org/catalog#local",
+        "http://example.org/catalog",
+        "file:///etc/passwd",
+    }) |other| {
+        try std.testing.expect(!samePublicHttpsOrigin(base, other));
+    }
+    try std.testing.expect(!samePublicHttpsOrigin("https://127.0.0.1", "https://127.0.0.1/catalog"));
+}
+
 /// True only for a name that looks like a public internet host. Everything
 /// else (loopback, RFC 1918, link-local, `.local`, single-label names, any IP
 /// literal, hex or octal tricks) is "private" and needs the user's explicit

@@ -232,10 +232,24 @@ pub fn renderNetworkTab() void {
         components.toggleRow(
             @src(),
             "Retry blocked pages in a browser",
-            "When a source page is blocked, reload it through your paired browser or Opal's built-in one. Off means plain requests only.",
+            "Reload blocked source pages through your paired browser or Opal's installed browser engine.",
             &state.app.extraction_browser_opt_in,
         );
         if (before != state.app.extraction_browser_opt_in) state.markConfigDirty();
+    }
+    if (comptime @import("../../services/source_browser.zig").supported()) {
+        const before = state.app.source_browser_enabled.load(.acquire);
+        var enabled = before;
+        components.toggleRow(
+            @src(),
+            "Lightpanda source browser",
+            "Render JavaScript for supported novel listings and manual comic source checks.",
+            &enabled,
+        );
+        if (enabled != before) {
+            state.app.source_browser_enabled.store(enabled, .release);
+            state.markConfigDirty();
+        }
     }
 
     // ── Reading server (OPDS) — Komga / Kavita / Calibre-Web / LANraragi ──

@@ -23,6 +23,7 @@ test "Browse regression modules" {
     _ = @import("services/wallpapers.zig");
     _ = @import("services/youtube.zig");
     _ = @import("services/comics.zig");
+    _ = @import("services/comic_source_health.zig");
     _ = @import("core/latest_request.zig");
     _ = @import("services/tmdb_api.zig");
     _ = @import("services/tmdb_parse.zig");

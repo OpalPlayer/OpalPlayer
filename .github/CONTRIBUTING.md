@@ -50,7 +50,7 @@ make run    # forces -fsys=sdl2 + SDL_VIDEODRIVER=wayland
 
 ```sh
 git clone --recurse-submodules https://github.com/OpalPlayer/OpalPlayer.git
-cd Opal
+cd OpalPlayer
 zig build run
 ```
 

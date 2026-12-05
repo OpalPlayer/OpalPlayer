@@ -132,6 +132,7 @@ done
 [ ! -d "$ROOT/assets/browser-integration" ] || ln -sfn "$ROOT/assets/browser-integration" "$RES/browser-integration"
 [ ! -f "$ROOT/zig-out/bin/zig-bypassdpi" ] || ln -sfn "$ROOT/zig-out/bin/zig-bypassdpi" "$RES/zig-bypassdpi"
 [ ! -f "$ROOT/zig-out/bin/opal-mcp" ] || ln -sfn "$ROOT/zig-out/bin/opal-mcp" "$MACOS/opal-mcp"
+[ ! -x "$ROOT/zig-out/bin/opal-source-helper" ] || ln -sfn "$ROOT/zig-out/bin/opal-source-helper" "$MACOS/opal-source-helper"
 
 # Remove the previous executable first: older bundles hardlinked it to BIN.
 # Patching or signing a hardlink would also mutate Zig's original build output.

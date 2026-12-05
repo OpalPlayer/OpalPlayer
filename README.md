@@ -133,7 +133,8 @@ Or grab a package from [Releases](https://github.com/OpalPlayer/OpalPlayer/relea
 
 ```sh
 brew install mpv sqlite sdl2 libtorrent-rasterbar webp
-git clone https://github.com/OpalPlayer/OpalPlayer.git && cd Opal
+git clone --recurse-submodules https://github.com/OpalPlayer/OpalPlayer.git
+cd OpalPlayer
 zig build run
 ```
 

@@ -69,6 +69,7 @@ jobs:
           ./scripts/install-macos-deps.sh create-dmg
           ./scripts/install-macos-ffmpeg.sh
           ./scripts/install-macos-mpv.sh
+          rustup toolchain install stable --profile minimal
       - name: Fetch Zig packages (retries codeberg)
         run: scripts/zig-fetch-retry.sh
       - name: Build .app bundle (ReleaseFast)
