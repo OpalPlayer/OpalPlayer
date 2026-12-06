@@ -224,6 +224,64 @@ starts helper processes from paths compiled into the library). CI's
 now runs the shared `src/ui/native_browser_test.zig` under Xvfb; the macOS-only
 menu, wallpaper and AppKit tests skip on Linux.
 
+## Windows native browser (December 2026)
+
+The Windows desktop build embeds Microsoft Edge WebView2 with the same
+`opal_browser_*` C ABI as the macOS WebKit view (`src/windows/native_browser.c`,
+`src/windows/browser_security.c`). Each tab is one `ICoreWebView2Controller`
+parented to a clip-host child window of the SDL `HWND`; the active tab is
+visible and the others keep their live documents, form state and history.
+Chromium draws the page and handles input, context menus, script dialogs,
+downloads (WebView2's own download UI) and web media directly.
+
+- **Runtime.** Opal ships neither `WebView2Loader.dll` nor the runtime. It finds
+  the installed Evergreen runtime in the registry (the same keys the official
+  loader reads, or `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER` for a fixed-version
+  runtime) and calls `EmbeddedBrowserWebView.dll` directly. Without a runtime,
+  attach fails and Opal shows "Could not open the browser". Windows 11 ships the
+  runtime; Windows 10 machines without Edge updates may need the Evergreen
+  installer. Runtime 101 or newer is required (private mode uses controller
+  options). Headers come from the `Microsoft.Web.WebView2` package (BSD-3,
+  `vendor/webview2/include`).
+- **Profile.** Browser data lives under `%LOCALAPPDATA%\opal\WebView2`.
+  Private mode uses WebView2's InPrivate profile, so nothing persists.
+- **Focus and keys.** Ctrl+T/W/L/F/K/R/[/] and Ctrl+(Shift+)Tab arrive through
+  `AcceleratorKeyPressed` and report the same change flags as macOS. Clicking
+  Opal's own controls returns keyboard focus from the page.
+- **Overlays.** The page is a child window, so DVUI cannot draw over it: Opal
+  hides it under modals and crops it under the hover sidebar, as on macOS.
+  Popups that must stay above the page (the update prompt) cut a rounded hole
+  with `SetWindowRgn`; clicks in the hole reach Opal.
+- **Protections.** HTTPS-only, route readiness and the proxy local-address
+  guard are enforced in `NavigationStarting`/`FrameNavigationStarting`. Ad and
+  tracker hosts are blocked natively in `WebResourceRequested` (also counted
+  there); the page script reports transfer sizes; tracking cookies are removed
+  through the profile's cookie manager. Canvas protection and the WebRTC block
+  are document-start scripts.
+- **Proxies, Tor, pools.** WebView2 has no per-profile proxy API, so a route is
+  a browser-process argument (`--proxy-server`, with
+  `--proxy-bypass-list=<-loopback>` so loopback also uses the route). Changing
+  the route restarts the browser process and reopens each tab at its current
+  page; back/forward history does not survive that restart. Tor is started
+  from `tor.exe` (next to Opal, on `PATH`, or in a Tor Browser folder on the
+  Desktop). Pool entries are verified through the proxy: HTTP proxies with a
+  real HTTPS request (WinHTTP), SOCKS5 proxies with an authenticated `CONNECT`
+  to `example.com:443`. HTTPS (TLS-to-proxy) pool entries cannot be verified
+  and stay unhealthy. Chromium does not accept proxy credentials on the command
+  line, so authenticated profiles get WebView2's own credential prompt.
+- **Not at parity.** Browser extensions are unavailable on Windows
+  (`opal_extensions_supported()` returns 0 and the Extensions tab says so):
+  WebView2 can load unpacked Chromium extensions but has no API to open an
+  extension's action popup or options page, and the pinned uBlock Origin Lite
+  package is the Safari build. Favicons and the media/comic handoff
+  (`browser_integration`) remain macOS-only because they run through WebKit's
+  extension messaging.
+
+`zig build test-native-browser` runs the shared fixtures in
+`src/ui/native_browser_test.zig` against real WebView2 in hidden SDL windows.
+Keys in fixtures travel through DevTools input to the renderer, never through
+the desktop input queue. The macOS menu and wallpaper fixtures skip on Windows.
+
 ## 1. Summary
 
 Opal's in-app Web page is a remote desktop: a Python Playwright bridge screenshots a headless browser as JPEG and Opal paints the pictures and synthesizes input back. Every realistic engine-embedding option either does not work on Linux/Wayland (native web views), is a large per-OS project that still ends in a pixel buffer (CEF off-screen rendering), or is not ready (Servo, Ladybird). None of them gives Opal the thing it is missing: the user's real browser, with their logins, cookies, extensions and DRM.
@@ -314,6 +372,8 @@ Measured where noted; everything else is from source.
 WebKitGTK 2.52.6 headers (verified) expose `webkit_web_view_get_snapshot` and a GtkOffscreenWindow exists in GTK3, so a snapshot-polling "offscreen" design is possible, but that is the current design with a different engine and slower snapshots.
 
 Three engines (WKWebView, WebView2, WebKitGTK) mean three behaviours, three cookie stores, three DRM stories, three automation APIs, and a hole on Wayland. **Rejected.** (Historical: this was later reversed for native-browser parity. Linux now reparents WebKitGTK into SDL's X11 window and pumps GLib from Opal's frame; native Wayland SDL remains unsupported. See "Linux native browser" at the top.)
+
+**Superseded (December 2026).** Full browser parity on each desktop OS was later requested explicitly, so Opal now uses the native engine per OS behind one C ABI: WKWebView on macOS and WebView2 on Windows (see "Windows native browser" above), and WebKitGTK on Linux (see "Linux native browser" above). The costs listed above are accepted: behaviour, cookie stores and DRM differ per engine, and DVUI cannot draw over the page on any of them.
 
 ### 4.2 (b) CEF with off-screen rendering (OSR)
 

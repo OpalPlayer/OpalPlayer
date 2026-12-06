@@ -6,8 +6,9 @@ const alloc = @import("../core/alloc.zig").allocator;
 const io = @import("../core/io_global.zig");
 const workers = @import("../core/workers.zig");
 pub const pure = @import("browser_privacy_pure.zig");
-// Linux: WebKitGTK privacy layer in src/linux/browser_security.c (no extensions).
-pub const supported = (builtin.os.tag == .macos or (builtin.os.tag == .linux and !builtin.abi.isAndroid())) and !@import("build_options").headless;
+// Windows: WebView2 (src/windows/browser_security.c). Linux: WebKitGTK
+// (src/linux/browser_security.c). Neither has web extensions.
+pub const supported = (builtin.os.tag == .macos or builtin.os.tag == .windows or (builtin.os.tag == .linux and !builtin.abi.isAndroid())) and !@import("build_options").headless;
 pub var prefs: pure.Prefs = .{};
 var revision: std.atomic.Value(u32) = .init(1);
 var applied_revision: u32 = 0;

@@ -2,7 +2,7 @@
 const std = @import("std");
 const state = @import("../core/state.zig");
 const pure = @import("native_browser_pure.zig");
-pub const supported = (@import("builtin").os.tag == .macos or @import("builtin").os.tag == .ios or linux) and !@import("build_options").headless;
+pub const supported = (@import("builtin").os.tag == .macos or @import("builtin").os.tag == .ios or @import("builtin").os.tag == .windows or linux) and !@import("build_options").headless;
 /// Desktop Linux embeds WebKitGTK (src/linux/), loaded at run time.
 const linux = @import("builtin").os.tag == .linux and !@import("builtin").abi.isAndroid();
 pub const api = struct {

@@ -267,6 +267,13 @@ fn buildSupported(b: *std.Build) void {
                 .file = b.path("src/ui/win_titlebar.c"),
                 .flags = &[_][]const u8{"-O2"},
             });
+            // Embedded browser on Microsoft Edge WebView2 (Evergreen runtime,
+            // located through the registry; no WebView2Loader.dll shipped).
+            // Headers are vendored from the Microsoft.Web.WebView2 package.
+            exe.root_module.addIncludePath(b.path("vendor/webview2/include"));
+            exe.root_module.addCSourceFile(.{ .file = b.path("src/windows/native_browser.c"), .flags = &.{"-O2"} });
+            exe.root_module.addCSourceFile(.{ .file = b.path("src/windows/browser_security.c"), .flags = &.{"-O2"} });
+            for ([_][]const u8{ "ole32", "shell32", "shlwapi", "user32", "gdi32", "advapi32", "ws2_32", "winhttp" }) |lib| exe.root_module.linkSystemLibrary(lib, .{});
         }
         const dvui_mod = dvui_dep.module("dvui_sdl2");
         dvui_mod.addCMacro("_FORTIFY_SOURCE", "0");
@@ -421,12 +428,15 @@ fn buildSupported(b: *std.Build) void {
     b.step("test-native-browser-privacy", "Verify actual WebKit extensions and browser protections").dependOn(&run_privacy_tests.step);
     const native_browser_tests = addBoundTest(b, .{ .root_module = exe.root_module, .filters = &.{"Native embedded browser"} });
     const run_native_browser_tests = b.addRunArtifact(native_browser_tests);
-    b.step("test-native-browser", "Verify embedded WebKit (macOS, and WebKitGTK under X11 on Linux) and the macOS desktop wallpaper").dependOn(&run_native_browser_tests.step);
+    if (is_windows) run_native_browser_tests.setEnvironmentVariable("PATH", b.fmt("{s};{s}", .{ msys_path_prefix, b.graph.environ_map.get("PATH") orelse "" }));
+    b.step("test-native-browser", "Verify the embedded browser (WebKit on macOS, WebView2 on Windows, WebKitGTK under X11 on Linux) and the macOS desktop wallpaper").dependOn(&run_native_browser_tests.step);
     const browser_perf_tests = addBoundTest(b, .{ .root_module = exe.root_module, .filters = &.{ "Native embedded browser and macOS desktop wallpaper", "Native embedded browser performance" } });
     const run_browser_perf_tests = b.addRunArtifact(browser_perf_tests);
+    if (is_windows) run_browser_perf_tests.setEnvironmentVariable("PATH", b.fmt("{s};{s}", .{ msys_path_prefix, b.graph.environ_map.get("PATH") orelse "" }));
     b.step("test-native-browser-performance", "Exercise browser performance without screenshots").dependOn(&run_browser_perf_tests.step);
     const browser_keyboard_tests = addBoundTest(b, .{ .root_module = exe.root_module, .filters = &.{ "Native embedded browser and macOS desktop wallpaper", "Native embedded browser keyboard" } });
     const run_browser_keyboard_tests = b.addRunArtifact(browser_keyboard_tests);
+    if (is_windows) run_browser_keyboard_tests.setEnvironmentVariable("PATH", b.fmt("{s};{s}", .{ msys_path_prefix, b.graph.environ_map.get("PATH") orelse "" }));
     b.step("test-native-browser-keyboard", "Verify native browser typing and focus routing").dependOn(&run_browser_keyboard_tests.step);
     const comic_toolbar_tests = addBoundTest(b, .{ .root_module = exe.root_module, .filters = &.{ "Browse regression modules", "Native Browse comic reader toolbar" } });
     const run_comic_toolbar_tests = b.addRunArtifact(comic_toolbar_tests);
