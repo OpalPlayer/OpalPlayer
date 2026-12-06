@@ -1,6 +1,6 @@
 # Opal ⚡ Roadmap
 
-> Local-first, AI-native media runtime — Jellyfin + Stremio + AI in one binary.
+> Local-first, AI-native media runtime — Stremio-style streaming, a Plex/Jellyfin/Emby client and local AI in one binary.
 
 ---
 
