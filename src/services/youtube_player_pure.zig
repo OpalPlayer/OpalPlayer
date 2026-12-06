@@ -378,3 +378,67 @@ test "signed stream cache reuses recent tracks and rejects expired failed or evi
     }
     try std.testing.expect(cache.get(id, 102) == null);
 }
+
+/// Bounded hover-prefetch scheduler: at most MAX_IN_FLIGHT resolutions run;
+/// beyond that ONE pending id is kept and a newer request replaces it (newest
+/// wins). Duplicate requests for an id already running or pending are no-ops.
+pub const PrefetchQueue = struct {
+    pub const MAX_IN_FLIGHT = 2;
+    in_flight: [MAX_IN_FLIGHT]?[11]u8 = @splat(null),
+    pending: ?[11]u8 = null,
+
+    pub const Admit = enum { start, queued, duplicate };
+
+    pub fn running(self: *const PrefetchQueue, id: [11]u8) bool {
+        for (self.in_flight) |slot| if (slot) |v| if (std.mem.eql(u8, &v, &id)) return true;
+        return false;
+    }
+
+    pub fn request(self: *PrefetchQueue, id: [11]u8) Admit {
+        if (self.running(id)) return .duplicate;
+        if (self.pending) |p| if (std.mem.eql(u8, &p, &id)) return .duplicate;
+        for (&self.in_flight) |*slot| if (slot.* == null) {
+            slot.* = id;
+            return .start;
+        };
+        self.pending = id;
+        return .queued;
+    }
+
+    /// A resolution finished; returns the pending id now promoted to running.
+    pub fn finish(self: *PrefetchQueue, id: [11]u8) ?[11]u8 {
+        for (&self.in_flight) |*slot| if (slot.*) |v| if (std.mem.eql(u8, &v, &id)) {
+            slot.* = null;
+            break;
+        };
+        const next = self.pending orelse return null;
+        self.pending = null;
+        for (&self.in_flight) |*slot| if (slot.* == null) {
+            slot.* = next;
+            return next;
+        };
+        self.pending = next;
+        return null;
+    }
+};
+
+test "prefetch queue bounds in-flight work and lets the newest pending request win" {
+    var q: PrefetchQueue = .{};
+    const a = "aaaaaaaaaaa".*;
+    const b = "bbbbbbbbbbb".*;
+    const c = "ccccccccccc".*;
+    const d = "ddddddddddd".*;
+    try std.testing.expectEqual(PrefetchQueue.Admit.start, q.request(a));
+    try std.testing.expectEqual(PrefetchQueue.Admit.duplicate, q.request(a));
+    try std.testing.expectEqual(PrefetchQueue.Admit.start, q.request(b));
+    try std.testing.expectEqual(PrefetchQueue.Admit.queued, q.request(c));
+    try std.testing.expectEqual(PrefetchQueue.Admit.queued, q.request(d)); // replaces c
+    try std.testing.expectEqual(PrefetchQueue.Admit.duplicate, q.request(d));
+    try std.testing.expect(q.running(a) and !q.running(c));
+    const next = q.finish(a).?;
+    try std.testing.expectEqualSlices(u8, &d, &next);
+    try std.testing.expect(q.running(d) and !q.running(a));
+    try std.testing.expect(q.finish(b) == null);
+    try std.testing.expect(q.finish(d) == null);
+    try std.testing.expectEqual(PrefetchQueue.Admit.start, q.request(c));
+}

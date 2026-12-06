@@ -412,7 +412,7 @@ fn titleWithInk(text: []const u8, lines: u8, watched: bool) bool {
     const font = theme.mediaTitleFont(text, titleFont());
     const width = parentWidth();
     var wrapped: [520]u8 = undefined;
-    const shown = if (lines >= 2) components.twoLineTitle(text, font, width - 4, &wrapped) else text;
+    const shown = if (lines >= 2) wrappedTitle(text, font, width - 4, &wrapped) else text;
     // Size to the lines the title actually wraps to: the card keeps its fixed
     // footer, so a one-line title's spare line falls below the meta, not between.
     const h = titleFont().lineHeight() * @as(f32, @floatFromInt(pure.titleLinesUsed(shown, lines)));
@@ -444,6 +444,35 @@ fn titleWithInk(text: []const u8, lines: u8, watched: bool) bool {
     bw.deinit();
     if (show_full_title) components.tip(@src(), wd, text);
     return clicked;
+}
+
+// Two-line wrapping re-measured every glyph of every built card's title two or
+// three times per frame (normalize, fit line 1, fit line 2 + ellipsis), for a
+// result that only changes with the text, font, width or display scale. A
+// small direct-mapped memo keyed on exactly those inputs returns the same bytes
+// twoLineTitle would. UI thread only (text measurement needs the window).
+const TitleWrap = struct { key: u64 = 0, len: u16 = 0, bytes: [520]u8 = undefined };
+var title_wraps: [256]TitleWrap = @splat(.{});
+
+fn wrappedTitle(text: []const u8, font: dvui.Font, width: f32, out: *[520]u8) []const u8 {
+    var h = std.hash.Wyhash.init(0x6f70616c);
+    h.update(text);
+    const font_hash = font.hash();
+    h.update(std.mem.asBytes(&font_hash));
+    h.update(std.mem.asBytes(&width));
+    const scale = dvui.parentGet().screenRectScale(.{}).s;
+    h.update(std.mem.asBytes(&scale));
+    const key = h.final() | 1; // 0 marks an empty slot
+    const slot = &title_wraps[key % title_wraps.len];
+    if (slot.key == key) {
+        @memcpy(out[0..slot.len], slot.bytes[0..slot.len]);
+        return out[0..slot.len];
+    }
+    const shown = components.twoLineTitle(text, font, width, out);
+    slot.key = key;
+    slot.len = @intCast(shown.len);
+    @memcpy(slot.bytes[0..shown.len], shown);
+    return shown;
 }
 
 /// `title` in tertiary ink when `watched` (finished titles recede).

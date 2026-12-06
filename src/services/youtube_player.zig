@@ -13,6 +13,8 @@ const Job = struct {
     browser_session: u64 = 0,
     config: [2048:0]u8 = @splat(0),
     agent: [513]u8 = @splat(0),
+    /// Hover prefetch: resolve into stream_cache only; no player to publish to.
+    prefetch: bool = false,
 };
 const Publication = struct {
     target_address: usize = 0,
@@ -86,7 +88,81 @@ fn publish(job: Job, streams: ?pure.Streams) void {
         stream_cache.put(job.id, resolved, @import("../core/io_global.zig").monotonicMilliTimestamp());
         stream_cache_mutex.unlock();
     }
+    if (job.prefetch) return;
     publishResult(job, streams);
+}
+
+// ── Hover prefetch ──
+// youtube.com resolves a video while the pointer rests on its card, so the
+// click plays at once. The feed calls `prefetch` after a short dwell; the
+// result lands in the same signed-URL `stream_cache` (60 s TTL, 8 entries) the
+// click path consults first. A click that arrives while its prefetch is still
+// running waits for it instead of starting a duplicate extractor process.
+var prefetch_queue: pure.PrefetchQueue = .{};
+var prefetch_mutex = sync.Mutex{};
+
+/// UI thread, non-blocking. Returns false when the id is invalid or already
+/// resolving/queued. At most PrefetchQueue.MAX_IN_FLIGHT run; newest pending wins.
+pub fn prefetch(video_id: []const u8) bool {
+    if (video_id.len != 11 or workers.isQuitting()) return false;
+    var id: [11]u8 = undefined;
+    @memcpy(&id, video_id);
+    if (hasCached(id)) return false;
+    prefetch_mutex.lock();
+    const admit = prefetch_queue.request(id);
+    prefetch_mutex.unlock();
+    if (admit != .start) return admit == .queued;
+    launchPrefetch(id);
+    return true;
+}
+
+fn launchPrefetch(id: [11]u8) void {
+    const job: Job = .{ .id = id, .target_address = 0, .load_serial = 0, .prefetch = true };
+    workers.spawn(prefetchWorker, .{job}) catch finishPrefetch(id);
+}
+
+fn finishPrefetch(id: [11]u8) void {
+    prefetch_mutex.lock();
+    const next = prefetch_queue.finish(id);
+    prefetch_mutex.unlock();
+    if (next) |n| launchPrefetch(n);
+}
+
+fn prefetchWorker(job: Job) void {
+    defer finishPrefetch(job.id);
+    // Speculative work: its own, slower bucket than real clicks.
+    @import("../core/rate_limit.zig").acquire("youtube-hover-prefetch", 1.0);
+    if (workers.isQuitting()) return;
+    resolveWorker(job);
+    state.wakeUi(); // a waiting hover preview can start now
+}
+
+fn prefetchRunning(id: [11]u8) bool {
+    prefetch_mutex.lock();
+    defer prefetch_mutex.unlock();
+    return prefetch_queue.running(id);
+}
+
+pub fn hasCached(id: [11]u8) bool {
+    stream_cache_mutex.lock();
+    defer stream_cache_mutex.unlock();
+    return stream_cache.get(id, @import("../core/io_global.zig").monotonicMilliTimestamp()) != null;
+}
+
+/// Copy fresh cached streams for `id` into `out` (Streams is ~50 KB: callers
+/// keep it off small stacks). False when nothing fresh is cached.
+pub fn copyCached(id: [11]u8, out: *pure.Streams) bool {
+    stream_cache_mutex.lock();
+    defer stream_cache_mutex.unlock();
+    const now = @import("../core/io_global.zig").monotonicMilliTimestamp();
+    for (&stream_cache.entries) |*entry| {
+        if (!entry.occupied or !std.mem.eql(u8, &entry.id, &id)) continue;
+        const age = now - entry.stored_ms;
+        if (age < 0 or age >= pure.StreamCache.ttl_ms) return false;
+        out.* = entry.streams;
+        return true;
+    }
+    return false;
 }
 
 fn publishResult(job: Job, streams: ?pure.Streams) void {
@@ -107,10 +183,18 @@ fn publishResult(job: Job, streams: ?pure.Streams) void {
 }
 
 fn resolveWorker(job: Job) void {
+    if (!job.prefetch) {
+        // Join an in-flight hover prefetch of the same video (bounded wait).
+        var waited_ms: u64 = 0;
+        while (waited_ms < 30_000 and prefetchRunning(job.id) and !workers.isQuitting()) : (waited_ms += 25) {
+            @import("../core/io_global.zig").sleep(25 * std.time.ns_per_ms);
+        }
+    }
     stream_cache_mutex.lock();
     const cached = stream_cache.get(job.id, @import("../core/io_global.zig").monotonicMilliTimestamp());
     stream_cache_mutex.unlock();
     if (cached) |streams| {
+        if (job.prefetch) return;
         publishResult(job, streams); // Cache hits do not extend signed URL lifetime.
         return;
     }

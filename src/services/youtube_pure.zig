@@ -357,3 +357,124 @@ test "YouTube auto-load toggle stops scroll fetches without removing manual load
     try std.testing.expect(!shouldAutoLoad(true, true, true, true, false));
     try std.testing.expect(!shouldAutoLoad(true, true, true, false, true));
 }
+
+// ══════════════════════════════════════════════════════════
+// Hover dwell (youtube.com-style card hover)
+// ══════════════════════════════════════════════════════════
+
+/// Pointer-dwell state machine for one feed card at a time. After
+/// PREFETCH_MS on the same card the video's streams are resolved ahead of a
+/// click; after PREVIEW_MS a muted inline preview starts. Leaving the card,
+/// moving to another, or scrolling (`restart`) cancels; the preview is stopped
+/// by whichever step reports `stop_preview`.
+pub const HoverDwell = struct {
+    pub const PREFETCH_MS: i64 = 200;
+    pub const PREVIEW_MS: i64 = 700;
+
+    key: [32]u8 = undefined,
+    key_len: usize = 0,
+    since_ms: i64 = 0,
+    prefetched: bool = false,
+    preview_requested: bool = false,
+
+    pub const Step = struct {
+        prefetch: bool = false,
+        preview: bool = false,
+        stop_preview: bool = false,
+        /// Ask for a frame this many ms from now (next threshold), if any.
+        wake_in_ms: ?i64 = null,
+    };
+
+    pub fn current(self: *const HoverDwell) []const u8 {
+        return self.key[0..self.key_len];
+    }
+
+    /// `hovered` = video id under the pointer this frame (null: none).
+    pub fn update(self: *HoverDwell, hovered: ?[]const u8, now_ms: i64, preview_enabled: bool) Step {
+        var step: Step = .{};
+        const id = hovered orelse "";
+        if (!std.mem.eql(u8, id, self.current())) {
+            step.stop_preview = self.preview_requested;
+            self.key_len = @min(id.len, self.key.len);
+            @memcpy(self.key[0..self.key_len], id[0..self.key_len]);
+            self.since_ms = now_ms;
+            self.prefetched = false;
+            self.preview_requested = false;
+        }
+        if (self.key_len == 0) return step;
+        const elapsed = now_ms - self.since_ms;
+        if (!self.prefetched and elapsed >= PREFETCH_MS) {
+            self.prefetched = true;
+            step.prefetch = true;
+        }
+        if (preview_enabled and !self.preview_requested and elapsed >= PREVIEW_MS) {
+            self.preview_requested = true;
+            step.preview = true;
+        }
+        if (!self.prefetched) {
+            step.wake_in_ms = PREFETCH_MS - elapsed;
+        } else if (preview_enabled and !self.preview_requested) {
+            step.wake_in_ms = PREVIEW_MS - elapsed;
+        }
+        return step;
+    }
+
+    /// The grid moved under a resting pointer: stop any preview and require a
+    /// fresh dwell before previewing again (prefetch already issued stays done).
+    pub fn restart(self: *HoverDwell, now_ms: i64) Step {
+        const step: Step = .{ .stop_preview = self.preview_requested };
+        self.preview_requested = false;
+        self.since_ms = now_ms;
+        return step;
+    }
+};
+
+test "hover dwell prefetches, then previews, and cancels on leave" {
+    var d: HoverDwell = .{};
+    var s = d.update("abcdefghijk", 1000, true);
+    try std.testing.expect(!s.prefetch and !s.preview and !s.stop_preview);
+    try std.testing.expectEqual(@as(?i64, 200), s.wake_in_ms);
+    s = d.update("abcdefghijk", 1150, true);
+    try std.testing.expect(!s.prefetch);
+    s = d.update("abcdefghijk", 1200, true);
+    try std.testing.expect(s.prefetch and !s.preview);
+    try std.testing.expectEqual(@as(?i64, 500), s.wake_in_ms);
+    s = d.update("abcdefghijk", 1300, true);
+    try std.testing.expect(!s.prefetch); // once per dwell
+    s = d.update("abcdefghijk", 1700, true);
+    try std.testing.expect(s.preview and s.wake_in_ms == null);
+    s = d.update("abcdefghijk", 1800, true);
+    try std.testing.expect(!s.preview); // once per dwell
+    s = d.update(null, 1810, true);
+    try std.testing.expect(s.stop_preview);
+    s = d.update(null, 1820, true);
+    try std.testing.expect(!s.stop_preview and !s.prefetch);
+}
+
+test "hover dwell: moving to another card restarts and a quick pass never prefetches" {
+    var d: HoverDwell = .{};
+    _ = d.update("aaaaaaaaaaa", 0, true);
+    var s = d.update("bbbbbbbbbbb", 150, true);
+    try std.testing.expect(!s.prefetch and !s.stop_preview);
+    s = d.update("bbbbbbbbbbb", 300, true);
+    try std.testing.expect(!s.prefetch); // 150ms on b
+    s = d.update("bbbbbbbbbbb", 350, true);
+    try std.testing.expect(s.prefetch);
+}
+
+test "hover dwell: previews disabled still prefetch; scrolling stops a preview" {
+    var d: HoverDwell = .{};
+    _ = d.update("aaaaaaaaaaa", 0, false);
+    var s = d.update("aaaaaaaaaaa", 5000, false);
+    try std.testing.expect(s.prefetch and !s.preview and s.wake_in_ms == null);
+    var e: HoverDwell = .{};
+    _ = e.update("aaaaaaaaaaa", 0, true);
+    s = e.update("aaaaaaaaaaa", 800, true);
+    try std.testing.expect(s.preview);
+    s = e.restart(900);
+    try std.testing.expect(s.stop_preview);
+    s = e.update("aaaaaaaaaaa", 1000, true);
+    try std.testing.expect(!s.preview and !s.prefetch);
+    s = e.update("aaaaaaaaaaa", 1600, true);
+    try std.testing.expect(s.preview);
+}

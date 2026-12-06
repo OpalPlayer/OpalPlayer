@@ -45,6 +45,9 @@ test "Native Search gallery offline SDL pixel capture" {
 test "Native Search performance" {
     if (!@import("build_options").headless) _ = @import("services/search_gallery_native_test.zig");
 }
+test "Native YouTube feed performance" {
+    if (!@import("build_options").headless) _ = @import("services/youtube_feed_native_test.zig");
+}
 test "Native WebP shared decoder and GPU upload" {
     _ = @import("core/image_decode_native_test.zig");
 }

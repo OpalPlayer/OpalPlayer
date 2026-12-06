@@ -482,7 +482,7 @@ fn draw() !void {
             if (item.thumb_tex != null) thumbnails_after += 1;
         }
         try std.testing.expect(thumbnails_after >= thumbnails_before);
-        try std.testing.expect(thumbnails_after - thumbnails_before <= 2);
+        try std.testing.expect(thumbnails_after - thumbnails_before <= @import("../services/youtube.zig").THUMB_UPLOADS_MAX);
         if (frames >= 4) try std.testing.expect(thumbnails_after > 0);
     }
     if (current.route == .plugins and current.plugin == .sources and frames >= 4) try @import("../services/plugins.zig").verifySourceLayoutForTest();

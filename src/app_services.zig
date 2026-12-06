@@ -22,6 +22,7 @@ pub fn tickEarly() void {
     if (!mobile and state.app.config_loaded.load(.acquire)) @import("services/jackett_server.zig").tick();
     @import("services/resolver.zig").drainRemoteAction();
     @import("services/search.zig").updateGalleryRoute();
+    @import("services/youtube.zig").updatePreviewRoute();
     @import("services/search.zig").drainMemorySearch();
     @import("services/auto_subs.zig").pollAttach();
     @import("services/babel.zig").tick(); // live captions / translation / recaps

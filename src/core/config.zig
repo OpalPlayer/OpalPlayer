@@ -158,6 +158,7 @@ fn saveChecked() !void {
     setKey("dpi_bypass_mode", if (state.app.dpi_bypass_mode_len > 0) state.app.dpi_bypass_mode[0..state.app.dpi_bypass_mode_len] else "sni");
     setKey("ytdl_format_idx", fmtInt(&fb, state.app.ytdl_format_idx));
     setKey("youtube_auto_load_more", if (state.app.youtube_auto_load_more) "1" else "0");
+    setKey("youtube_hover_preview", if (state.app.youtube_hover_preview) "1" else "0");
     setKey("sidebar_closed_groups", fmtInt(&fb, state.app.sidebar_closed_groups));
     setKey("drawer_width_px", fmtFloat(&fb, state.app.drawer_width_px));
     // Persist only USER keys, never the build-time embedded default: writing the
@@ -840,6 +841,8 @@ fn applyConfig(key: []const u8, val: []const u8) void {
         }
     } else if (std.mem.eql(u8, key, "youtube_auto_load_more")) {
         state.app.youtube_auto_load_more = std.mem.eql(u8, val, "1");
+    } else if (std.mem.eql(u8, key, "youtube_hover_preview")) {
+        state.app.youtube_hover_preview = std.mem.eql(u8, val, "1");
     } else if (std.mem.eql(u8, key, "ytdl_format_idx")) {
         const idx = std.fmt.parseInt(usize, val, 10) catch 1;
         state.app.ytdl_format_idx = if (idx < 4) idx else 1;

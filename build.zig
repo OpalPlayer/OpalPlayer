@@ -359,6 +359,10 @@ fn buildSupported(b: *std.Build) void {
     const run_performance_tests = b.addRunArtifact(performance_tests);
     if (is_windows) run_performance_tests.setEnvironmentVariable("PATH", b.fmt("{s};{s}", .{ msys_path_prefix, b.graph.environ_map.get("PATH") orelse "" }));
     b.step("test-search-performance", "Measure warmed native gallery scroll frames with owned maximum results").dependOn(&run_performance_tests.step);
+    const youtube_performance_tests = addBoundTest(b, .{ .root_module = exe.root_module, .filters = &.{"Native YouTube feed performance"} });
+    const run_youtube_performance_tests = b.addRunArtifact(youtube_performance_tests);
+    if (is_windows) run_youtube_performance_tests.setEnvironmentVariable("PATH", b.fmt("{s};{s}", .{ msys_path_prefix, b.graph.environ_map.get("PATH") orelse "" }));
+    b.step("test-youtube-performance", "Measure offline YouTube feed scroll, thumbnail burst and refresh frames").dependOn(&run_youtube_performance_tests.step);
     const image_tests = addBoundTest(b, .{ .root_module = exe.root_module, .filters = &.{"Native WebP shared decoder and GPU upload"} });
     const run_image_tests = b.addRunArtifact(image_tests);
     if (is_windows) run_image_tests.setEnvironmentVariable("PATH", b.fmt("{s};{s}", .{ msys_path_prefix, b.graph.environ_map.get("PATH") orelse "" }));
@@ -440,7 +444,7 @@ fn buildSupported(b: *std.Build) void {
     if (is_windows) run_toast_tests.setEnvironmentVariable("PATH", b.fmt("{s};{s}", .{ msys_path_prefix, b.graph.environ_map.get("PATH") orelse "" }));
     b.step("test-native-toast", "Verify toasts overlay expanded content without diagnostic borders").dependOn(&run_toast_tests.step);
     const native_suite = addBoundTest(b, .{ .root_module = exe.root_module, .filters = &.{
-        "Native updater", "Native toast", "Native Search", "Native WebP", "Native media offline", "Native shell offline", "Native global modals", "Native activity offline", "Native agent tasks offline", "Native operator activity offline", "Native agents overview offline", "Native browser hub", "Native embedded browser", "Native browser protections", "Native Browse", "Browse fanout", "Native torrent handoff", "Native TV episodes",
+        "Native updater", "Native toast", "Native Search", "Native YouTube feed", "Native WebP", "Native media offline", "Native shell offline", "Native global modals", "Native activity offline", "Native agent tasks offline", "Native operator activity offline", "Native agents overview offline", "Native browser hub", "Native embedded browser", "Native browser protections", "Native Browse", "Browse fanout", "Native torrent handoff", "Native TV episodes",
     } });
     const run_native_suite = b.addRunArtifact(native_suite);
     // The OpenGL readback fixture exercises the opt-in GPU renderer on Linux.

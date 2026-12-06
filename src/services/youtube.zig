@@ -195,6 +195,7 @@ const SUGG_DEBOUNCE_MS: i64 = 150; // faster than the 400ms search debounce
 /// Append a result, clearing stale results lazily on the first new one.
 /// Caller must hold yt_mutex. Keeps the `dates` arrays index-aligned.
 fn clearResultsLocked() void {
+    releaseCarryLocked();
     for (state.app.yt.results.items) |*old| {
         if (old.thumb_tex) |t| {
             queueYtTexFree(t);
@@ -210,28 +211,141 @@ fn clearResultsLocked() void {
     dates_lens.clearRetainingCapacity();
 }
 
-fn appendYt(item: state.YtItem, generation: u32) void {
+// ── Artwork carry-over across a refresh ──
+// A stale-while-revalidate refresh (TTL expiry, tab re-entry, cache-seeded
+// startup) mostly republishes the SAME videos. Freeing every thumbnail on the
+// swap blanked the whole visible grid back to placeholders and re-ran a disk
+// or network fetch + JPEG decode + GPU upload per card. Instead the replaced
+// rows park their artwork here, keyed by video id, and incoming rows adopt it;
+// whatever is not adopted is released when the refresh worker finishes.
+// Guarded by yt_mutex.
+// An in-flight fetch is carried too (request id + attempts): on a cache-seeded
+// start the cached rows' thumbnail requests are still running when the live
+// rows land in the SAME generation, so they are not cancelled; carrying their
+// ownership lets the result publish into the live row instead of being thrown
+// away and requested a second time.
+const CarriedThumb = struct {
+    video_id: [32]u8,
+    video_id_len: usize,
+    tex: ?dvui.Texture,
+    pixels: ?[]u8,
+    w: u32,
+    h: u32,
+    request_id: u64,
+    fetching: bool,
+    attempts: u8,
+    url: [512]u8,
+    url_len: usize,
+};
+
+/// Parked entry owning thumbnail request `request_id`. Caller holds yt_mutex.
+fn carriedByRequest(request_id: u64) ?*CarriedThumb {
+    for (carried.items) |*c| {
+        if (c.fetching and c.request_id == request_id) return c;
+    }
+    return null;
+}
+var carried: std.ArrayListUnmanaged(CarriedThumb) = .empty;
+var carried_generation: u32 = 0;
+
+/// End of a refresh worker: release artwork its rows did not adopt. Only the
+/// worker that parked it may release it — a superseded worker finishing late
+/// must not strip a newer refresh's carry mid-publish.
+fn finishCarry(generation: u32) void {
+    yt_mutex.lock();
+    defer yt_mutex.unlock();
+    if (carried_generation == generation) releaseCarryLocked();
+}
+
+/// Swap out the current rows, parking their artwork for adoption.
+/// Caller holds yt_mutex.
+fn retireResultsLocked(generation: u32) void {
+    releaseCarryLocked();
+    carried_generation = generation;
+    carried.ensureTotalCapacity(alloc, state.app.yt.results.items.len) catch {
+        clearResultsLocked(); // no room to park → plain clear (old behaviour)
+        return;
+    };
+    for (state.app.yt.results.items) |*old| {
+        if (old.thumb_tex == null and old.thumb_pixels == null and !old.thumb_fetching) continue;
+        carried.appendAssumeCapacity(.{
+            .video_id = old.video_id,
+            .video_id_len = old.video_id_len,
+            .tex = old.thumb_tex,
+            .pixels = old.thumb_pixels,
+            .w = old.thumb_w,
+            .h = old.thumb_h,
+            .request_id = old.thumb_request_id,
+            .fetching = old.thumb_fetching,
+            .attempts = old.thumb_attempts,
+            .url = old.thumbnail_url,
+            .url_len = old.thumbnail_url_len,
+        });
+        old.thumb_tex = null;
+        old.thumb_pixels = null;
+    }
+    dropRowsLocked();
+}
+
+fn dropRowsLocked() void {
+    state.app.yt.results.clearRetainingCapacity();
+    dates.clearRetainingCapacity();
+    dates_lens.clearRetainingCapacity();
+}
+
+/// Give `item` the parked artwork for its video, if any. Caller holds yt_mutex.
+fn adoptCarriedLocked(item: *state.YtItem) void {
+    if (item.thumb_tex != null or item.thumb_pixels != null or item.thumb_fetching) return;
+    const id = item.video_id[0..item.video_id_len];
+    for (carried.items, 0..) |*c, i| {
+        if (!std.mem.eql(u8, c.video_id[0..c.video_id_len], id)) continue;
+        item.thumb_tex = c.tex;
+        item.thumb_pixels = c.pixels;
+        item.thumb_w = c.w;
+        item.thumb_h = c.h;
+        item.thumb_ready_ms = 0; // already on screen: no fade-in replay
+        if (c.fetching and std.mem.eql(u8, c.url[0..c.url_len], item.thumbnail_url[0..item.thumbnail_url_len])) {
+            // The worker matches rows by request id, video id AND url; only
+            // inherit the request when the incoming row asks for the same url.
+            item.thumb_fetching = true;
+            item.thumb_attempted = true;
+            item.thumb_request_id = c.request_id;
+            item.thumb_attempts = c.attempts;
+        }
+        _ = carried.swapRemove(i);
+        return;
+    }
+}
+
+/// Free artwork no incoming row adopted. Caller holds yt_mutex.
+fn releaseCarryLocked() void {
+    for (carried.items) |c| {
+        if (c.tex) |t| queueYtTexFree(t);
+        if (c.pixels) |px| alloc.free(px);
+    }
+    carried.clearRetainingCapacity();
+}
+
+fn appendYt(item_in: state.YtItem, generation: u32) void {
     if (!isCurrent(generation)) return;
     if (pending_clear and pending_clear_generation == generation) {
-        clearResultsLocked();
+        retireResultsLocked(generation);
         pending_clear = false;
     }
     if (appending_more and appending_more_generation == generation) {
         if (state.app.yt.results.items.len >= ITEM_CAP) return;
-        if (videoIdExists(item.video_id[0..item.video_id_len])) return;
+        if (videoIdExists(item_in.video_id[0..item_in.video_id_len])) return;
     }
-    state.app.yt.results.append(alloc, item) catch return;
-    // Mirror the staged date so indices stay aligned even on alloc failure.
-    dates.append(alloc, staged_date) catch {
-        // Roll the result back so the two stay aligned.
-        _ = state.app.yt.results.pop();
-        return;
-    };
-    dates_lens.append(alloc, staged_date_len) catch {
-        _ = state.app.yt.results.pop();
-        _ = dates.pop();
-        return;
-    };
+    // Reserve all three index-aligned arrays first so a failed allocation
+    // can never leave them misaligned (or strand adopted artwork).
+    state.app.yt.results.ensureUnusedCapacity(alloc, 1) catch return;
+    dates.ensureUnusedCapacity(alloc, 1) catch return;
+    dates_lens.ensureUnusedCapacity(alloc, 1) catch return;
+    var item = item_in;
+    if (carried.items.len > 0) adoptCarriedLocked(&item);
+    state.app.yt.results.appendAssumeCapacity(item);
+    dates.appendAssumeCapacity(staged_date);
+    dates_lens.appendAssumeCapacity(staged_date_len);
     // Reset staging for the next row.
     staged_date_len = 0;
     nudgeUi(false);
@@ -274,6 +388,11 @@ fn videoIdExists(video_id: []const u8) bool {
 /// heap buffer), then the index-aligned date arrays. GPU textures don't need a
 /// free here — the window/GL context is already tearing down.
 pub fn deinit() void {
+    stopHoverPreview();
+    for (carried.items) |c| {
+        if (c.pixels) |px| alloc.free(px);
+    }
+    carried.deinit(alloc);
     for (state.app.yt.results.items) |*it| {
         if (it.thumb_pixels) |px| {
             alloc.free(px);
@@ -345,6 +464,8 @@ fn serializeYtResults(out: []u8) ?[]u8 {
 fn deserializeYtInto(bytes: []const u8, gen: u32) usize {
     var r = ccp.Reader.init(bytes);
     const n = r.u16v() orelse return 0;
+    var batch = Batch.init(n);
+    defer batch.deinit();
     var count: usize = 0;
     var i: usize = 0;
     while (i < n and count < ITEM_CAP) : (i += 1) {
@@ -371,15 +492,10 @@ fn deserializeYtInto(bytes: []const u8, gen: u32) usize {
             @memcpy(it.thumbnail_url[0..it.thumbnail_url_len], turl[0..it.thumbnail_url_len]);
         }
 
-        yt_mutex.lock();
-        if (ymd.len == 8) {
-            @memcpy(staged_date[0..8], ymd[0..8]);
-            staged_date_len = 8;
-        } else staged_date_len = 0;
-        appendYt(it, gen);
-        yt_mutex.unlock();
+        batch.push(it, ymd, gen);
         count += 1;
     }
+    batch.flush(gen);
     if (count > 0) nudgeUi(true);
     return count;
 }
@@ -420,6 +536,7 @@ const SearchJob = struct {
 
 fn searchWorker(job: SearchJob) void {
     defer search_request.finish(job.generation, &state.app.yt.is_loading);
+    defer finishCarry(job.generation);
     const q = job.query[0..job.query_len];
 
     if (!armPendingClear(job.generation)) return;
@@ -509,6 +626,7 @@ const ChannelJob = struct {
 
 fn channelWorker(job: ChannelJob) void {
     defer search_request.finish(job.generation, &state.app.yt.is_loading);
+    defer finishCarry(job.generation);
     if (!armPendingClear(job.generation)) return;
     const n = fetchChannelViaInnerTube(job.id[0..job.id_len], job.name[0..job.name_len], job.generation);
     if (n == 0 and isCurrent(job.generation)) {
@@ -677,7 +795,7 @@ fn fetchViaInnerTube(query: []const u8, gen: u32, count: usize) bool {
     const resp = alloc.alloc(u8, INNERTUBE_RESP_CAP) catch return false;
     defer alloc.free(resp);
 
-    const json = innertubePost(it_pure.SEARCH_URL, post_body, resp, gen) orelse return false;
+    const json = (if (@import("builtin").is_test and feed_fixture) fixture_innertube_json else innertubePost(it_pure.SEARCH_URL, post_body, resp, gen)) orelse return false;
     const n = publishRows(json, gen, count, .{});
     // Remember where page 2 starts. Stored even on a partial page: the token is
     // what makes infinite scroll cheap.
@@ -770,6 +888,8 @@ const RowSource = struct {
 /// Returns how many landed.
 fn publishRows(json: []const u8, gen: u32, limit: usize, src: RowSource) usize {
     const now_days = @divFloor(io.timestamp(), 86400);
+    var batch = Batch.init(limit);
+    defer batch.deinit();
     var pos: usize = 0;
     var n: usize = 0;
     while (n < limit) {
@@ -802,24 +922,76 @@ fn publishRows(json: []const u8, gen: u32, limit: usize, src: RowSource) usize {
             @memcpy(item.thumbnail_url[0..item.thumbnail_url_len], turl[0..item.thumbnail_url_len]);
         }
 
-        yt_mutex.lock();
         // InnerTube gives a relative label ("6 years ago"); the card's date
         // column is YYYYMMDD, so convert once here (formatAgo renders it back).
-        if (v.ago_days) |d| {
-            staged_date = it_pure.ymdFromDaysSinceEpoch(now_days - d);
-            staged_date_len = 8;
-        } else {
-            staged_date_len = 0;
-        }
-        appendYt(item, gen);
-        yt_mutex.unlock();
+        const ymd: ?[8]u8 = if (v.ago_days) |d| it_pure.ymdFromDaysSinceEpoch(now_days - d) else null;
+        batch.push(item, if (ymd) |*y| y else "", gen);
         n += 1;
     }
+    batch.flush(gen);
     if (n > 0) nudgeUi(true); // make sure the tail of the batch paints
     return n;
 }
 
+/// Rows decoded by a worker, published to the grid under ONE lock. The whole
+/// payload is already in memory, so per-row publication bought no latency —
+/// it only let a refresh show a transient 1-row grid (collapsing the scroll
+/// extent, which yanks the viewport to the top) and took the UI lock once per
+/// row. Falls back to per-row publication if the staging buffer can't be
+/// allocated.
+const Batch = struct {
+    const Staged = struct { item: state.YtItem, ymd: [8]u8, ymd_len: u8 };
+    rows: []Staged = &.{},
+    len: usize = 0,
+
+    fn init(limit: usize) Batch {
+        return .{ .rows = alloc.alloc(Staged, @min(limit, ITEM_CAP)) catch &.{} };
+    }
+
+    fn deinit(self: *Batch) void {
+        if (self.rows.len > 0) alloc.free(self.rows);
+        self.* = .{};
+    }
+
+    fn push(self: *Batch, item: state.YtItem, ymd: []const u8, gen: u32) void {
+        if (self.len == self.rows.len) {
+            // No (or a full) staging buffer: publish straight through.
+            self.flush(gen);
+            yt_mutex.lock();
+            defer yt_mutex.unlock();
+            stageDateLocked(ymd);
+            appendYt(item, gen);
+            return;
+        }
+        const row = &self.rows[self.len];
+        row.item = item;
+        row.ymd_len = if (ymd.len == 8) 8 else 0;
+        if (ymd.len == 8) @memcpy(row.ymd[0..8], ymd[0..8]);
+        self.len += 1;
+    }
+
+    fn flush(self: *Batch, gen: u32) void {
+        if (self.len == 0) return;
+        yt_mutex.lock();
+        defer yt_mutex.unlock();
+        for (self.rows[0..self.len]) |*row| {
+            stageDateLocked(row.ymd[0..row.ymd_len]);
+            appendYt(row.item, gen);
+        }
+        self.len = 0;
+    }
+};
+
+/// Caller holds yt_mutex.
+fn stageDateLocked(ymd: []const u8) void {
+    if (ymd.len == 8) {
+        @memcpy(staged_date[0..8], ymd[0..8]);
+        staged_date_len = 8;
+    } else staged_date_len = 0;
+}
+
 fn fetchViaPiped(query: []const u8, gen: u32) bool {
+    if (@import("builtin").is_test and feed_fixture) return false;
     var encoded: [512]u8 = undefined;
     const elen = yt_pure.urlEncode(query, &encoded);
     if (elen == 0) return false;
@@ -932,6 +1104,7 @@ fn fetchChannelViaYtdlp(channel_id: []const u8, gen: u32, count: usize) void {
 }
 
 fn runYtdlp(target: []const u8, item_range: ?[]const u8, gen: u32) void {
+    if (@import("builtin").is_test and feed_fixture) return;
     // --print with a compact tab template instead of -j: full JSON lines carry
     // a huge `description` that overflows the reader buffer (takeDelimiter then
     // errors and we parse nothing). Tab rows are short, fast, and robust.
@@ -1155,6 +1328,14 @@ fn fetchThumbnailBody(url: []const u8, buffer: []u8, cancel: ?bounded_process.Ca
 /// Caller holds yt_mutex; the worker receives only an immutable copied job.
 pub fn fetchThumb(item: *state.YtItem) void {
     if (item.thumbnail_url_len == 0 or item.thumb_fetching) return;
+    if (@import("builtin").is_test and feed_fixture) {
+        // Offline fixture: count the network request the grid asked for, and
+        // latch the row so it is counted once (no worker, no HTTP).
+        _ = fixture_thumb_requests.fetchAdd(1, .acq_rel);
+        item.thumb_attempts = 3;
+        item.thumb_failed = true;
+        return;
+    }
     // Shared global poster/thumbnail fetch cap — over the cap, leave thumb_fetching
     // false so the card retries next frame (no fetch storm on a full grid).
     if (!@import("../core/poster.zig").tryClaimSlot()) return;
@@ -1187,7 +1368,7 @@ pub fn fetchThumb(item: *state.YtItem) void {
                         }
                         break;
                     }
-                }
+                } else if (carriedByRequest(request.request_id)) |c| c.fetching = false;
             }
             defer @import("../core/poster.zig").releaseSlot();
 
@@ -1264,6 +1445,18 @@ pub fn fetchThumb(item: *state.YtItem) void {
                     return;
                 }
             }
+            // Parked by a refresh and not yet adopted: hand the pixels to the
+            // parked entry so the incoming row still gets them.
+            if (search_request.current() == request.generation) {
+                if (carriedByRequest(request.request_id)) |c| {
+                    if (c.pixels == null and c.tex == null) {
+                        c.pixels = p_slice;
+                        c.w = @intCast(w);
+                        c.h = @intCast(h);
+                        return;
+                    }
+                }
+            }
             alloc.free(p_slice);
         }
     }.worker, .{job}) catch {
@@ -1305,6 +1498,84 @@ pub fn resultRow(idx: usize) ?state.YtItem {
     return state.app.yt.results.items[idx];
 }
 
+// ── Offline feed fixtures (youtube_feed_native_test.zig) ──
+// Test-only: no network, no live search/suggest, InnerTube answered from a
+// caller-owned JSON payload and thumbnail fetches counted instead of spawned.
+var feed_fixture = false;
+var fixture_innertube_json: ?[]const u8 = null;
+var fixture_thumb_requests: std.atomic.Value(usize) = .init(0);
+var fixture_prefetches: std.atomic.Value(usize) = .init(0);
+
+pub fn fixturePrefetchesForTest() usize {
+    return fixture_prefetches.load(.acquire);
+}
+
+pub fn fixtureHoveredForTest() []const u8 {
+    return hover.current();
+}
+var fixture_window: struct { first: usize = 0, last: usize = 0 } = .{};
+
+pub fn setFeedFixtureForTest(enabled: bool) void {
+    if (!@import("builtin").is_test) @compileError("YouTube feed fixture is test-only");
+    feed_fixture = enabled;
+    fixture_thumb_requests.store(0, .release);
+    fixture_prefetches.store(0, .release);
+    hover = .{};
+    state.app.yt.loaded_once = true;
+    state.app.yt.last_fetch_s = if (enabled) @import("browse_cache.zig").now() else 0;
+    state.app.yt.results.ensureTotalCapacity(alloc, 256) catch {};
+}
+
+pub fn setInnerTubeFixtureForTest(json: ?[]const u8) void {
+    if (!@import("builtin").is_test) @compileError("YouTube feed fixture is test-only");
+    fixture_innertube_json = json;
+}
+
+pub fn appendFixtureRowForTest(item: state.YtItem, ymd: []const u8) void {
+    if (!@import("builtin").is_test) @compileError("YouTube feed fixture is test-only");
+    yt_mutex.lock();
+    defer yt_mutex.unlock();
+    if (ymd.len == 8) {
+        @memcpy(staged_date[0..8], ymd[0..8]);
+        staged_date_len = 8;
+    } else staged_date_len = 0;
+    state.app.yt.results.append(alloc, item) catch return;
+    dates.append(alloc, staged_date) catch return;
+    dates_lens.append(alloc, staged_date_len) catch return;
+    staged_date_len = 0;
+}
+
+pub fn fixtureThumbRequestsForTest() usize {
+    return fixture_thumb_requests.load(.acquire);
+}
+
+/// Rows in the rendered window [first, last) of the most recent frame and how
+/// many of them are still drawing the placeholder instead of artwork.
+pub fn fixtureVisibleForTest() struct { rows: usize, missing: usize } {
+    yt_mutex.lock();
+    defer yt_mutex.unlock();
+    const items = state.app.yt.results.items;
+    const first = @min(fixture_window.first, items.len);
+    const last = @min(fixture_window.last, items.len);
+    var missing: usize = 0;
+    for (items[first..last]) |row| {
+        if (row.thumb_tex == null) missing += 1;
+    }
+    return .{ .rows = last - first, .missing = missing };
+}
+
+/// Release every fixture texture on the UI thread and empty the grid.
+pub fn clearFeedFixtureForTest() void {
+    if (!@import("builtin").is_test) @compileError("YouTube feed fixture is test-only");
+    yt_mutex.lock();
+    clearResultsLocked();
+    pending_clear = false;
+    yt_mutex.unlock();
+    drainYtTexFrees();
+    feed_fixture = false;
+    fixture_innertube_json = null;
+}
+
 var native_loading_fixture = false;
 pub fn setLoadingFixtureForTest(enabled: bool) void {
     if (!@import("builtin").is_test) @compileError("Browse loading fixture is test-only");
@@ -1340,9 +1611,9 @@ pub fn renderContent() void {
     // Debounced live search: fire once the buffer has settled for DEBOUNCE_MS
     // and differs from what we last fired. Enter/button paths fire immediately
     // (renderSearchInline), this just covers as-you-type.
-    if (!(@import("builtin").is_test and native_loading_fixture)) maybeFireLiveSearch();
+    if (!(@import("builtin").is_test and (native_loading_fixture or feed_fixture))) maybeFireLiveSearch();
     // Suggestions ride a shorter debounce so the dropdown feels live.
-    if (!(@import("builtin").is_test and native_loading_fixture)) maybeFireSuggest();
+    if (!(@import("builtin").is_test and (native_loading_fixture or feed_fixture))) maybeFireSuggest();
 
     const total = resultLen();
 
@@ -1371,22 +1642,28 @@ pub fn renderContent() void {
     // ── Virtualization (same shape as tmdb.zig/comics.zig/jellyfin_ui.zig) ──
     // Cards are uniform (renderCard pins min==max height), so rows have a fixed
     // pitch: thumb + footer content, plus the card's vertical margins.
-    // Rows outside the viewport (±2 overscan) collapse into
+    // Rows outside the viewport (±1 overscan) collapse into
     // two spacer boxes, so the grid lays out a handful of rows per frame instead
     // of all ~200 card widget trees. The base index of each row (row * cols) is
     // IDENTICAL to the prior loop's `i`, so every card's id_extra scheme is
     // unchanged and retained widget state is unaffected.
+    // Artwork is prefetched a row further out (±2) than widgets are built: a
+    // card's widget tree costs ~25us per frame for as long as it is built,
+    // while a prefetched thumbnail costs nothing once it is uploaded.
     const row_h: f32 = media_card.rowPitch(real_card_w, .wide, footer);
     const total_rows = (total + cols - 1) / cols;
-    const win = tmdb_pure.visibleRows(total_rows, row_h, scroll.si.viewport.y, scroll.si.viewport.h, 2);
+    const win = tmdb_pure.visibleRows(total_rows, row_h, scroll.si.viewport.y, scroll.si.viewport.h, 1);
+    const prefetch = tmdb_pure.visibleRows(total_rows, row_h, scroll.si.viewport.y, scroll.si.viewport.h, 2);
 
     const visible = tmdb_pure.visibleRows(total_rows, row_h, scroll.si.viewport.y, scroll.si.viewport.h, 0);
-    var uploads: usize = 2;
+    if (@import("builtin").is_test) fixture_window = .{ .first = visible.first * cols, .last = visible.last * cols };
+    var uploads: usize = THUMB_UPLOADS_MAX;
+    upload_frame_start_ns = nowNs();
     yt_mutex.lock();
     for (@min(visible.first * cols, state.app.yt.results.items.len)..@min(visible.last * cols, state.app.yt.results.items.len)) |idx| {
         prepareThumbnail(&state.app.yt.results.items[idx], &uploads);
     }
-    for (@min(win.first * cols, state.app.yt.results.items.len)..@min(win.last * cols, state.app.yt.results.items.len)) |idx| {
+    for (@min(prefetch.first * cols, state.app.yt.results.items.len)..@min(prefetch.last * cols, state.app.yt.results.items.len)) |idx| {
         if (idx >= visible.first * cols and idx < visible.last * cols) continue;
         prepareThumbnail(&state.app.yt.results.items[idx], &uploads);
     }
@@ -1439,6 +1716,8 @@ pub fn renderContent() void {
         });
         sp.deinit();
     }
+
+    updateHover(scroll.si.viewport.y);
 
     // ── Infinite scroll ──
     // When the viewport nears the bottom, fetch+append the next page. Mirrors
@@ -1625,6 +1904,12 @@ fn renderToolbar() void {
     const previous_auto_load = state.app.youtube_auto_load_more;
     components.compactToggle(@src(), "Auto-load", &state.app.youtube_auto_load_more);
     if (previous_auto_load != state.app.youtube_auto_load_more) state.markConfigDirty();
+    const previous_preview = state.app.youtube_hover_preview;
+    components.compactToggle(@src(), "Preview videos on hover", &state.app.youtube_hover_preview);
+    if (previous_preview != state.app.youtube_hover_preview) {
+        state.markConfigDirty();
+        if (!state.app.youtube_hover_preview) stopHoverPreview();
+    }
 
     // Category preset chips.
     toolbarDivider(901);
@@ -1829,10 +2114,153 @@ fn setQuery(q: []const u8) void {
 
 const CardAction = enum { play, queue, channel, copy_title, copy_url };
 
+// ══════════════════════════════════════════════════════════
+// Hover: stream prefetch + muted inline preview (youtube.com behaviour)
+// ══════════════════════════════════════════════════════════
+// UI thread only. renderCard reports the hovered card; updateHover (once per
+// frame, after the grid) runs the tested dwell machine: ~200 ms resolves the
+// video's streams into youtube_player's cache so a click plays at once; ~700 ms
+// starts a muted, card-sized preview a few seconds in. Leaving the card,
+// scrolling, or leaving the page stops it. One preview at a time.
+const inline_preview = @import("inline_preview.zig");
+const yt_player = @import("youtube_player.zig");
+const range_proxy = @import("../player/youtube_range_proxy.zig");
+
+var hover: yt_pure.HoverDwell = .{};
+var hovered_card: ?usize = null; // set by renderCard during this frame
+var hover_last_scroll_y: f32 = 0;
+var preview_waiting = false; // dwell reached, streams still resolving
+var preview_proxy: ?range_proxy.Handle = null;
+var preview_start_s: u32 = 0;
+const PREVIEW_SKIP_S: u32 = 5; // "a few seconds in", like youtube.com
+
+fn previewKey(video_id: []const u8) u64 {
+    return std.hash.Wyhash.hash(0x79747076, video_id);
+}
+
+fn previewsEnabled() bool {
+    return state.app.youtube_hover_preview and !state.app.reduce_motion and !media_card.phone() and
+        !(@import("builtin").is_test and feed_fixture);
+}
+
+fn previewingItem(item: *const state.YtItem) bool {
+    const key = inline_preview.owner();
+    return key != 0 and key == previewKey(item.video_id[0..item.video_id_len]);
+}
+
+fn stopHoverPreview() void {
+    preview_waiting = false;
+    inline_preview.stop();
+    if (preview_proxy) |handle| range_proxy.stop(handle);
+    preview_proxy = null;
+}
+
+/// Leaving the YouTube page (or turning previews off) ends any preview.
+/// Called every frame from app_services.tickEarly.
+pub fn updatePreviewRoute() void {
+    if (inline_preview.owner() == 0 and !preview_waiting and preview_proxy == null) return;
+    const on_page = state.app.router.current == .browse and state.app.browse_source == .YouTube;
+    if (!on_page or !previewsEnabled()) {
+        stopHoverPreview();
+        hover = .{};
+    }
+}
+
+/// Start the preview from cached streams; false while they are still resolving.
+fn tryStartPreview(video_id: []const u8) bool {
+    if (video_id.len != 11) return true; // nothing to wait for
+    var id: [11]u8 = undefined;
+    @memcpy(&id, video_id);
+    const streams = alloc.create(@import("youtube_player_pure.zig").Streams) catch return true;
+    defer alloc.destroy(streams);
+    if (!yt_player.copyCached(id, streams)) {
+        _ = yt_player.prefetch(video_id); // evicted/expired: resolve again
+        return false;
+    }
+    // Lowest-cost stream that plays muted: the combined 360p progressive file,
+    // else the 720p video-only track (audio is never needed).
+    const quality: usize = if (streams.progressive.url_len > 0) 3 else if (streams.video_720.url_len > 0) 0 else return true;
+    const handle = range_proxy.start(streams.*) orelse return true;
+    var url_buf: [256]u8 = undefined;
+    const url = range_proxy.url(handle, quality, false, &url_buf) orelse {
+        range_proxy.stop(handle);
+        return true;
+    };
+    if (!inline_preview.start(previewKey(video_id), url, preview_start_s)) {
+        range_proxy.stop(handle);
+        return true;
+    }
+    preview_proxy = handle;
+    return true;
+}
+
+fn updateHover(scroll_y: f32) void {
+    const now = io.monotonicMilliTimestamp();
+    var id_buf: [32]u8 = undefined;
+    var hovered: ?[]const u8 = null;
+    var duration: i64 = 0;
+    if (hovered_card) |idx| {
+        yt_mutex.lock();
+        if (idx < state.app.yt.results.items.len) {
+            const row = &state.app.yt.results.items[idx];
+            @memcpy(id_buf[0..row.video_id_len], row.video_id[0..row.video_id_len]);
+            hovered = id_buf[0..row.video_id_len];
+            duration = row.duration;
+        }
+        yt_mutex.unlock();
+    }
+    hovered_card = null;
+
+    var stop = false;
+    if (scroll_y != hover_last_scroll_y) stop = hover.restart(now).stop_preview;
+    hover_last_scroll_y = scroll_y;
+    const step = hover.update(hovered, now, previewsEnabled());
+    if (stop or step.stop_preview) stopHoverPreview();
+    if (step.prefetch) {
+        if (@import("builtin").is_test and feed_fixture) {
+            _ = fixture_prefetches.fetchAdd(1, .acq_rel); // offline: count, never spawn
+        } else _ = yt_player.prefetch(hover.current());
+    }
+    if (step.preview) {
+        preview_waiting = true;
+        preview_start_s = if (duration > 4 * PREVIEW_SKIP_S) PREVIEW_SKIP_S else 0;
+    }
+    if (preview_waiting and hover.preview_requested) {
+        if (tryStartPreview(hover.current())) {
+            preview_waiting = false;
+        } else components.animatedRefresh(100_000); // poll the cache, 10 Hz
+    } else preview_waiting = false;
+    if (step.wake_in_ms) |ms| components.animatedRefresh(@intCast(@max(1, ms) * 1000));
+
+    if (inline_preview.owner() != 0) {
+        inline_preview.poll();
+        if (inline_preview.currentStatus() == .failed) stopHoverPreview();
+    }
+}
+
 // Bound GPU uploads per frame; network and decode remain on workers.
+// A 320x180 mqdefault upload costs well under a millisecond, so a fixed cap of
+// two per frame only staggered a decoded viewport into an ~8-frame waterfall.
+// Instead: always allow THUMB_UPLOADS_MIN, then keep going while this frame's
+// upload time stays inside THUMB_UPLOAD_BUDGET_NS, up to THUMB_UPLOADS_MAX.
+const THUMB_UPLOADS_MIN: usize = 2;
+pub const THUMB_UPLOADS_MAX: usize = 24;
+const THUMB_UPLOAD_BUDGET_NS: i96 = 3 * std.time.ns_per_ms;
+var upload_frame_start_ns: i96 = 0;
+
+fn nowNs() i96 {
+    return std.Io.Clock.awake.now(io.io()).toNanoseconds();
+}
+
+fn uploadAllowed(uploads_left: usize) bool {
+    if (uploads_left == 0) return false;
+    if (THUMB_UPLOADS_MAX - @min(uploads_left, THUMB_UPLOADS_MAX) < THUMB_UPLOADS_MIN) return true;
+    return nowNs() - upload_frame_start_ns < THUMB_UPLOAD_BUDGET_NS;
+}
+
 // Called under yt_mutex, before copying the render snapshot.
 fn prepareThumbnail(item: *state.YtItem, uploads: *usize) void {
-    if (uploads.* > 0 and item.thumb_tex == null and item.thumb_pixels != null and
+    if (item.thumb_tex == null and item.thumb_pixels != null and uploadAllowed(uploads.*) and
         item.thumb_pixels.?.len == @as(usize, item.thumb_w) * @as(usize, item.thumb_h) * 4)
     {
         uploads.* -= 1;
@@ -1903,12 +2331,16 @@ fn renderCard(item: *const state.YtItem, idx: usize, the_card_w: f32, ymd: []con
         // as one thumbnail was outstanding.
         if (!item.thumb_failed and !item.thumb_fetching and item.thumbnail_url_len > 0) components.animatedRefresh(250_000);
     }
+    // Hover preview over the artwork (below the duration badge). Draws nothing
+    // until its first decoded frame, so the thumbnail never flashes.
+    if (previewingItem(item)) inline_preview.render(@src(), idx + 160, the_card_w, media_card.coverHeight(the_card_w, .wide));
     if (item.duration > 0) {
         var dur_buf: [24]u8 = undefined;
         const dur_str = yt_pure.formatDuration(item.duration, &dur_buf);
         if (dur_str.len > 0) media_card.badge(.bottom_right, dur_str, .glass);
     }
     if (card.endCover()) action = .play;
+    if (card.hovered()) hovered_card = idx;
 
     if (media_card.title(title, CARD_FOOTER.title_lines)) action = .play;
 
@@ -2023,6 +2455,10 @@ fn renderCardContext(item: *const state.YtItem, idx: usize, rect: dvui.Rect.Phys
 }
 
 fn performCardAction(action: CardAction, item: *const state.YtItem) void {
+    if (action == .play or action == .channel) {
+        stopHoverPreview();
+        hover = .{};
+    }
     switch (action) {
         .play => sendToPlayer(item, false),
         .queue => sendToPlayer(item, true),
