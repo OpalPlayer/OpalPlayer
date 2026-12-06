@@ -180,6 +180,22 @@ pub fn resultSummary(buf: []u8, titles: usize, releases: usize, loading: bool) [
     }) catch "Results";
 }
 
+/// As `resultSummary`, but while searching says how many enabled sources
+/// have answered: "8 titles · searching 4 of 6 sources…".
+pub fn resultSummaryProgress(buf: []u8, titles: usize, releases: usize, loading: bool, done: usize, total: usize) []const u8 {
+    if (!loading or total == 0 or done >= total) return resultSummary(buf, titles, releases, loading);
+    var head_buf: [96]u8 = undefined;
+    const head = resultSummary(&head_buf, titles, releases, false);
+    return std.fmt.bufPrint(buf, "{s} \u{00B7} searching {d} of {d} sources\u{2026}", .{ head, done, total }) catch head;
+}
+
+test "result summary reports source progress while searching" {
+    var b: [128]u8 = undefined;
+    try std.testing.expectEqualStrings("8 titles \u{00B7} searching 4 of 6 sources\u{2026}", resultSummaryProgress(&b, 8, 0, true, 4, 6));
+    try std.testing.expectEqualStrings("8 titles \u{00B7} searching\u{2026}", resultSummaryProgress(&b, 8, 0, true, 0, 0));
+    try std.testing.expectEqualStrings("8 titles", resultSummaryProgress(&b, 8, 0, false, 6, 6));
+}
+
 test "resultSummary drops the zero release clause (0 other releases regression)" {
     var b: [128]u8 = undefined;
     try std.testing.expectEqualStrings("8 titles", resultSummary(&b, 8, 0, false));

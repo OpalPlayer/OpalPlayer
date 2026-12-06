@@ -1626,6 +1626,38 @@ fn renderSourceStatusCluster() void {
     if (searchButton(9250, "Configure sources", false)) state.navigateToTab(.Plugins);
 }
 
+/// Enabled sources that took part in this search, and how many have answered.
+fn sourceProgress() struct { done: usize, total: usize } {
+    const resolver = @import("resolver.zig");
+    const Entry = struct { bit: resolver.SourceBit, st: resolver.SourceStatus };
+    const entries = [_]Entry{
+        .{ .bit = .local, .st = resolver.status_local.load(.acquire) },
+        .{ .bit = .torrent, .st = combinedTorrentStatus() },
+        .{ .bit = .jellyfin, .st = resolver.status_jf.load(.acquire) },
+        .{ .bit = .youtube, .st = resolver.status_yt.load(.acquire) },
+        .{ .bit = .anime, .st = resolver.combineSourceStatuses(resolver.status_anime.load(.acquire), resolver.status_anime_catalog.load(.acquire)) },
+        .{ .bit = .comics, .st = resolver.combineSourceStatuses(resolver.status_comics.load(.acquire), resolver.status_manga_catalog.load(.acquire)) },
+        .{ .bit = .stremio, .st = combinedStreamStatus() },
+        .{ .bit = .rss, .st = resolver.status_rss.load(.acquire) },
+        .{ .bit = .livetv, .st = resolver.status_livetv.load(.acquire) },
+        .{ .bit = .music, .st = resolver.status_music.load(.acquire) },
+        .{ .bit = .radio, .st = resolver.status_radio.load(.acquire) },
+        .{ .bit = .podcast, .st = resolver.status_podcast.load(.acquire) },
+        .{ .bit = .novels, .st = resolver.combineSourceStatuses(resolver.combineSourceStatuses(resolver.status_novels.load(.acquire), resolver.status_novel_archive.load(.acquire)), resolver.status_public_books.load(.acquire)) },
+        .{ .bit = .vndb, .st = resolver.status_vndb.load(.acquire) },
+        .{ .bit = .audiobooks, .st = resolver.status_audiobooks.load(.acquire) },
+        .{ .bit = .opds, .st = resolver.status_opds.load(.acquire) },
+    };
+    var done: usize = 0;
+    var total: usize = 0;
+    for (entries) |entry| {
+        if (!resolver.sourceOn(entry.bit) or entry.st == .idle) continue;
+        total += 1;
+        if (entry.st != .searching) done += 1;
+    }
+    return .{ .done = done, .total = total };
+}
+
 /// Torrent sources span two backends (nova2, YTS) — show one chip: searching if
 /// either is still going, failed only if both failed, else done.
 ///
@@ -1850,7 +1882,8 @@ fn renderGeneralResults(pending: *?ResultAction) void {
     if (titles == 0) @import("search_preview.zig").stop();
     if (view_cache.query_len > 0 or view_cache.loaded > 0) {
         var count_buf: [128]u8 = undefined;
-        const count = @import("../ui/search_gallery_pure.zig").resultSummary(&count_buf, titles, releases, view_cache.loading);
+        const progress = sourceProgress();
+        const count = @import("../ui/search_gallery_pure.zig").resultSummaryProgress(&count_buf, titles, releases, view_cache.loading, progress.done, progress.total);
         _ = dvui.label(@src(), "{s}", .{count}, .{ .color_text = .{ .color = theme.colors.text_secondary }, .padding = dvui.Rect.all(theme.spacing.sm) });
     }
     // Recall: "From your library" + "Moments" above the source results.
@@ -1893,6 +1926,10 @@ var gallery_generation: u32 = 0;
 var gallery_show_sources = false;
 var gallery_release_limit: usize = 12;
 var gallery_more_open = false;
+const CATEGORY_COUNT = @typeInfo(search_content.Category).@"enum".field_names.len;
+/// Rails scroll with arrow buttons; the thin bar shows only while hovered.
+var rail_scroll: [CATEGORY_COUNT]dvui.ScrollInfo = @splat(.{ .vertical = .none, .horizontal = .auto });
+var rail_rect: [CATEGORY_COUNT]dvui.Rect.Physical = @splat(.{});
 const search_intent = @import("search_intent_pure.zig");
 
 /// The typed query read as intent ("breaking bad s01e01" → show + episode).
@@ -2196,6 +2233,7 @@ fn renderContentGallery(pending: *?ResultAction) void {
         gallery_show_sources = false;
         gallery_release_limit = 12;
         gallery_more_open = false;
+        for (&rail_scroll) |*info| info.viewport.x = 0;
         gallery_generation = view_cache.generation;
         @import("search_preview.zig").stop();
     }
@@ -2454,6 +2492,14 @@ fn renderGallerySection(category: search_content.Category, members: []const usiz
     _ = dvui.label(@src(), "{s}", .{tally_text}, .{ .color_text = .{ .color = theme.colors.text_tertiary }, .gravity_y = 0.5, .margin = dvui.Rect.all(6) });
     var spacer = dvui.box(@src(), .{}, .{ .expand = .horizontal });
     spacer.deinit();
+    const rail_mode = category != .releases and category_count > 2 and view_filters.content == .all;
+    const info = &rail_scroll[@intFromEnum(category)];
+    const rail_max = info.scrollMax(.horizontal);
+    if (rail_mode and rail_max > 1) {
+        const step = @max(120, info.viewport.w * 0.85);
+        if (components.iconButtonEx(@src(), icons.tvg.lucide.@"chevron-left", "Scroll left", false, info.viewport.x > 0.5)) info.scrollToOffset(.horizontal, @max(0, info.viewport.x - step));
+        if (components.iconButtonEx(@src(), icons.tvg.lucide.@"chevron-right", "Scroll right", false, info.viewport.x < rail_max - 0.5)) info.scrollToOffset(.horizontal, @min(rail_max, info.viewport.x + step));
+    }
     if (category_count > 2 and category != .releases and view_filters.content == .all and components.actionButton(@src(), "See all", .secondary, 94650 + @as(usize, @intFromEnum(category)))) {
         view_filters.content = galleryCategoryFilter(category);
         view_dirty = true;
@@ -2486,13 +2532,15 @@ fn renderGallerySection(category: search_content.Category, members: []const usiz
             // The rail is exactly one media-card row tall: cover + measured
             // footer + margins, so Details is never clipped.
             const rail_height = media_card.pure.rowPitch(art.h, media_card.footerHeight(gallery_layout.cardFooter(gallery_layout.isPhone(width))), GALLERY_CARD_MARGIN);
-            var rail = dvui.scrollArea(@src(), .{ .horizontal = .auto, .horizontal_bar = .auto_overlay, .vertical = .none }, .{ .id_extra = 94800 + @as(usize, @intFromEnum(category)), .expand = .horizontal, .min_size_content = .{ .w = 1, .h = rail_height }, .max_size_content = .{ .w = std.math.floatMax(f32), .h = rail_height }, .background = false, .color_fill = .{ .color = theme.transparent } });
+            const hovered = rail_rect[@intFromEnum(category)].contains(dvui.currentWindow().mouse_pt);
+            var rail = dvui.scrollArea(@src(), .{ .scroll_info = &rail_scroll[@intFromEnum(category)], .horizontal_bar = if (hovered) .auto_overlay else .hide }, .{ .id_extra = 94800 + @as(usize, @intFromEnum(category)), .expand = .horizontal, .min_size_content = .{ .w = 1, .h = rail_height }, .max_size_content = .{ .w = std.math.floatMax(f32), .h = rail_height }, .background = false, .color_fill = .{ .color = theme.transparent } });
             var strip = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = 94900 + @as(usize, @intFromEnum(category)) });
             for (members) |index| {
                 const group = &content_projection.groups[index];
                 renderGalleryCard(group, if (rows[group.representative].source == .audiobooks) gallery_layout.cardSize(.square, width) else art);
             }
             strip.deinit();
+            rail_rect[@intFromEnum(category)] = rail.data().borderRectScale().r;
             rail.deinit();
         }
     }
