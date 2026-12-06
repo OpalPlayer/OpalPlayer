@@ -20,6 +20,7 @@ match the tag exactly.
 - **More comics open.** MangaDex, LatestComics, GlobalComix, ComicBookPlus, Madara sites, ComicFury, XOXO and Image Comics load issues that previously failed. When an issue can't open, the reader says why, and age-gated issues link to the publisher.
 - **YouTube and torrent search.** Opal finds its managed yt-dlp when macOS launches it with a limited PATH and tells you when YouTube asks you to sign in. Knaben and Public Domain Torrents join the starter pack, and Prowlarr can search every enabled indexer.
 - **Close dead torrents.** Close Stream on a torrent with no peers now closes the player.
+- **Update verification ships.** The checksum verification for desktop updates described in the v0.9.9 notes was merged after that tag. This is the first release that includes it.
 - **New home on GitHub.** Opal, its plugins and the Opal Connect browser extension now live under the OpalPlayer organization. Updates and plugin installs follow the new addresses.
 
 ## v0.9.9 — 2026-12-04
