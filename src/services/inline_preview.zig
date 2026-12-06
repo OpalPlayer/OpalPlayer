@@ -4,23 +4,22 @@
 //! resume state or input bindings, muted, rendered in software into one small
 //! streaming texture. It is a distinct instance because the Search hero's
 //! preview is stopped by a per-frame route guard on every non-Search route.
-//! UI THREAD ONLY: start/poll/render/stop all touch the render context.
+//! UI THREAD ONLY: start/poll/decodeFrame/stop all touch the render context.
+//! Drawing lives with the caller (services must not depend on presentation):
+//! this module only decodes frames into a CPU pixel buffer.
 const std = @import("std");
-const dvui = @import("dvui");
 const c = @import("../core/c.zig").mpv;
-const sdl = @import("../core/c.zig").sdl;
 const workers = @import("../core/workers.zig");
 const allocator = @import("../core/alloc.zig").allocator;
 
 pub const Status = enum { idle, starting, playing, ended, failed };
 
-const frame_width: u32 = 480; // card-sized; a 280-420px tile never needs more
-const frame_height: u32 = 270;
+pub const frame_width: u32 = 480; // card-sized; a 280-420px tile never needs more
+pub const frame_height: u32 = 270;
 
 var mpv: ?*c.mpv_handle = null;
 var renderer: ?*c.mpv_render_context = null;
 var pixels: ?[]u8 = null;
-var texture: ?dvui.Texture = null;
 var frame_ready = false;
 var status: Status = .idle;
 var owner_key: u64 = 0;
@@ -36,7 +35,20 @@ pub fn owner() u64 {
 
 /// True once a decoded frame is available to draw.
 pub fn hasFrame() bool {
-    return frame_ready and texture != null;
+    return frame_ready;
+}
+
+/// True while the stream is starting or playing and the caller should keep
+/// scheduling frames.
+pub fn wantsFrames() bool {
+    return status == .playing or status == .starting;
+}
+
+/// The latest decoded frame (rgb0, frame_width x frame_height), or null
+/// before the first frame of the current preview.
+pub fn framePixels() ?[]const u8 {
+    if (!frame_ready) return null;
+    return pixels;
 }
 
 /// Replace any running preview with `url`, muted, starting `start_seconds` in.
@@ -109,45 +121,27 @@ pub fn poll() void {
     }
 }
 
-/// Draw the latest frame at `width`×`height` (nothing until the first frame,
-/// so the thumbnail underneath stays visible while the stream starts).
-pub fn render(src: std.builtin.SourceLocation, id: usize, width: f32, height: f32) void {
-    if (comptime @import("build_options").headless) return;
-    if (width <= 0 or height <= 0) return;
-    const ctx = renderer orelse return;
-    const buf = pixels orelse return;
-    const flags = c.mpv_render_context_update(ctx);
-    if (flags & c.MPV_RENDER_UPDATE_FRAME != 0) {
-        const size = [2]c_int{ frame_width, frame_height };
-        const stride: usize = frame_width * 4;
-        const blocking: c_int = 0;
-        var params = [_]c.mpv_render_param{
-            .{ .type = c.MPV_RENDER_PARAM_SW_SIZE, .data = @constCast(&size) },
-            .{ .type = c.MPV_RENDER_PARAM_SW_FORMAT, .data = @constCast("rgb0") },
-            .{ .type = c.MPV_RENDER_PARAM_SW_STRIDE, .data = @constCast(&stride) },
-            .{ .type = c.MPV_RENDER_PARAM_SW_POINTER, .data = buf.ptr },
-            .{ .type = c.MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, .data = @constCast(&blocking) },
-            .{ .type = c.MPV_RENDER_PARAM_INVALID, .data = null },
-        };
-        if (c.mpv_render_context_render(ctx, &params) >= 0) {
-            const sdl_renderer: *sdl.SDL_Renderer = @ptrCast(@alignCast(dvui.currentWindow().backend.impl.renderer));
-            if (texture == null) {
-                if (sdl.SDL_CreateTexture(sdl_renderer, sdl.SDL_PIXELFORMAT_RGBX32, sdl.SDL_TEXTUREACCESS_STREAMING, frame_width, frame_height)) |tex| {
-                    _ = sdl.SDL_SetTextureBlendMode(tex, sdl.SDL_BLENDMODE_NONE);
-                    _ = sdl.SDL_SetTextureScaleMode(tex, if (@import("../core/platform_pure.zig").sdl3) sdl.SDL_SCALEMODE_LINEAR else sdl.SDL_ScaleModeLinear);
-                    texture = .{ .ptr = tex, .width = frame_width, .height = frame_height, .format = .rgbx_32, .interpolation = .linear, .wrap_u = .clamp, .wrap_v = .clamp };
-                }
-            }
-            if (texture) |tex| {
-                const ptr: *sdl.SDL_Texture = @ptrCast(@alignCast(tex.ptr));
-                frame_ready = @import("../core/sdl_result_pure.zig").succeeded(sdl.SDL_UpdateTexture(ptr, null, buf.ptr, frame_width * 4));
-            }
-        }
-    }
-    if (frame_ready) if (texture) |tex| {
-        _ = dvui.image(src, .{ .source = .{ .texture = tex } }, .{ .id_extra = id, .min_size_content = .{ .w = width, .h = height }, .max_size_content = .{ .w = width, .h = height }, .expand = .both });
+/// Decode the next frame into the pixel buffer if mpv has one. Returns true
+/// when framePixels() changed and the caller should re-upload it.
+pub fn decodeFrame() bool {
+    if (comptime @import("build_options").headless) return false;
+    const ctx = renderer orelse return false;
+    const buf = pixels orelse return false;
+    if (c.mpv_render_context_update(ctx) & c.MPV_RENDER_UPDATE_FRAME == 0) return false;
+    const size = [2]c_int{ frame_width, frame_height };
+    const stride: usize = frame_width * 4;
+    const blocking: c_int = 0;
+    var params = [_]c.mpv_render_param{
+        .{ .type = c.MPV_RENDER_PARAM_SW_SIZE, .data = @constCast(&size) },
+        .{ .type = c.MPV_RENDER_PARAM_SW_FORMAT, .data = @constCast("rgb0") },
+        .{ .type = c.MPV_RENDER_PARAM_SW_STRIDE, .data = @constCast(&stride) },
+        .{ .type = c.MPV_RENDER_PARAM_SW_POINTER, .data = buf.ptr },
+        .{ .type = c.MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, .data = @constCast(&blocking) },
+        .{ .type = c.MPV_RENDER_PARAM_INVALID, .data = null },
     };
-    if (status == .playing or status == .starting) @import("../ui/components.zig").animatedRefresh(33_000);
+    if (c.mpv_render_context_render(ctx, &params) < 0) return false;
+    frame_ready = true;
+    return true;
 }
 
 fn destroy() void {
@@ -157,10 +151,6 @@ fn destroy() void {
     mpv = null;
     if (pixels) |buf| allocator.free(buf);
     pixels = null;
-    if (texture) |tex| {
-        if (dvui.current_window != null) dvui.textureDestroyLater(tex);
-    }
-    texture = null;
     frame_ready = false;
 }
 
