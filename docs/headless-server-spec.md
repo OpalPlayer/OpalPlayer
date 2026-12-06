@@ -104,7 +104,7 @@ XDG env. The S0 stopgap packages are **gone** (S1 made them unnecessary), leavin
 
 ## 4. Phase S3 — distribution
 
-- **GHCR publish** — `docker.yml` ships `ghcr.io/debpalash/opal:latest|:sha`
+- **GHCR publish** — `docker.yml` ships `ghcr.io/opalplayer/opal:latest|:sha`
   (done). **Left:** make the package public (manual, needs `write:packages`).
 - **Multi-arch** — **shipped.** `linux/amd64` + `linux/arm64` build in parallel
   on NATIVE runners (`ubuntu-24.04-arm`), not QEMU: this image compiles the Zig
@@ -114,7 +114,7 @@ XDG env. The S0 stopgap packages are **gone** (S1 made them unnecessary), leavin
   merge job stitches them into one manifest list, because two jobs pushing the
   same tag would overwrite rather than join.
 - **compose** — `deploy/docker-compose.yml` already points at the image build;
-  add a `image: ghcr.io/debpalash/opal:latest` variant for pull-don't-build.
+  add a `image: ghcr.io/opalplayer/opal:latest` variant for pull-don't-build.
 
 ## 5. Phase S4 — web UI: one canonical origin + parity tier 2
 

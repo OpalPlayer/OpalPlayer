@@ -181,3 +181,21 @@ def test_docker_manual_version():
     if missing:
         return "fail", "manual Docker release repair incomplete: " + ", ".join(missing)
     return "pass", "fixed main can republish vX.Y.Z + X.Y.Z without moving the release tag"
+
+
+@test("GHCR image name is lowercase", "Headless")
+def test_ghcr_image_lowercase():
+    # REGRESSION: v0.9.10's Docker build failed after the move to the
+    # OpalPlayer org: `ghcr.io/${{ github.repository_owner }}/opal` expanded to
+    # an uppercase repository name, which registries reject.
+    import re as _re
+    wf = _src(".github/workflows/docker.yml")
+    m = _re.search(r"^\s*IMAGE:\s*(\S+)", wf, _re.M)
+    if not m:
+        return "fail", "docker.yml defines no IMAGE"
+    image = m.group(1)
+    if "${{" in image:
+        return "fail", f"IMAGE uses an expression that can expand to uppercase: {image}"
+    if image != image.lower():
+        return "fail", f"IMAGE is not lowercase: {image}"
+    return "pass", image

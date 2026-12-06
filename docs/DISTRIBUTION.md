@@ -36,7 +36,7 @@ two, and the third is a key only you can register.
       already the right size) at Settings → General → Social preview. This is
       what every Discord/Slack/X link unfurl shows; without it they render a
       generic grey Octocat card. The REST API cannot set it — it is UI-only.
-- [x] **GHCR package public.** `ghcr.io/debpalash/opal` already serves an
+- [x] **GHCR package public.** `ghcr.io/opalplayer/opal` already serves an
       anonymous manifest pull, so `docker pull` works without a login. If a
       future package regresses to private: Packages → opal → Package settings →
       Change visibility (needs `write:packages`; CI's `GITHUB_TOKEN` cannot).

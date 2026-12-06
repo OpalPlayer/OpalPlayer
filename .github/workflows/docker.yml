@@ -1,4 +1,4 @@
-# Build the headless-server image and publish it to GHCR (ghcr.io/debpalash/opal).
+# Build the headless-server image and publish it to GHCR (ghcr.io/opalplayer/opal).
 #
 # The Dockerfile compiles the whole Zig app + native deps INSIDE the image on a
 # Linux runner (it is not buildable on the macOS dev host), so CI is the real
@@ -33,7 +33,8 @@ permissions:
   packages: write
 
 env:
-  IMAGE: ghcr.io/${{ github.repository_owner }}/opal
+  # Registry names must be lowercase; the owner login (OpalPlayer) is not.
+  IMAGE: ghcr.io/opalplayer/opal
 
 jobs:
   build:
