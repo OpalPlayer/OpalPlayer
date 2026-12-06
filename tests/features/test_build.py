@@ -1721,3 +1721,33 @@ def test_ios_walk_screenshot_timeout():
     if bad:
         return "fail", "missing: " + ", ".join(bad)
     return "pass", "screenshot timeouts warn and continue; transcript + report always written"
+
+
+@test("CI restores Zig packages and retries codeberg before building", "Build")
+def test_ci_zig_packages_cached():
+    # REGRESSION: on 2026-12-07 codeberg.org refused GitHub runners and every
+    # PR went red with "unable to create fetch stream: ProtocolError". CI
+    # re-downloaded translate-c/arocc in each job with no retry and no cache
+    # (setup-zig caches the global cache, but packages live in zig-pkg/).
+    import re as _re
+    ci = _src(".github/workflows/ci.yml")
+    action = _src(".github/actions/zig-packages/action.yml")
+    code = "\n".join(l for l in ci.splitlines() if not l.lstrip().startswith("#"))
+    jobs = _re.split(r"\n  (?=[a-z0-9_-]+:\n)", code)
+    missing = []
+    for job in jobs:
+        name = job.split(":", 1)[0].strip()
+        if "zig build" not in job or name == "torrent-search-regression":
+            continue
+        setup = job.find("mlugg/setup-zig")
+        restore = job.find("uses: ./.github/actions/zig-packages")
+        first_build = job.find("zig build")
+        if setup == -1 or restore == -1 or not (setup < restore < first_build):
+            missing.append(name)
+    checks = {
+        "every zig build job restores packages first": not missing,
+        "cache keyed on build.zig.zon": "path: zig-pkg" in action and "hashFiles('build.zig.zon')" in action,
+        "fetch retries": "scripts/zig-fetch-retry.sh" in action,
+    }
+    bad = [k + (f" ({', '.join(missing)})" if k.startswith("every") and missing else "") for k, ok in checks.items() if not ok]
+    return ("fail", "; ".join(bad)) if bad else ("pass", "zig-pkg cached per build.zig.zon; fetch retried before any build")

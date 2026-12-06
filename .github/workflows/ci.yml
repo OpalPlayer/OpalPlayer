@@ -49,6 +49,7 @@ jobs:
       - uses: mlugg/setup-zig@v2
         with:
           version: 0.17.0
+      - uses: ./.github/actions/zig-packages
       - name: Install SQLite for Windows integration tests
         if: runner.os == 'Windows'
         uses: msys2/setup-msys2@v2
@@ -97,6 +98,7 @@ jobs:
       - uses: mlugg/setup-zig@v2
         with:
           version: 0.17.0
+      - uses: ./.github/actions/zig-packages
       - name: Build opal-mcp
         run: zig build opal-mcp -Doptimize=safe --prefix "$RUNNER_TEMP/opal-mcp"
       - name: opal-mcp runs
@@ -140,6 +142,7 @@ jobs:
       - uses: mlugg/setup-zig@v2
         with:
           version: 0.17.0
+      - uses: ./.github/actions/zig-packages
       - name: Install native fixture dependencies
         timeout-minutes: 20
         run: |
@@ -202,6 +205,7 @@ jobs:
       - uses: mlugg/setup-zig@v2
         with:
           version: 0.17.0
+      - uses: ./.github/actions/zig-packages
       - name: Native HTTP deadlines and cancellation
         timeout-minutes: 10
         run: zig build test-native-http --summary all
@@ -287,6 +291,7 @@ jobs:
       - uses: mlugg/setup-zig@v2
         with:
           version: 0.17.0
+      - uses: ./.github/actions/zig-packages
       - name: Install native dependencies
         run: |
           ./scripts/install-macos-deps.sh
@@ -395,6 +400,7 @@ jobs:
       - uses: mlugg/setup-zig@v2
         with:
           version: 0.17.0
+      - uses: ./.github/actions/zig-packages
       - name: Install pinned MINGW64 libtorrent
         run: ./scripts/install-mingw64-libtorrent.sh
       - name: Native HTTP deadlines and cancellation

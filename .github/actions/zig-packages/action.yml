@@ -1,0 +1,16 @@
+name: Zig packages
+description: >-
+  Restore zig-pkg/ for this build.zig.zon, then fetch anything missing with
+  retries. codeberg.org hosts translate-c and arocc and regularly refuses
+  GitHub runners; with a warm cache a Codeberg outage no longer fails CI.
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache@v4
+      with:
+        path: zig-pkg
+        key: zig-pkg-${{ runner.os }}-${{ hashFiles('build.zig.zon') }}
+        restore-keys: zig-pkg-${{ runner.os }}-
+    - name: Fetch Zig packages (retries codeberg)
+      shell: bash
+      run: scripts/zig-fetch-retry.sh
