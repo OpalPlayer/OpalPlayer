@@ -555,6 +555,12 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+      # COPY . . carries the restored zig-pkg/ into the image, so the
+      # in-container fetch does not depend on codeberg being reachable.
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.0
+      - uses: ./.github/actions/zig-packages
       - name: Build image
         run: docker build -t opal:headless .
       - name: Boot + smoke

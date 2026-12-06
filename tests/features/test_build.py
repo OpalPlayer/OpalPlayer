@@ -1744,6 +1744,15 @@ def test_ci_zig_packages_cached():
         first_build = job.find("zig build")
         if setup == -1 or restore == -1 or not (setup < restore < first_build):
             missing.append(name)
+    # Docker builds COPY . . and fetch inside the image; a restored zig-pkg/
+    # rides along, so they must restore before building too.
+    docker_job = next((j for j in jobs if j.startswith("docker-headless:")), "")
+    for label, text, build in (("docker-headless", docker_job, "docker build"),
+                               ("linux-compat.yml", _src(".github/workflows/linux-compat.yml"), "docker/build-push-action"),
+                               ("docker.yml", _src(".github/workflows/docker.yml"), "docker/build-push-action")):
+        restore = text.find("uses: ./.github/actions/zig-packages")
+        if restore == -1 or not (0 <= text.find("mlugg/setup-zig") < restore < text.find(build)):
+            missing.append(label)
     checks = {
         "every zig build job restores packages first": not missing,
         "cache keyed on build.zig.zon": "path: zig-pkg" in action and "hashFiles('build.zig.zon')" in action,

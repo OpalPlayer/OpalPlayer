@@ -19,6 +19,7 @@ jobs:
       - uses: mlugg/setup-zig@v2
         with:
           version: 0.17.0
+      - uses: ./.github/actions/zig-packages
       - name: Locate cached Linux SDK
         id: sdk
         run: |
