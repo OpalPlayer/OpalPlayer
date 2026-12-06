@@ -163,7 +163,7 @@ def test_verified_webcomic_sources():
     web = (PROJECT_DIR / 'web/js/media.js').read_text()
     assert 'searchComicsFrom(term, source)' in remote
     assert 'selectedSourceName()' in remote and 'xkcd_installed' in remote and 'smbc_installed' in remote
-    assert 'renderComicSources(d)' in web and 'SMBC · recent comics' in web and 'xkcd · archive / number' in web
+    assert 'renderComicSources(d)' in web and 'd.sources' in web and 'sourceFilters()' in remote
     assert 'cx-source' in (PROJECT_DIR / 'web/index.html').read_text()
     assert '"/archive/"' in adapter and '"/comic/rss"' in adapter
     assert 'if (provider == .smbc)' in adapter and 'else .partial' in adapter
@@ -180,7 +180,9 @@ def test_western_comic_readers():
     client = (PROJECT_DIR / 'web/js/media.js').read_text()
     for source in ('latestcomics', 'ysk', 'xoxo', 'imagecomics', 'globalcomix'):
         assert f'Source.{source}' in comics
-        assert f'{source}_installed' in api and f'd.{source}_installed' in client
+        assert f'{source}_installed' in api
+        assert f'sourceFilter(.{source},' in comics
+    assert 'comics.sourceFilters()' in api and 'd.sources' in client
     assert 'western.loadIssue(value,' in comics and 'read_hint.generation == gen' in comics
     assert 'preferred_issue: ?f64' in service and 'chooseIssue(pure.Issue' in service
     assert 'pure.latestBatch(doc.value)' in service and 'pure.yskIssues(doc.value' in service
@@ -209,6 +211,8 @@ def test_comic_reader_worker_wake():
     source = (PROJECT_DIR / 'src/services/comics.zig').read_text()
     fetch = source.split('fn fetchComicThread(gen: u32) void {', 1)[1].split('/// curl a URL', 1)[0]
     download = source.split('fn downloadSinglePage(i: usize, gen: u32) void {', 1)[1].split('// Search readallcomics.com', 1)[0]
-    assert 'defer if (!workers.isQuitting()' in fetch and 'state.wakeUi();' in fetch
+    finish = source.split('fn finishComicLoad(', 1)[1].split('pub fn readerOpen()', 1)[0]
+    assert 'defer finishComicLoad(gen, failure)' in fetch
+    assert 'workers.isQuitting()' in finish and 'state.wakeUi();' in finish
     assert download.index('state.wakeUi();') > download.index('dl_progress.fetchAdd')
     return 'pass', 'Owner-loop wake after page publication and chapter worker completion (GUI boundary)'

@@ -530,12 +530,26 @@ pub fn isProtected(html: []const u8) bool {
     return std.mem.indexOf(u8, html, "chapter-protector-data") != null;
 }
 
-/// Where the readable page images start: the `reading-content` container (else
-/// the first `page-break`, else 0). Ads/logos before it are excluded.
-fn pagesRegionStart(html: []const u8) usize {
-    if (std.mem.indexOf(u8, html, "reading-content")) |r| return r;
-    if (std.mem.indexOf(u8, html, "page-break")) |p| return p;
-    return 0;
+fn pageClassStart(html: []const u8, name: []const u8) ?usize {
+    var pos: usize = 0;
+    while (std.mem.indexOfPos(u8, html, pos, name)) |at| {
+        pos = at + name.len;
+        const open = classOwner(html, at) orelse continue;
+        const end = std.mem.indexOfScalarPos(u8, html, open, '>') orelse break;
+        var classes = std.mem.tokenizeAny(u8, attrVal(html[open..end], "class=") orelse continue, " \t\r\n");
+        while (classes.next()) |class| {
+            if (std.mem.eql(u8, class, name)) return open;
+        }
+    }
+    return null;
+}
+
+fn pagesRegion(html: []const u8) []const u8 {
+    const container = "reading-content";
+    if (pageClassStart(html, container)) |start| {
+        return @import("novel_sources_pure.zig").containerInner(html[start..], container) orelse html[start..];
+    }
+    return html[pageClassStart(html, "page-break") orelse 0 ..];
 }
 
 /// Iterate the `<img>` page images of a chapter (`div.page-break img` /
@@ -546,7 +560,7 @@ pub const PageIter = struct {
     pos: usize,
 
     pub fn init(html: []const u8) PageIter {
-        return .{ .html = html, .pos = pagesRegionStart(html) };
+        return .{ .html = pagesRegion(html), .pos = 0 };
     }
 
     pub fn next(self: *PageIter) ?[]const u8 {
@@ -948,4 +962,18 @@ test "malformed / truncated HTML never crashes (no-panic sweep)" {
         _ = isProtected(h);
         _ = pickImageAttr(h);
     }
+}
+
+test "Madara reader ignores stylesheet markers and images outside reading content" {
+    const body =
+        "<style>.reading-content img { display: block }</style>" ++
+        "<img src='/logo.png'><div class='reading-content-wrap'>" ++
+        "<img src='/spacer.webp'><div class='dark reading-content'>" ++
+        "<div class='page-break'><img src='/pages/1.jpg'></div>" ++
+        "<div class='page-break'><img src='/pages/2.jpg'></div>" ++
+        "</div><img src='/banner.png'></div>";
+    var pages = PageIter.init(body);
+    try std.testing.expectEqualStrings("/pages/1.jpg", pages.next().?);
+    try std.testing.expectEqualStrings("/pages/2.jpg", pages.next().?);
+    try std.testing.expect(pages.next() == null);
 }

@@ -52,7 +52,7 @@ pub const Book = struct {
         alloc.destroy(self);
     }
 };
-pub const Error = error{ Unavailable, InvalidRoute, TooLarge, MissingIssue, NoPages, ConfirmationRequired, OutOfMemory };
+pub const Error = error{ Unavailable, InvalidRoute, TooLarge, MissingIssue, NoIssues, NoPages, ConfirmationRequired, OutOfMemory };
 pub fn load(value: []const u8, cancel: ?bounded.CancelEpoch) Error!*Book {
     return loadIssue(value, cancel, null);
 }
@@ -123,7 +123,8 @@ pub fn loadIssue(value: []const u8, cancel: ?bounded.CancelEpoch, preferred_issu
             }
         }
     }
-    if (book.count == 0 or workers.isQuitting()) return error.Unavailable;
+    if (workers.isQuitting()) return error.Unavailable;
+    if (book.count == 0) return error.NoIssues;
     pure.sortIssues(book.chapters[0..book.count]);
     if (identity.issue.len == 0) if (preferred_issue) |number| {
         book.selected = @import("comic_handoff_pure.zig").chooseIssue(pure.Issue, book.chapters[0..book.count], number) orelse return error.MissingIssue;
@@ -208,7 +209,7 @@ fn loadPublisher(book: *Book, identity: pure.Route, endpoints: *const Endpoints,
             defer doc.deinit();
             book.count = publishers.globalIssues(doc.value, endpoints.base.get(), identity.work, &book.chapters) orelse return error.TooLarge;
         }
-        if (book.count == 0) return error.NoPages;
+        if (book.count == 0) return error.NoIssues;
         pure.sortIssues(book.chapters[0..book.count]);
         if (identity.issue.len == 0) if (preferred_issue) |number| {
             book.selected = @import("comic_handoff_pure.zig").chooseIssue(pure.Issue, book.chapters[0..book.count], number) orelse return error.MissingIssue;

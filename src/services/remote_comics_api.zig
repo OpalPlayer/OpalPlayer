@@ -86,7 +86,7 @@ pub fn apiComics(stream: std.Io.net.Stream, api_path: []const u8, query: []const
             sendJsonStatus(stream, "500 Internal Server Error", "{\"error\":\"comic serialization failed\"}");
             return;
         };
-        w.writeByte('}') catch {
+        finishComicCatalog(&w) catch {
             sendJsonStatus(stream, "500 Internal Server Error", "{\"error\":\"comic serialization failed\"}");
             return;
         };
@@ -122,8 +122,19 @@ pub fn apiComics(stream: std.Io.net.Stream, api_path: []const u8, query: []const
     escJsonWrite(&w, cm.next_url[0..@min(cm.next_url_len, cm.next_url.len)]);
     w.writeAll("\",\"prev_url\":\"") catch return;
     escJsonWrite(&w, cm.prev_url[0..@min(cm.prev_url_len, cm.prev_url.len)]);
-    w.writeAll("\",\"chapters\":[") catch return;
     const comics_svc = @import("comics.zig");
+    if (!reader_loading) if (comics_svc.loadFailure()) |failure| {
+        w.writeAll("\",\"load_message\":\"") catch return;
+        escJsonWrite(&w, failure.message());
+        if (failure == .age_confirmation or failure == .creator_warning) {
+            var publisher_buf: [512]u8 = undefined;
+            if (comics_svc.publisherConfirmationUrl(cm.url_buf[0..@min(cm.url_len, cm.url_buf.len)], &publisher_buf)) |url| {
+                w.writeAll("\",\"publisher_url\":\"") catch return;
+                escJsonWrite(&w, url);
+            }
+        }
+    };
+    w.writeAll("\",\"chapters\":[") catch return;
     if (@import("comics_pure.zig").mangaIdFromRoute(cm.url_buf[0..@min(cm.url_len, cm.url_buf.len)]) != null and !reader_loading) {
         var i: usize = 0;
         while (comics_svc.mangaDexChapterRow(i)) |row| : (i += 1) {
@@ -145,4 +156,21 @@ pub fn apiComics(stream: std.Io.net.Stream, api_path: []const u8, query: []const
     }
     w.writeAll("]}") catch return;
     sendJson(stream, json_buf[0..w.end]);
+}
+
+fn finishComicCatalog(writer: *std.Io.Writer) !void {
+    const comics = @import("comics.zig");
+    const unavailable = !comics.searching() and comics.readAllComicsUnavailable();
+    try writer.print(",\"source_unavailable\":{s},\"sources\":[", .{if (unavailable) "true" else "false"});
+    var first = true;
+    for (comics.sourceFilters()) |source| {
+        if (!source.visible) continue;
+        if (!first) try writer.writeByte(',');
+        first = false;
+        const id: comics.Source = @fromBackingInt(@intCast(source.id));
+        try writer.print("{{\"id\":\"{s}\",\"name\":\"", .{@tagName(id)});
+        escJsonWrite(writer, source.label);
+        try writer.writeAll("\"}");
+    }
+    try writer.writeAll("]}");
 }

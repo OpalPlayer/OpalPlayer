@@ -152,3 +152,72 @@ test "ComicFury owned universal rows retain associated cover deduplicate and rej
     try std.testing.expectEqualStrings("https://comicfury.com/comicavatars/a.png", rows[0].cover[0..rows[0].cover_len]);
     try std.testing.expect(!parseInto("<h1>Unavailable</h1>", "https://comicfury.com", &rows).valid);
 }
+
+/// A standard creator-hosted ComicFury page, confined to its hosted platform.
+pub fn authorOrigin(url: []const u8) ?[]const u8 {
+    const prefix = "https://";
+    if (!std.mem.startsWith(u8, url, prefix)) return null;
+    const tail = url[prefix.len..];
+    const host_end = std.mem.indexOfScalar(u8, tail, '/') orelse tail.len;
+    const host = tail[0..host_end];
+    const dot = std.mem.indexOfScalar(u8, host, '.') orelse return null;
+    if (dot == 0 or dot > 128) return null;
+    const suffix = host[dot..];
+    if (!std.mem.eql(u8, suffix, ".webcomic.ws") and !std.mem.eql(u8, suffix, ".thecomicseries.com")) return null;
+    for (host[0..dot]) |char| if (!std.ascii.isAlphanumeric(char) and char != '-') return null;
+    const path = std.mem.trimEnd(u8, tail[host_end..], "/");
+    if (path.len != 0) {
+        const comics = "/comics/";
+        if (!std.mem.startsWith(u8, path, comics)) return null;
+        const number = path[comics.len..];
+        if (number.len == 0 or number.len > 20) return null;
+        for (number) |char| if (!std.ascii.isDigit(char)) return null;
+    }
+    return url[0 .. prefix.len + host_end];
+}
+
+pub fn authorHome(out: []u8, page: []const u8, body: []const u8) ?[]const u8 {
+    const prefix = "https://comicfury.com/read/";
+    const suffix = "/comics/first";
+    if (page.len <= prefix.len + suffix.len or !std.mem.startsWith(u8, page, prefix) or
+        !std.mem.endsWith(u8, page, suffix)) return null;
+    const notice = "has disabled the Infinite Scroll View.";
+    const start = (std.mem.indexOf(u8, body, notice) orelse return null) + notice.len;
+    const slug = page[prefix.len .. page.len - suffix.len];
+    var it: html.AnchorIter = .{ .html = body[start..], .path = "https://" };
+    const link = it.next() orelse return null;
+    const origin = authorOrigin(link.url) orelse return null;
+    const host = origin["https://".len..];
+    const dot = std.mem.indexOfScalar(u8, host, '.') orelse return null;
+    if (!std.ascii.eqlIgnoreCase(host[0..dot], slug)) return null;
+    return std.fmt.bufPrint(out, "{s}/", .{origin}) catch null;
+}
+
+pub fn authorAdjacent(out: []u8, origin: []const u8, body: []const u8, relation: []const u8) ?[]const u8 {
+    const head_end = std.mem.indexOf(u8, body, "</head>") orelse return null;
+    const head = body[0..head_end];
+    var pos: usize = 0;
+    while (std.mem.indexOfPos(u8, head, pos, "<link ")) |at| {
+        const end = std.mem.indexOfScalarPos(u8, head, at, '>') orelse return null;
+        pos = end + 1;
+        const tag = head[at..pos];
+        if (!std.mem.eql(u8, html.attr(tag, "rel") orelse continue, relation)) continue;
+        var url_buf: [512]u8 = undefined;
+        const url = html.sourceUrl(&url_buf, origin, html.attr(tag, "href") orelse continue) orelse continue;
+        if (authorOrigin(url) == null) continue;
+        return std.fmt.bufPrint(out, "comicfury:{s}", .{url}) catch null;
+    }
+    return null;
+}
+
+test "ComicFury follows a creator's public single-page reader when infinite scroll is disabled" {
+    const page = "https://comicfury.com/read/shinka/comics/first";
+    const warning = "The author of this Webcomic has disabled the Infinite Scroll View.<a href='https://shinka.webcomic.ws'>Read it on the webcomic website</a>";
+    var out: [256]u8 = undefined;
+    try std.testing.expectEqualStrings("https://shinka.webcomic.ws/", authorHome(&out, page, warning).?);
+    try std.testing.expect(authorHome(&out, "https://comicfury.com/read/other/comics/first", warning) == null);
+    try std.testing.expect(authorOrigin("https://shinka.webcomic.ws.evil.test/comics/2/") == null);
+    const head = "<head><link rel='next' href='/comics/2/'><link rel='prev' href='https://other.webcomic.ws/comics/1/'></head>";
+    try std.testing.expectEqualStrings("comicfury:https://shinka.webcomic.ws/comics/2/", authorAdjacent(&out, "https://shinka.webcomic.ws", head, "next").?);
+    try std.testing.expect(authorAdjacent(&out, "https://shinka.webcomic.ws", head, "prev") == null);
+}

@@ -1395,7 +1395,7 @@ fn openSearch() void {
 fn immersiveReaderOpen() bool {
     if (state.app.router.current != .browse) return false;
     return switch (state.app.browse_source) {
-        .Comics => state.app.comic.is_loading.load(.acquire) or state.app.comic.page_count > 0,
+        .Comics => @import("../services/comics.zig").readerOpen(),
         .Novels => state.app.novels.view == .reader,
         else => false,
     };
