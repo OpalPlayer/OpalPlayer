@@ -2238,6 +2238,8 @@ def test_audio_prompt_toast():
         "floats bottom-right": "dvui.FloatingWidget" in body and ".from_gravity_x = 0.0, .from_gravity_y = 0.0" in body,
         "clears the player bar": "hasLoadedMedia()" in body,
         "actions kept": '"Switch output"' in body and '"Not now"' in body and "audio-toast-close" in body,
+        "connect does not pause": "pending = device;" in ac and "Paused. Switch" not in ac,
+        "disconnect pauses": ac.count("pauseAll()") >= 2 and "arrived_missing.update(" in ac and "Audio output disconnected. Paused." in ac,
     }
     failed = [k for k, ok in checks.items() if not ok]
     if failed:
