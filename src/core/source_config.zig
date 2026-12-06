@@ -1,7 +1,7 @@
 //! Installed source endpoints / credentials.
 //!
 //! Opal holds the connector CODE; the actual source URLs + API keys are migrated
-//! to the `opal-plugins` repo and written here by the in-app plugin manager when
+//! to the `OpalPlayer/plugins` repo and written here by the in-app plugin manager when
 //! the user installs a source. No file / no entry for a source → that source is
 //! INERT (its code looks up its endpoint, gets null, and skips). Nothing
 //! infringing is hardcoded in the running binary.

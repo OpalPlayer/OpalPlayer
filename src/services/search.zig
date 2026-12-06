@@ -706,7 +706,7 @@ fn freeSearchResult(r: SearchResult, allocator: std.mem.Allocator) void {
 fn queryEztvApi(query: []const u8, allocator: std.mem.Allocator, my_gen: u64) void {
     // The EZTV API lists all/recent torrents (no name search); we filter
     // client-side and supplement the Python-engine results.
-    // Endpoint migrated to opal-plugins — inert until the user installs "eztv".
+    // Endpoint migrated to OpalPlayer/plugins — inert until the user installs "eztv".
     var api_buf: [512]u8 = undefined;
     const api = @import("../core/source_config.zig").copyValue("eztv", "api", &api_buf) orelse return;
     var url_buf: [768]u8 = undefined;

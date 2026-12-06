@@ -1450,7 +1450,7 @@ pub fn fetchPoster(item: *PluginResult) void {
 // UI Rendering
 // ══════════════════════════════════════════════════════════
 
-/// Source-endpoint plugins (opal-plugins repo): supply URLs/creds for Opal's
+/// Source-endpoint plugins (OpalPlayer/plugins repo): supply URLs/creds for Opal's
 /// built-in connectors. Rendered at the top of the Plugins page.
 // ── shared card primitives ──────────────────────────────────────────────────
 fn cardBegin(src: std.builtin.SourceLocation, id: usize) *dvui.BoxWidget {

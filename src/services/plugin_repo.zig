@@ -1,5 +1,5 @@
 //! Source-endpoint plugin manager (qBittorrent-style). Fetches a manifest from
-//! the `opal-plugins` repo and Installs/Uninstalls *endpoints* for Opal's built-in
+//! the `OpalPlayer/plugins` repo and Installs/Uninstalls *endpoints* for Opal's built-in
 //! connectors. Installing writes `~/.config/opal/plugins/sources/<id>.json`
 //! (read by core/source_config); the app holds the connector CODE, the plugin
 //! supplies only the URL/creds. Nothing is active until the user installs it.

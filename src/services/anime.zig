@@ -80,7 +80,7 @@ fn drainPendingTexFrees() void {
 // ══════════════════════════════════════════════════════════
 // Anime Tab — Jikan/AniList metadata + Trending → Search → Select → Pick Episode.
 // Stream resolution runs through resolver.zig (torrents → AllAnime → AnimePahe);
-// AllAnime's endpoint now lives in opal-plugins (id "allanime"), inert until
+// AllAnime's endpoint now lives in OpalPlayer/plugins (id "allanime"), inert until
 // installed, so no source host is hardcoded here.
 // ══════════════════════════════════════════════════════════
 
@@ -652,7 +652,7 @@ const LISTS_MAX_BYTES: usize = 4 * 1024 * 1024;
 
 /// Built-in default. An installed `lists` plugin overrides it (see listsBase).
 // The id-mapping data was consolidated from debpalash/lists into the
-// opal-plugins repo (lists/ subdir); the old repo is an archived mirror.
+// OpalPlayer/plugins repo (lists/ subdir); the old repo is an archived mirror.
 const LISTS_DEFAULT_BASE = "https://raw.githubusercontent.com/OpalPlayer/plugins/main/lists";
 
 /// The installed plugin's endpoint if there is one, else the built-in default.
