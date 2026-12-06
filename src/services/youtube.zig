@@ -2122,7 +2122,7 @@ const CardAction = enum { play, queue, channel, copy_title, copy_url };
 // video's streams into youtube_player's cache so a click plays at once; ~700 ms
 // starts a muted, card-sized preview a few seconds in. Leaving the card,
 // scrolling, or leaving the page stops it. One preview at a time.
-const inline_preview = @import("inline_preview.zig");
+const inline_preview = @import("../ui/inline_preview.zig");
 const yt_player = @import("youtube_player.zig");
 const range_proxy = @import("../player/youtube_range_proxy.zig");
 

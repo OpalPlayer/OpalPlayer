@@ -147,7 +147,7 @@ pub fn render(src: std.builtin.SourceLocation, id: usize, width: f32, height: f3
     if (frame_ready) if (texture) |tex| {
         _ = dvui.image(src, .{ .source = .{ .texture = tex } }, .{ .id_extra = id, .min_size_content = .{ .w = width, .h = height }, .max_size_content = .{ .w = width, .h = height }, .expand = .both });
     };
-    if (status == .playing or status == .starting) @import("../ui/components.zig").animatedRefresh(33_000);
+    if (status == .playing or status == .starting) @import("components.zig").animatedRefresh(33_000);
 }
 
 fn destroy() void {

@@ -198,6 +198,7 @@
     "src/services/youtube.zig -> ../ui/browse_filters.zig",
     "src/services/youtube.zig -> ../ui/browse_layout_pure.zig",
     "src/services/youtube.zig -> ../ui/components.zig",
+    "src/services/youtube.zig -> ../ui/inline_preview.zig",
     "src/services/youtube.zig -> ../ui/media_card.zig",
     "src/services/youtube.zig -> ../ui/theme.zig",
     "src/services/youtube.zig -> dvui",
