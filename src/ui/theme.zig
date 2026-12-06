@@ -529,8 +529,12 @@ const SystemCjkSlot = struct {
     /// Process-lifetime copy of the face file; registered into each dvui
     /// window's font database on demand (windows do not share databases).
     bytes: ?[]const u8 = null,
-    tried: bool = false,
+    /// idle → loading (worker reading the file) → ready / missing. The file is
+    /// 10-20 MB, so it is read off the UI thread; until it lands the title
+    /// uses the bundled face.
+    load: std.atomic.Value(LoadState) = .init(.idle),
 };
+const LoadState = enum(u8) { idle, loading, ready, missing };
 var system_cjk_slots = [_]SystemCjkSlot{
     .{ .family = "Opal System CJK JP" },
     .{ .family = "Opal System CJK SC" },
@@ -565,19 +569,37 @@ fn systemCjkPaths(which: SystemCjk) []const []const u8 {
 
 fn systemCjkFont(which: SystemCjk, base: dvui.Font) ?dvui.Font {
     const slot = &system_cjk_slots[@backingInt(which)];
-    if (!slot.tried) {
-        slot.tried = true;
-        slot.bytes = readSystemCjk(which);
+    switch (slot.load.load(.acquire)) {
+        .idle => {
+            if (slot.load.cmpxchgStrong(.idle, .loading, .acq_rel, .acquire) == null) startSystemCjkLoad(which);
+            if (slot.load.load(.acquire) != .ready) return null;
+        },
+        .loading, .missing => return null,
+        .ready => {},
     }
     const bytes = slot.bytes orelse return null;
     const font = base.withFamily(slot.family).withWeight(.normal);
     if (font.findSource() == null) {
         dvui.addFont(slot.family, bytes, null) catch {
-            slot.bytes = null; // unreadable face: stop retrying
+            slot.load.store(.missing, .release); // unreadable face: stop retrying
             return null;
         };
     }
     return font;
+}
+
+fn startSystemCjkLoad(which: SystemCjk) void {
+    // Tests render synchronously; a missing worker pool falls back to a
+    // one-time blocking read rather than never loading the face.
+    if (@import("builtin").is_test) return loadSystemCjk(which);
+    @import("../core/workers.zig").spawn(loadSystemCjk, .{which}) catch loadSystemCjk(which);
+}
+
+fn loadSystemCjk(which: SystemCjk) void {
+    const slot = &system_cjk_slots[@backingInt(which)];
+    slot.bytes = readSystemCjk(which);
+    slot.load.store(if (slot.bytes != null) .ready else .missing, .release);
+    if (!@import("builtin").is_test) state.wakeUi();
 }
 
 fn readSystemCjk(which: SystemCjk) ?[]const u8 {
