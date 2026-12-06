@@ -66,8 +66,12 @@ pub const Input = struct {
     /// Left edge of the window-control buttons inside the band (fraction).
     /// null = the band has no controls to keep clickable.
     controls_fraction: ?f32 = null,
-    /// Extra drag handles (e.g. the header's title cluster).
+    /// Extra drag handles (e.g. the header's title cluster, or the whole
+    /// browsing top row when the window controls live inside it).
     drag_rects: []const FracRect = &.{},
+    /// Interactive widgets inside a drag region (buttons, the search field,
+    /// window controls). They stay clickable; resize edges still win.
+    no_drag_rects: []const FracRect = &.{},
 };
 
 pub fn classify(in: Input) Hit {
@@ -95,6 +99,9 @@ pub fn classify(in: Input) Hit {
     const xf: f32 = @as(f32, @floatFromInt(x)) / @as(f32, @floatFromInt(in.window_w));
     const yf: f32 = @as(f32, @floatFromInt(y)) / @as(f32, @floatFromInt(in.window_h));
 
+    for (in.no_drag_rects) |r| {
+        if (r.contains(xf, yf)) return .normal;
+    }
     if (in.band_fraction > 0 and yf < in.band_fraction) {
         if (in.controls_fraction) |cf| {
             if (xf >= cf) return .normal;
@@ -176,6 +183,30 @@ test "header title cluster is a drag handle with native decorations" {
     in.y = 0;
     in.x = 0;
     try std.testing.expectEqual(Hit.normal, classify(in));
+}
+
+test "merged top row drags from its gaps but keeps its controls clickable" {
+    // 1000x600 window; a 40-high top row with a search field in the middle
+    // and window controls at the right edge.
+    const row = [_]FracRect{fracRect(0, 0, 1000, 40, 1000, 600)};
+    const controls = [_]FracRect{
+        fracRect(300, 5, 400, 30, 1000, 600), // search field
+        fracRect(868, 0, 132, 40, 1000, 600), // minimize / maximize / close
+    };
+    const base: Input = .{ .x = 150, .y = 20, .window_w = 1000, .window_h = 600, .resize_border = 6, .drag_rects = &row, .no_drag_rects = &controls };
+    try std.testing.expectEqual(Hit.draggable, classify(base)); // gap left of search
+    var in = base;
+    in.x = 500;
+    try std.testing.expectEqual(Hit.normal, classify(in)); // search field
+    in.x = 760;
+    try std.testing.expectEqual(Hit.draggable, classify(in)); // gap right of search
+    in.x = 950;
+    try std.testing.expectEqual(Hit.normal, classify(in)); // close button
+    in.y = 2;
+    try std.testing.expectEqual(Hit.resize_top, classify(in)); // edge beats controls
+    in = base;
+    in.y = 100;
+    try std.testing.expectEqual(Hit.normal, classify(in)); // page content below the row
 }
 
 test "fracRect is DPI invariant and clamps to the window" {

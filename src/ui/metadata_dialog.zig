@@ -83,7 +83,23 @@ pub fn renderMetadataDialog() void {
     } else c.mpv.torrent_get_name(state.torrentSession(), state.app.pending_magnet_tid, &t_name, 256);
     const name_len = std.mem.indexOfScalar(u8, &t_name, 0) orelse 255;
 
-    _ = dvui.label(@src(), "Pre-Download Filter", .{}, .{ .color_text = @import("color_compat.zig").wrap(theme.colors.text_primary) });
+    const f_count: i32 = if (fixture()) |data| @intCast(@min(data.files.len, std.math.maxInt(i32))) else c.mpv.torrent_get_file_count(state.torrentSession(), state.app.pending_magnet_tid);
+    // f_count is untrusted (.torrent metadata). Clamp to the fixed-size
+    // pending_files_selection buffer so the index below can never go OOB.
+    const shown = @min(f_count, @as(@TypeOf(f_count), @intCast(state.app.pending_files_selection.len)));
+    const selection = state.app.pending_files_selection[0..@intCast(@max(0, shown))];
+
+    // Heading + bulk toggle: "Select none" while everything is ticked,
+    // otherwise "Select all".
+    {
+        var head = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
+        defer head.deinit();
+        _ = dvui.label(@src(), "Choose files to download", .{}, .{ .expand = .horizontal, .gravity_y = 0.5, .color_text = @import("color_compat.zig").wrap(theme.colors.text_primary) });
+        const all_on = std.mem.allEqual(bool, selection, true);
+        if (selection.len > 1 and components.actionButton(@src(), if (all_on) "Select none" else "Select all", .secondary, 3)) {
+            @memset(selection, !all_on);
+        }
+    }
     var title = dvui.textLayout(@src(), .{}, .{ .expand = .horizontal, .background = false });
     title.addText(@import("../core/text.zig").safeUtf8(t_name[0..name_len]), .{ .color_text = @import("color_compat.zig").wrap(theme.colors.text_secondary) });
     title.deinit();
@@ -92,11 +108,8 @@ pub fn renderMetadataDialog() void {
 
     var f_list = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .padding = theme.dims.pad_sm });
 
-    const f_count: i32 = if (fixture()) |data| @intCast(@min(data.files.len, std.math.maxInt(i32))) else c.mpv.torrent_get_file_count(state.torrentSession(), state.app.pending_magnet_tid);
-    // f_count is untrusted (.torrent metadata). Clamp to the fixed-size
-    // pending_files_selection buffer so the index below can never go OOB.
-    const shown = @min(f_count, @as(@TypeOf(f_count), @intCast(state.app.pending_files_selection.len)));
-
+    var selected_count: usize = 0;
+    var selected_bytes: u64 = 0;
     var i: i32 = 0;
     while (i < shown) : (i += 1) {
         var f_name: [256]u8 = undefined;
@@ -110,7 +123,7 @@ pub fn renderMetadataDialog() void {
         const safe_name = @import("../core/text.zig").safeUtf8(f_name[0..f_len]);
         const sz: u64 = if (fixture()) |data| data.files[@intCast(i)].size else @intCast(@max(0, c.mpv.torrent_get_file_size(state.torrentSession(), state.app.pending_magnet_tid, i)));
 
-        var f_row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = @intCast(i), .expand = .horizontal, .margin = .{ .x = 0, .y = 0, .w = 0, .h = 8 } });
+        var f_row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = @intCast(i), .expand = .horizontal, .margin = .{ .x = 0, .y = 0, .w = 0, .h = 4 } });
 
         if (@import("builtin").is_test) {
             if (test_row_count < test_row_rects.len) {
@@ -119,15 +132,28 @@ pub fn renderMetadataDialog() void {
             }
         }
         const selected = &state.app.pending_files_selection[@as(usize, @intCast(i))];
-        _ = dvui.checkbox(@src(), selected, "", .{ .color_fill = @import("color_compat.zig").wrap(if (selected.*) theme.colors.accent else theme.colors.bg_surface), .color_border = @import("color_compat.zig").wrap(theme.colors.border_subtle), .color_text = @import("color_compat.zig").wrap(theme.colors.text_on_accent) });
+        _ = dvui.checkbox(@src(), selected, "", .{ .gravity_y = 0.5, .color_fill = @import("color_compat.zig").wrap(if (selected.*) theme.colors.accent else theme.colors.bg_surface), .color_border = @import("color_compat.zig").wrap(theme.colors.border_subtle), .color_text = @import("color_compat.zig").wrap(theme.colors.text_on_accent) });
 
-        // Size sits in its own right-aligned column so long release names
-        // wrap without dragging the number into the middle of a line.
+        if (selected.*) {
+            selected_count += 1;
+            selected_bytes +|= sz;
+        }
+
+        // Size sits in its own right-aligned column; the name takes the rest
+        // of the row on ONE line, elided in the middle so the extension stays
+        // visible (wrapping broke release names mid-word). Hover shows the
+        // full path.
         var size_buf: [32]u8 = undefined;
-        dvui.labelNoFmt(@src(), formatBytes(sz, &size_buf), .{}, .{ .gravity_x = 1.0, .gravity_y = 0.0, .margin = .{ .x = theme.spacing.md, .y = 0, .w = 0, .h = 0 }, .color_text = @import("color_compat.zig").wrap(theme.colors.text_secondary) });
-        var text = dvui.textLayout(@src(), .{}, .{ .expand = .horizontal, .background = false });
-        text.addText(safe_name, .{ .color_text = @import("color_compat.zig").wrap(theme.colors.text_primary), .font = theme.mediaTitleFont(safe_name, dvui.themeGet().font_body) });
-        text.deinit();
+        dvui.labelNoFmt(@src(), formatBytes(sz, &size_buf), .{}, .{ .gravity_x = 1.0, .gravity_y = 0.5, .margin = .{ .x = theme.spacing.md, .y = 0, .w = 0, .h = 0 }, .color_text = @import("color_compat.zig").wrap(theme.colors.text_secondary) });
+        {
+            var name_box = dvui.box(@src(), .{}, .{ .expand = .horizontal, .gravity_y = 0.5 });
+            defer name_box.deinit();
+            const font = theme.mediaTitleFont(safe_name, dvui.themeGet().font_body);
+            var elided_buf: [300]u8 = undefined;
+            const shown_name = components.elideMiddle(safe_name, font, name_box.data().contentRect().w, &elided_buf);
+            dvui.labelNoFmt(@src(), shown_name, .{}, .{ .font = font, .padding = dvui.Rect.all(0), .color_text = @import("color_compat.zig").wrap(theme.colors.text_primary) });
+            if (shown_name.ptr != safe_name.ptr) components.tipId(@src(), name_box.data().*, safe_name, @intCast(i));
+        }
 
         f_row.deinit();
     }
@@ -138,6 +164,13 @@ pub fn renderMetadataDialog() void {
     var footer = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .min_size_content = .{ .w = 0, .h = 44 }, .margin = .{ .x = 0, .y = theme.spacing.md, .w = 0, .h = 0 } });
     defer footer.deinit();
 
+    // Running total of what will actually be fetched.
+    {
+        var total_buf: [32]u8 = undefined;
+        var summary_buf: [96]u8 = undefined;
+        const summary = std.fmt.bufPrint(&summary_buf, "{d} of {d} files \u{00B7} {s}", .{ selected_count, selection.len, formatBytes(selected_bytes, &total_buf) }) catch "";
+        dvui.labelNoFmt(@src(), summary, .{}, .{ .padding = .{ .x = 0, .y = theme.spacing.xs, .w = 0, .h = 0 }, .color_text = @import("color_compat.zig").wrap(theme.colors.text_secondary) });
+    }
     footerSpacer();
     // Cancel discards the pending metadata fetch — neutral, not destructive.
     if (components.actionButton(@src(), "Cancel", .secondary, 1)) {

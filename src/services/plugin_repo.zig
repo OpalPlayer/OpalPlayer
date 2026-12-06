@@ -327,39 +327,13 @@ fn fail(comptime msg: []const u8) void {
 }
 
 fn refreshWorker() void {
-    var url_buf: [256]u8 = undefined;
-    // Private-repo-friendly: the GitHub contents API returns the raw file with a PAT.
-    const url = std.fmt.bufPrint(&url_buf, "https://api.github.com/repos/{s}/contents/manifest.json", .{repo()}) catch {
-        fail("bad repo");
-        return;
-    };
-
-    var auth_buf: [320]u8 = undefined;
-    const have_token = token_len > 0;
-    const auth = if (have_token)
-        (std.fmt.bufPrint(&auth_buf, "Authorization: Bearer {s}", .{token_buf[0..token_len]}) catch {
-            fail("token");
-            return;
-        })
-    else
-        "";
-
     const buf = alloc.alloc(u8, 256 * 1024) catch {
         fail("oom");
         return;
     };
     defer alloc.free(buf);
-    // Native HTTP keeps the PAT out of the process table. Passing it through
-    // curl's `-H` argv made private-repo credentials visible to every local
-    // process that can inspect command lines.
-    @import("../core/rate_limit.zig").acquire("github-api", 1.0);
-    const body = @import("../core/http.zig").fetch(url, buf, .{
-        .timeout_secs = 15,
-        .user_agent = "Opal",
-        .accept = "application/vnd.github.raw",
-        .auth_header = if (have_token) auth else null,
-    }) orelse {
-        fail("empty (check repo/token)");
+    const body = fetchRepo("manifest.json", buf) orelse {
+        fail("unreachable (check network, repo or token)");
         return;
     };
     parseManifest(body, false);
@@ -545,19 +519,35 @@ fn sourceFilePath(buf: []u8, id: []const u8) []const u8 {
 
 /// Fetch a file from the plugin repo (GitHub contents API, raw) into `out`.
 fn fetchRepoFile(repo_path: []const u8, out: []u8) usize {
+    const body = fetchRepo(repo_path, out) orelse return 0;
+    return body.len;
+}
+
+/// Fetch a file from the plugin repo's default branch.
+///
+/// Without a token, use raw.githubusercontent.com: the REST contents API allows
+/// only 60 unauthenticated requests per hour per IP, and on a shared or NATed
+/// address that budget is routinely gone, so every refresh and install failed
+/// with a 403 the user could not fix. A token means a possibly private repo,
+/// which only the API serves, and authenticated requests get 5000/hour.
+/// Native HTTP keeps the PAT out of the process table (curl's `-H` argv made it
+/// visible to every local process that can inspect command lines).
+fn fetchRepo(repo_path: []const u8, out: []u8) ?[]const u8 {
     var url_buf: [320]u8 = undefined;
-    const url = std.fmt.bufPrint(&url_buf, "https://api.github.com/repos/{s}/contents/{s}", .{ repo(), repo_path }) catch return 0;
-    var auth_buf: [320]u8 = undefined;
     const have_token = token_len > 0;
-    const auth = if (have_token) (std.fmt.bufPrint(&auth_buf, "Authorization: Bearer {s}", .{token_buf[0..token_len]}) catch return 0) else "";
-    @import("../core/rate_limit.zig").acquire("github-api", 1.0);
-    const body = @import("../core/http.zig").fetch(url, out, .{
+    const url = (if (have_token)
+        std.fmt.bufPrint(&url_buf, "https://api.github.com/repos/{s}/contents/{s}", .{ repo(), repo_path })
+    else
+        std.fmt.bufPrint(&url_buf, "https://raw.githubusercontent.com/{s}/HEAD/{s}", .{ repo(), repo_path })) catch return null;
+    var auth_buf: [320]u8 = undefined;
+    const auth = if (have_token) (std.fmt.bufPrint(&auth_buf, "Authorization: Bearer {s}", .{token_buf[0..token_len]}) catch return null) else "";
+    if (have_token) @import("../core/rate_limit.zig").acquire("github-api", 1.0);
+    return @import("../core/http.zig").fetch(url, out, .{
         .timeout_secs = 15,
         .user_agent = "Opal",
-        .accept = "application/vnd.github.raw",
+        .accept = if (have_token) "application/vnd.github.raw" else null,
         .auth_header = if (have_token) auth else null,
-    }) orelse return 0;
-    return body.len;
+    });
 }
 
 fn writeSource(id: []const u8, data: []const u8) bool {

@@ -1553,6 +1553,58 @@ pub fn pageHeading(src: std.builtin.SourceLocation, title: []const u8, subtitle:
     if (subtitle.len > 0) bodyText(@src(), subtitle, theme.colors.text_secondary);
 }
 
+/// One-line middle elision for file names and paths: keeps the start and the
+/// end (so the extension stays visible) and joins them with "…". Returns
+/// `text` unchanged when it already fits `max_w`; otherwise a slice of `out`.
+/// `text` must be valid UTF-8 (callers pass safeUtf8 output).
+pub fn elideMiddle(text: []const u8, font: dvui.Font, max_w: f32, out: []u8) []const u8 {
+    if (max_w <= 1 or font.textSize(text).w <= max_w) return text;
+    // Codepoint start offsets. Names longer than the table are left for the
+    // caller's clip (dialog file names are capped at 256 bytes upstream).
+    var starts: [1024]usize = undefined;
+    var total: usize = 0;
+    var i: usize = 0;
+    while (i < text.len) {
+        if (total == starts.len) return text;
+        starts[total] = i;
+        total += 1;
+        i += std.unicode.utf8ByteSequenceLength(text[i]) catch 1;
+    }
+    // Extension (".mkv") rides in the tail; the tail also keeps a few
+    // characters before it so "…part2.mkv" stays distinguishable.
+    const dot = std.mem.lastIndexOfScalar(u8, text, '.');
+    const ext_bytes: usize = if (dot) |d| (if (text.len - d <= 12) text.len - d else 0) else 0;
+    var ext_cps: usize = 0;
+    for (starts[0..total]) |s| {
+        if (s >= text.len - ext_bytes) ext_cps += 1;
+    }
+    const Elided = struct {
+        fn cpStart(s: []const usize, len: usize, n: usize) usize {
+            return if (n >= s.len) len else s[n];
+        }
+        fn build(buf: []u8, src: []const u8, s: []const usize, ext: usize, n: usize) ?[]const u8 {
+            const tail_n = @min(n, @max(ext + 4, n * 2 / 5));
+            const head = src[0..cpStart(s, src.len, n - tail_n)];
+            const tail = src[cpStart(s, src.len, s.len - tail_n)..];
+            return std.fmt.bufPrint(buf, "{s}\u{2026}{s}", .{ head, tail }) catch null;
+        }
+    };
+    // Largest kept-codepoint count whose elided form fits (binary search).
+    var lo: usize = 1;
+    var hi: usize = total;
+    var fit: usize = 0;
+    while (lo <= hi) {
+        const n = lo + (hi - lo) / 2;
+        const candidate = Elided.build(out, text, starts[0..total], ext_cps, n) orelse break;
+        if (font.textSize(candidate).w <= max_w) {
+            fit = n;
+            lo = n + 1;
+        } else hi = n - 1;
+    }
+    // The last candidate built may have been a rejected one; rebuild the fit.
+    return Elided.build(out, text, starts[0..total], ext_cps, fit) orelse "\u{2026}";
+}
+
 pub fn twoLineTitle(text: []const u8, font: dvui.Font, width: f32, out: []u8) []const u8 {
     var normalized: [1024]u8 = undefined;
     var rest = std.mem.trim(u8, @import("../services/search_view_pure.zig").singleLine(&normalized, text), " \t\r\n");

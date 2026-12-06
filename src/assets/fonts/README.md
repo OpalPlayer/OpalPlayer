@@ -12,8 +12,14 @@ The files were sourced from Arch Linux's `noto-fonts` package
 
 Media titles containing Han, kana, or Hangul use `NotoSansKR-Regular.ttf`
 from the pinned DVUI dependency (`dvui 0.5.0-dev`), with its original bytes.
-This face includes Japanese, Chinese, and Korean glyphs; it does not promise
-coverage for arbitrary Unicode. Other titles retain the regular UI font.
+This face covers Hangul, kana and the KS X 1001 Hanja only, so Japanese-only
+kanji (e.g. 隠 U+96A0) and most simplified Chinese are missing from it. DVUI
+has no per-glyph fallback, so `theme.mediaTitleFont` picks one face per title:
+for titles without Hangul it first tries a system Japanese font read lazily
+from disk (Windows: Yu Gothic / Meiryo / MS Gothic; macOS: Hiragino; Linux:
+Noto Sans CJK), then this bundled face, then a system Chinese font (Microsoft
+YaHei, PingFang, WenQuanYi), using the first that has every glyph. Nothing is
+bundled for that: no system font means the previous behaviour.
 It is distributed under SIL OFL 1.1; see `LICENSE-NOTO-CJK.txt`.
 
 - `NotoSansKR-Regular.ttf`: `9db318b65ee9c575a43e7efd273dbdd1afef26e467eea3e1073a50e1a6595f6d`

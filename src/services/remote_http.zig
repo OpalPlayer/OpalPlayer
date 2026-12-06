@@ -54,7 +54,7 @@ pub fn sendJson(stream: std.Io.net.Stream, json: []const u8) void {
 /// `extra_headers`.
 pub fn sendJsonExtra(stream: std.Io.net.Stream, status: []const u8, json: []const u8, extra_headers: []const u8) void {
     var header: [768]u8 = undefined;
-    const h = std.fmt.bufPrint(&header, "HTTP/1.1 {s}\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nCache-Control: no-store\r\n{s}Content-Length: {d}\r\n\r\n", .{ status, extra_headers, json.len }) catch return;
+    const h = std.fmt.bufPrint(&header, "HTTP/1.1 {s}\r\nContent-Type: application/json; charset=utf-8\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nCache-Control: no-store\r\n{s}Content-Length: {d}\r\n\r\n", .{ status, extra_headers, json.len }) catch return;
     if (!writeTimed(stream, h)) return;
     _ = writeTimed(stream, json);
 }
@@ -70,7 +70,7 @@ pub fn sendRateLimited(stream: std.Io.net.Stream, retry_after_raw: i64, json: []
     var header: [320]u8 = undefined;
     const h = std.fmt.bufPrint(
         &header,
-        "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\nRetry-After: {d}\r\nCache-Control: no-store\r\nContent-Length: {d}\r\n\r\n",
+        "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json; charset=utf-8\r\nAccess-Control-Allow-Origin: *\r\nRetry-After: {d}\r\nCache-Control: no-store\r\nContent-Length: {d}\r\n\r\n",
         .{ retry_after, json.len },
     ) catch return;
     if (!writeTimed(stream, h)) return;

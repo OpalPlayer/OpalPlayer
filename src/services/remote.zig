@@ -392,7 +392,7 @@ fn requestHeader(request: []const u8, wanted: []const u8) HeaderError!?[]const u
 }
 
 fn sendUnauthorized(stream: std.Io.net.Stream) void {
-    const resp = "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Bearer\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: 24\r\n\r\n{\"error\":\"unauthorized\"}";
+    const resp = "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Bearer\r\nContent-Type: application/json; charset=utf-8\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: 24\r\n\r\n{\"error\":\"unauthorized\"}";
     _ = io_g.streamWriteAll(stream, resp) catch {};
 }
 

@@ -47,6 +47,58 @@ void opal_titlebar_set_geometry(float band, float controls)
     g_controls_frac = controls;
 }
 
+/* 3. Snap Layouts. Windows 11 opens the snap flyout only when WM_NCHITTEST
+ *    reports HTMAXBUTTON under the pointer. Once it does, the pointer is in
+ *    the non-client area: SDL (and so dvui) gets no hover or click there, so
+ *    this file owns both for the maximize button. Fractions of the window,
+ *    like the band above; an empty rect turns the feature off. */
+static float g_max_x0, g_max_y0, g_max_x1, g_max_y1;
+static int g_max_hover;
+static int g_max_pressed;
+
+void opal_titlebar_set_max_button(float x0, float y0, float x1, float y1)
+{
+    g_max_x0 = x0;
+    g_max_y0 = y0;
+    g_max_x1 = x1;
+    g_max_y1 = y1;
+}
+
+int opal_titlebar_max_hover(void)
+{
+    return g_max_hover;
+}
+
+/* Wake dvui so the button's hover tint follows the non-client pointer. */
+static void wakeUi(void)
+{
+    SDL_Event ev;
+    SDL_zero(ev);
+    ev.type = SDL_USEREVENT;
+    SDL_PushEvent(&ev);
+}
+
+static void setMaxHover(int hover)
+{
+    if (g_max_hover != hover) {
+        g_max_hover = hover;
+        wakeUi();
+    }
+}
+
+static int inMaxButton(const RECT *wr, int x, int y)
+{
+    const float w = (float)(wr->right - wr->left);
+    const float h = (float)(wr->bottom - wr->top);
+    float fx, fy;
+    if (!(g_max_x1 > g_max_x0 && g_max_y1 > g_max_y0) || w <= 0 || h <= 0) {
+        return 0;
+    }
+    fx = (float)(x - wr->left) / w;
+    fy = (float)(y - wr->top) / h;
+    return fx >= g_max_x0 && fx < g_max_x1 && fy >= g_max_y0 && fy < g_max_y1;
+}
+
 /* Maximize to the work area (screen minus taskbar/appbars) of the monitor the
  * window currently sits on. ptMaxPosition is relative to the monitor origin,
  * not the desktop, which is what makes this correct on secondary monitors. */
@@ -79,6 +131,9 @@ static LRESULT CALLBACK opalWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
         if (hit != HTCLIENT || !g_window || !GetWindowRect(hwnd, &wr)) {
             return hit;
         }
+        if (inMaxButton(&wr, (int)(short)LOWORD(lparam), (int)(short)HIWORD(lparam))) {
+            return HTMAXBUTTON;
+        }
         if (wr.right > wr.left && wr.bottom > wr.top) {
             const int physical_w = wr.right - wr.left;
             const int physical_h = wr.bottom - wr.top;
@@ -110,7 +165,48 @@ static LRESULT CALLBACK opalWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
         }
         return res;
     }
+    case WM_NCMOUSEMOVE:
+        if (wparam == HTMAXBUTTON) {
+            TRACKMOUSEEVENT tme;
+            tme.cbSize = sizeof(tme);
+            tme.dwFlags = TME_LEAVE | TME_NONCLIENT;
+            tme.hwndTrack = hwnd;
+            tme.dwHoverTime = 0;
+            TrackMouseEvent(&tme);
+            setMaxHover(1);
+            /* Let DefWindowProc see it: that is what drives the flyout. */
+        } else {
+            setMaxHover(0);
+            g_max_pressed = 0;
+        }
+        break;
+    case WM_NCMOUSELEAVE:
+    case WM_MOUSEMOVE:
+        setMaxHover(0);
+        if (msg == WM_NCMOUSELEAVE) {
+            g_max_pressed = 0;
+        }
+        break;
+    case WM_NCLBUTTONDOWN:
+        if (wparam == HTMAXBUTTON) {
+            /* Swallow: DefWindowProc would run its own modal button loop. */
+            g_max_pressed = 1;
+            return 0;
+        }
+        break;
+    case WM_NCLBUTTONUP:
+        if (wparam == HTMAXBUTTON) {
+            if (g_max_pressed) {
+                ShowWindow(hwnd, IsZoomed(hwnd) ? SW_RESTORE : SW_MAXIMIZE);
+            }
+            g_max_pressed = 0;
+            return 0;
+        }
+        break;
     case WM_NCLBUTTONDBLCLK:
+        if (wparam == HTMAXBUTTON) {
+            return 0;
+        }
         if (wparam == HTCAPTION) {
             ShowWindow(hwnd, IsZoomed(hwnd) ? SW_RESTORE : SW_MAXIMIZE);
             return 0;

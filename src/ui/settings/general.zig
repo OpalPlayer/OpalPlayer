@@ -55,8 +55,12 @@ pub fn renderGeneralTab() void {
 
     if (comptime @import("builtin").os.tag == .macos) {
         const before = state.app.unified_titlebar;
-        components.toggleRow(@src(), "Unified title bar (experimental)", "Put Opal's top bar inside the macOS title bar. Takes effect after restart", &state.app.unified_titlebar);
+        components.toggleRow(@src(), "Unified title bar", "Put Opal's top bar inside the macOS title bar. Takes effect after restart", &state.app.unified_titlebar);
         if (state.app.unified_titlebar != before) state.markConfigDirty();
+    } else if (comptime !@import("../../core/platform_pure.zig").mobile) {
+        const before = state.app.custom_titlebar;
+        components.toggleRow(@src(), "Integrated title bar", "Window controls in Opal's top bar. Off uses the system title bar. Takes effect after restart", &state.app.custom_titlebar);
+        if (state.app.custom_titlebar != before) state.markConfigDirty();
     }
 
     settingRow("Grid Layout", 11, @src());

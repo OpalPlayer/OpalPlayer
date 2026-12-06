@@ -1956,25 +1956,23 @@ pub fn renderLiquidGlassOverlay() void {
         };
         if (fit.skip_buttons) components.tip(@src(), wd, i18n.t(.player_skip_back));
 
-        // Play / Pause — bare icon, no resting fill: it reads as part of the
-        // transport row rather than a stamped accent chip. Size (36px vs 32px)
-        // still marks it as the primary affordance. The icon must be
-        // text_primary, NOT text_on_accent — the latter is the dark ink meant to
-        // sit on the bright accent fill, and without that fill it would be
-        // near-invisible against the glass panel.
-        if (playerButtonIcon(@src(), "toggle-pp", toggle_icon, .{}, .{}, .{
+        // Play / Pause — the same accent pill as the docked now-playing bar
+        // (renderNowPlayingBar "np-pp"), so the primary control is identical
+        // in both players. The solid accent fill keeps it readable over both
+        // bright and dark frames, so it needs no outline; the icon uses
+        // text_on_accent, the ink meant for that fill.
+        if (dvui.buttonIcon(@src(), "toggle-pp", toggle_icon, .{}, .{}, .{
             .data_out = &wd,
-            .color_fill = @import("color_compat.zig").wrap(playerControlFill(false)),
-            .color_fill_hover = @import("color_compat.zig").wrap(playerControlHover()),
-            .color_fill_press = @import("color_compat.zig").wrap(playerControlFill(true)),
-            .color_text = @import("color_compat.zig").wrap(player_text),
+            .color_fill = @import("color_compat.zig").wrap(theme.colors.accent),
+            .color_fill_hover = @import("color_compat.zig").wrap(theme.colors.accent_hover),
+            .color_text = @import("color_compat.zig").wrap(theme.colors.text_on_accent),
             .border = dvui.Rect.all(0),
-            .corners = dvui.CornerRect.all(theme.radius.md),
+            .corners = dvui.CornerRect.all(theme.radius.pill),
             .gravity_y = 0.5,
-            .padding = .{ .x = 7, .y = 7, .w = 7, .h = 7 },
-            .min_size_content = .{ .w = 22, .h = 22 },
-            .max_size_content = .{ .w = 22, .h = 22 },
-            .margin = .{ .x = 2, .y = 0, .w = 2, .h = 0 },
+            .padding = .{ .x = 8, .y = 8, .w = 8, .h = 8 },
+            .min_size_content = .{ .w = 18, .h = 18 },
+            .max_size_content = .{ .w = 18, .h = 18 },
+            .margin = .{ .x = 4, .y = 0, .w = 4, .h = 0 },
         })) {
             active_p.togglePause();
         }
