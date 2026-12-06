@@ -570,13 +570,13 @@ def test_anime_lists_plugin():
         # Registered through the EXISTING source-plugin contract (plugin_repo.zig
         # reads this manifest; install writes ~/.config/opal/plugins/sources/<id>.json).
         "manifest entry": entry is not None and entry.get("type") == "anime",
-        "manifest endpoint": bool(entry and "opal-plugins/main/lists" in entry["endpoints"]["base"]),
+        "manifest endpoint": bool(entry and "OpalPlayer/plugins/main/lists" in entry["endpoints"]["base"]),
         # Plugin can still override the endpoint...
         "source_config override": 'get("lists", "base")' in an,
         # ...but a machine with no plugin installed MUST still get data. A null
         # listsBase() hides the chip entirely, which is the bug this pins.
         "works with no plugin installed": ("LISTS_DEFAULT_BASE" in an
-                                           and "opal-plugins/main/lists" in an),
+                                           and "OpalPlayer/plugins/main/lists" in an),
         # Fetch: curl (never std.http), off the UI thread, into the shared grid.
         "fetches airing feed": "anime-airing.json" in an,
         "curl not std.http": "curl" in an and "std.http" not in an,

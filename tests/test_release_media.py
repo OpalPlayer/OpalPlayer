@@ -15,7 +15,7 @@ class Visuals(unittest.TestCase):
         version = re.search(r'\.version = "([^"]+)"', (ROOT/'build.zig.zon').read_text())[1]
         data = media.load('v'+version)
         text = media.markdown(data)
-        self.assertIn(f'/Opal/v{version}/assets/releases/v{version}/', text)
+        self.assertIn(f'/OpalPlayer/OpalPlayer/v{version}/assets/releases/v{version}/', text)
         self.assertNotIn('/main/', text)
     def test_cancelled_candidate_does_not_hide_features_from_next_release(self):
         import shutil, subprocess
