@@ -29,23 +29,23 @@ Rules of engagement:
 
 ### Manual steps no script or workflow can do for you
 
-These three need a human with the right account — there is no API for the first
-two, and the third is a key only you can register.
+These need a human with the right account; there is no API for them.
 
 - [ ] **Social preview image.** Upload `assets/social-preview.png` (1280×640,
       already the right size) at Settings → General → Social preview. This is
       what every Discord/Slack/X link unfurl shows; without it they render a
       generic grey Octocat card. The REST API cannot set it — it is UI-only.
-- [x] **GHCR package public.** `ghcr.io/opalplayer/opal` already serves an
-      anonymous manifest pull, so `docker pull` works without a login. If a
-      future package regresses to private: Packages → opal → Package settings →
-      Change visibility (needs `write:packages`; CI's `GITHUB_TOKEN` cannot).
-- [ ] **AUR SSH key.** `release.yml`'s `aur` job fails with
-      `Permission denied (publickey)` until the public half of the
-      `AUR_SSH_PRIVATE_KEY` repo secret is registered on the `debpalash` account
-      at <https://aur.archlinux.org/account/> → *SSH Public Key*. The repo vars
-      (`AUR_PUBLISH_ENABLED`, `AUR_USERNAME`, `AUR_EMAIL`) and the secret are
-      already set; the key registration is the only missing piece.
+- [ ] **GHCR package public.** The move to the OpalPlayer organization
+      created a new package, `ghcr.io/opalplayer/opal`, and new organization
+      packages start private: an anonymous pull returns 403. Make it public at
+      Packages → opal → Package settings → Change visibility (needs
+      `write:packages`; CI's `GITHUB_TOKEN` cannot). The old
+      `ghcr.io/debpalash/opal` stops at v0.9.9.
+- [x] **AUR SSH key.** Registered on the `debpalash` account; the v0.9.10
+      release job published `opal-media-player-bin 0.9.10-1`. If the job
+      starts failing with `Permission denied (publickey)`, re-register the
+      public half of the `AUR_SSH_PRIVATE_KEY` secret at
+      <https://aur.archlinux.org/account/> → *SSH Public Key*.
 
 ## 1. Now — artifacts in GitHub Releases
 
@@ -444,7 +444,8 @@ actually works — and it's free.
       installs also enforce the runtime requirements (issue #100).
 - [x] Homebrew tap is public and synchronized by
       `packaging/homebrew-tap/push-tap.sh`; the formula installs the verified
-      prebuilt `v0.7.0` asset.
+      prebuilt `v0.9.10` asset. Each release updates it once the
+      `homebrew-tap` job is enabled (§2.1).
 - [x] In-app updater (`src/services/updater.zig`) polls `releases/latest` and
       reads the same build-generated version source as the packaged app.
 
