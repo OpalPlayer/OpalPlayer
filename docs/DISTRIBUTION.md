@@ -81,6 +81,13 @@ mirrored to the public `debpalash/homebrew-tap` repository.
       selected and installed by the app.
 - [ ] Test on a clean machine: `brew install debpalash/tap/opal`.
 - [x] Document in the README: `brew install debpalash/tap/opal`.
+- [ ] Turn on the release job that updates the tap. It runs
+      `scripts/update-formula.py` against the release's `SHA256SUMS.txt`, then
+      `packaging/homebrew-tap/push-tap.sh`. Enable it by setting the repository
+      variable `HOMEBREW_TAP_ENABLED=true` and the secret `HOMEBREW_TAP_TOKEN`
+      to a fine-grained token with Contents read/write on
+      `debpalash/homebrew-tap`. Without these, the tap must be synced by hand
+      after each release.
 
 **Later milestone — homebrew-core.** Their notability bar (checked by
 `brew audit --new`) is roughly ~75 GitHub stars, a 30-day-old repo, and real

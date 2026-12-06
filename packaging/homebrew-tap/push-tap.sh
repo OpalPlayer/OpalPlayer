@@ -14,13 +14,22 @@ cd "$(dirname "$0")/../.."   # repo root
 TAP_REPO="debpalash/homebrew-tap"
 workdir=$(mktemp -d)
 
-if ! gh repo view "$TAP_REPO" >/dev/null 2>&1; then
+# Release CI passes a token that can push to the tap (HOMEBREW_TAP_TOKEN).
+# It travels as an HTTP header, never in the clone URL or in .git/config.
+auth=()
+if [ -n "${HOMEBREW_TAP_TOKEN:-}" ]; then
+    basic=$(printf 'x-access-token:%s' "$HOMEBREW_TAP_TOKEN" | base64 | tr -d '\n')
+    auth=(-c "http.https://github.com/.extraheader=AUTHORIZATION: basic $basic")
+elif [ "${HOMEBREW_TAP_CI:-}" = "1" ]; then
+    echo "HOMEBREW_TAP_TOKEN is empty; add a token that can push to $TAP_REPO." >&2
+    exit 1
+elif ! gh repo view "$TAP_REPO" >/dev/null 2>&1; then
     echo "── creating $TAP_REPO ──"
     gh repo create "$TAP_REPO" --public \
         --description "Homebrew tap for Opal — the evolved media player"
 fi
 
-git clone "https://github.com/$TAP_REPO.git" "$workdir"
+git ${auth[@]+"${auth[@]}"} clone "https://github.com/$TAP_REPO.git" "$workdir"
 # Release runners and fresh developer machines may have no global Git identity.
 # Keep publication self-contained instead of mutating the user's global config.
 git -C "$workdir" config user.name "debpalash"
@@ -41,6 +50,6 @@ cd "$workdir"
 git add -A
 git diff --cached --quiet || {
     git commit -m "opal: sync formula from OpalPlayer/OpalPlayer"
-    git push origin HEAD
+    git ${auth[@]+"${auth[@]}"} push origin HEAD
 }
 echo "✓ tap published — brew install debpalash/tap/opal"

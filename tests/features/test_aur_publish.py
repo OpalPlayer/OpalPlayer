@@ -140,3 +140,37 @@ def test_aur_packages_runtime_contract():
         if out.returncode != 0 or "python" not in out.stdout.split():
             return "fail", f"{rel}: python is not in depends ({out.stdout.split()!r})"
     return "pass", "wrapper built once with SONAME + full RELRO; python is a hard dependency"
+
+
+@test("Release updates the Homebrew formula from the published checksums", "Packaging")
+def test_homebrew_tap_release():
+    # REGRESSION: the tap served v0.8.7 until v0.9.10 because no release step
+    # updated Formula/opal.rb; it was only synced by hand.
+    import importlib.util as _iu
+    spec = _iu.spec_from_file_location("update_formula", _os.path.join(PROJECT_DIR, "scripts/update-formula.py"))
+    uf = _iu.module_from_spec(spec)
+    spec.loader.exec_module(uf)
+    digest = "ab" * 32
+    sums = f"{'cd' * 32}  Opal-1.2.3-macos-arm64.dmg\n{digest}  Opal-1.2.3-macos-arm64.app.zip\n"
+    formula = _src("Formula/opal.rb")
+    out = uf.update(formula, "v1.2.3", sums)
+    rejected = []
+    for tag, text in (("v1.2.4", sums), ("v1.2.3-beta", sums), ("v1.2.3", "zz  Opal-1.2.3-macos-arm64.app.zip\n")):
+        try:
+            uf.update(formula, tag, text)
+        except ValueError:
+            rejected.append(tag)
+    rel = _src(".github/workflows/release.yml")
+    job = rel[rel.find("\n  homebrew-tap:"):]
+    tap = _src("packaging/homebrew-tap/push-tap.sh")
+    checks = {
+        "url points at the release zip": 'url "https://github.com/OpalPlayer/OpalPlayer/releases/download/v1.2.3/Opal-1.2.3-macos-arm64.app.zip"' in out,
+        "sha256 from SHA256SUMS": f'sha256 "{digest}"' in out,
+        "unlisted, prerelease and malformed checksums rejected": len(rejected) == 3,
+        "release job runs after publish": "needs: publish" in job and "update-formula.py" in job and "push-tap.sh" in job,
+        "job is opt-in and non-blocking": "vars.HOMEBREW_TAP_ENABLED == 'true'" in job and "continue-on-error: true" in job,
+        "token sent as a header, not in the URL": "extraheader" in tap and "x-access-token:%s" in tap and "@github.com" not in tap,
+        "CI fails clearly without a token": 'HOMEBREW_TAP_CI:-}" = "1"' in tap,
+    }
+    bad = [k for k, ok in checks.items() if not ok]
+    return ("fail", "; ".join(bad)) if bad else ("pass", "formula follows each release; token stays out of URLs")

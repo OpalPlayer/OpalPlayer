@@ -965,3 +965,27 @@ jobs:
           sudo -H -u builder \
             --preserve-env=AUR_CI,AUR_RELEASE_TAG,AUR_SSH_PRIVATE_KEY,AUR_USERNAME,AUR_EMAIL,AUR_SKIP_MAKEPKG \
             ./packaging/aur/push-to-aur.sh
+
+  homebrew-tap:
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # The release is already public. A missing tap token stays visible here
+    # without turning an otherwise successful release red.
+    continue-on-error: true
+    # `secrets.*` is not allowed in a job-level `if:`; push-tap.sh fails with a
+    # clear message when HOMEBREW_TAP_TOKEN is empty.
+    if: ${{ !inputs.refresh_desktop && vars.HOMEBREW_TAP_ENABLED == 'true' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Point the formula at this release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$OPAL_RELEASE_TAG" --pattern SHA256SUMS.txt --dir "$RUNNER_TEMP"
+          python3 scripts/update-formula.py "$OPAL_RELEASE_TAG" "$RUNNER_TEMP/SHA256SUMS.txt"
+      - name: Push the formula to the tap
+        env:
+          HOMEBREW_TAP_CI: "1"
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: ./packaging/homebrew-tap/push-tap.sh
