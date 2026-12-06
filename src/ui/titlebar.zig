@@ -13,6 +13,7 @@
 //! Enabled on Windows by default (state.app.custom_titlebar). On a build where
 //! it's off, nothing here runs and the native title bar is kept.
 
+const std = @import("std");
 const builtin = @import("builtin");
 const dvui = @import("dvui");
 const icons = @import("icons");
@@ -267,8 +268,10 @@ fn hitTest(win: ?*c.sdl.SDL_Window, area: [*c]const c.sdl.SDL_Point, data: ?*any
     const custom = active();
     // Resize borders only exist on the borderless custom title bar, and not
     // while maximized (no edges to grab).
-    const maximized = win != null and (c.sdl.SDL_GetWindowFlags(win) & c.sdl.SDL_WINDOW_MAXIMIZED) != 0;
+    const wflags = if (win != null) c.sdl.SDL_GetWindowFlags(win) else 0;
+    const maximized = (wflags & c.sdl.SDL_WINDOW_MAXIMIZED) != 0;
     const hit = hit_pure.classify(.{
+        .fullscreen = (wflags & c.sdl.SDL_WINDOW_FULLSCREEN) != 0,
         .x = area.*.x,
         .y = area.*.y,
         .window_w = ww,
@@ -294,6 +297,37 @@ fn hitTest(win: ?*c.sdl.SDL_Window, area: [*c]const c.sdl.SDL_Point, data: ?*any
     };
 }
 
+// Caption double-click on X11/Wayland. Windows maximizes natively (HTCAPTION)
+// and macOS follows the system setting in its own title bar; a client-side
+// _NET_WM_MOVERESIZE / xdg_toplevel.move has no such behaviour, so presses on a
+// draggable region are counted here (SDL reports each one as
+// SDL_WINDOWEVENT_HIT_TEST) and the toggle is applied on the UI thread.
+const tracks_double_click = builtin.os.tag != .windows and builtin.os.tag != .macos;
+var double_click: hit_pure.DoubleClick = .{};
+var toggle_maximize_pending: std.atomic.Value(bool) = .init(false);
+
+/// Call from the SDL event watch for every event. Cheap no-op off Linux/BSD
+/// or while the custom title bar is off.
+pub fn noteWindowEvent(event: *const c.sdl.SDL_Event) void {
+    if (comptime !tracks_double_click) return;
+    if (event.type != c.sdl.SDL_WINDOWEVENT or event.window.event != c.sdl.SDL_WINDOWEVENT_HIT_TEST) return;
+    if (!active()) return;
+    var gx: c_int = 0;
+    var gy: c_int = 0;
+    _ = c.sdl.SDL_GetGlobalMouseState(&gx, &gy);
+    if (double_click.press(event.window.timestamp, gx, gy)) {
+        toggle_maximize_pending.store(true, .release);
+        state.wakeUi();
+    }
+}
+
+fn applyPendingToggle(win: *c.sdl.SDL_Window) void {
+    if (comptime !tracks_double_click) return;
+    if (!toggle_maximize_pending.swap(false, .acq_rel)) return;
+    if ((c.sdl.SDL_GetWindowFlags(win) & c.sdl.SDL_WINDOW_FULLSCREEN) != 0) return;
+    if ((c.sdl.SDL_GetWindowFlags(win) & c.sdl.SDL_WINDOW_MAXIMIZED) != 0) c.sdl.SDL_RestoreWindow(win) else c.sdl.SDL_MaximizeWindow(win);
+}
+
 /// Install the hit-test (every desktop OS) and, with the custom title bar,
 /// make the window borderless. Call each frame before any chrome is drawn: it
 /// self-gates, and it clears last frame's header drag handle so a hidden
@@ -308,6 +342,7 @@ pub fn ensureEnabled(win: ?*c.sdl.SDL_Window) void {
     if (comptime !hit_pure.platformSupported(builtin.os.tag, builtin.abi)) return;
     if (win == null) return;
     sdl_window = win;
+    applyPendingToggle(win.?);
     if (!hit_test_installed) {
         hit_test_installed = true;
         _ = c.sdl.SDL_SetWindowHitTest(win, hitTest, null);

@@ -1124,6 +1124,7 @@ pub fn appDeinit() void {
 
 fn sdlEventWatch(_: ?*anyopaque, event: [*c]c.sdl.SDL_Event) callconv(.c) c_int {
     const t = event.*.type;
+    @import("ui/titlebar.zig").noteWindowEvent(event);
     if (t == c.sdl.SDL_QUIT or
         (t == c.sdl.SDL_WINDOWEVENT and event.*.window.event == c.sdl.SDL_WINDOWEVENT_CLOSE))
     {
