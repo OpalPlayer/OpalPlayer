@@ -286,6 +286,12 @@ pub fn renderCoverSlot(src: std.builtin.SourceLocation, id_extra: usize, slot: *
 /// Fixed gallery geometry with a centered crop; real covers keep their aspect
 /// ratio instead of being stretched to match a different content format.
 pub fn galleryCoverArt(src: std.builtin.SourceLocation, id: usize, slot: *CoverSlot, url: []const u8, fallback: []const u8, radius: f32, width: f32, height: f32) void {
+    galleryCoverArtTitled(src, id, slot, url, fallback, radius, width, height, "");
+}
+
+/// As `galleryCoverArt`, but a cover with no artwork shows the title's
+/// initials on a colour derived from the title instead of a bare icon.
+pub fn galleryCoverArtTitled(src: std.builtin.SourceLocation, id: usize, slot: *CoverSlot, url: []const u8, fallback: []const u8, radius: f32, width: f32, height: f32, title: []const u8) void {
     syncCoverSlot(slot, url);
     pollCoverSlot(slot);
     if (@import("search_gallery_pure.zig").shouldFetchCover(url.len > 0, slot.failed, slot.fetching, slot.pixels != null, slot.tex != null)) {
@@ -309,7 +315,54 @@ pub fn galleryCoverArt(src: std.builtin.SourceLocation, id: usize, slot: *CoverS
         .gravity_y = 0.5,
     });
     defer frame.deinit();
+    const loading = url.len > 0 and (!slot.failed or slot.url_hash != slot.desired_url_hash);
+    var initials_buf: [8]u8 = undefined;
+    const initials = titleInitials(title, &initials_buf);
+    if (!loading and initials.len > 0 and width >= 32) {
+        const hue = std.hash.Wyhash.hash(0, title);
+        const palette = [_]dvui.Color{
+            .{ .r = 0x3b, .g = 0x5b, .b = 0x8c }, .{ .r = 0x6b, .g = 0x4a, .b = 0x8c }, .{ .r = 0x2f, .g = 0x7a, .b = 0x6b },
+            .{ .r = 0x8c, .g = 0x5a, .b = 0x3b }, .{ .r = 0x7a, .g = 0x3b, .b = 0x55 }, .{ .r = 0x4a, .g = 0x6e, .b = 0x3b },
+        };
+        frame.data().options.color_fill = .{ .color = palette[hue % palette.len].opacity(0.55) };
+        frame.drawBackground();
+        _ = dvui.label(src, "{s}", .{initials}, .{
+            .id_extra = id +% 0x1417,
+            .gravity_x = 0.5,
+            .gravity_y = 0.5,
+            .color_text = .{ .color = theme.colors.text_primary.opacity(0.85) },
+            .font = dvui.themeGet().font_title.withSize(@max(16, @min(width, height) * 0.32)),
+        });
+        return;
+    }
     renderCoverSlot(src, id, slot, url.len > 0, fallback, radius);
+}
+
+/// "Breaking Bad" → "BB", "the wire" → "TW", "隠" → "隠" (first two words'
+/// first characters; non-ASCII characters are kept whole).
+pub fn titleInitials(title: []const u8, out: []u8) []const u8 {
+    var n: usize = 0;
+    var words: usize = 0;
+    var i: usize = 0;
+    var at_word_start = true;
+    while (i < title.len and words < 2) {
+        const c = title[i];
+        const len = std.unicode.utf8ByteSequenceLength(c) catch 1;
+        const alnum = std.ascii.isAlphanumeric(c) or c >= 0x80;
+        if (alnum and at_word_start) {
+            if (i + len > title.len or n + len > out.len) break;
+            if (len == 1) {
+                out[n] = std.ascii.toUpper(c);
+            } else @memcpy(out[n..][0..len], title[i..][0..len]);
+            n += len;
+            words += 1;
+            // CJK titles have no spaces: one character is the mark.
+            if (len > 1) break;
+        }
+        at_word_start = !alnum;
+        i += len;
+    }
+    return out[0..n];
 }
 
 /// Fill the current parent with a fetched cover, an animated loading skeleton,

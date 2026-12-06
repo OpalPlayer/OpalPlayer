@@ -1353,7 +1353,8 @@ fn searchIconButton(id: usize, icon: []const u8, tooltip: []const u8, active: bo
 fn searchButton(id: usize, label: []const u8, active: bool) bool {
     return dvui.button(@src(), label, .{}, .{
         .id_extra = id,
-        .color_fill = .{ .color = if (active) theme.colors.bg_elevated else theme.transparent },
+        .background = true,
+        .color_fill = .{ .color = theme.colors.bg_elevated },
         .color_fill_hover = .{ .color = theme.colors.bg_hover },
         .color_fill_press = .{ .color = theme.colors.bg_elevated },
         .color_text = .{ .color = if (active) theme.colors.accent else theme.colors.text_secondary },
@@ -1891,6 +1892,108 @@ var gallery_selected_manually = false;
 var gallery_generation: u32 = 0;
 var gallery_show_sources = false;
 var gallery_release_limit: usize = 12;
+var gallery_more_open = false;
+const search_intent = @import("search_intent_pure.zig");
+
+/// The typed query read as intent ("breaking bad s01e01" → show + episode).
+fn queryIntent() *const search_intent.Intent {
+    const Cache = struct {
+        var hash: u64 = 1;
+        var value: search_intent.Intent = .{};
+    };
+    const query = view_cache.query[0..view_cache.query_len];
+    const hash = std.hash.Wyhash.hash(0, query);
+    if (hash != Cache.hash) {
+        Cache.value = search_intent.Intent.parse(query);
+        Cache.hash = hash;
+    }
+    return &Cache.value;
+}
+
+/// File-name rows (on disk, torrents) read as releases: clean title + tags.
+fn releaseView(item: *const @import("resolver.zig").ResolvedItem) ?search_intent.Release {
+    if (item.source != .local and item.source != .torrent) return null;
+    const release = search_intent.Release.parse(item.name[0..item.name_len]);
+    return if (release.presentable()) release else null;
+}
+
+/// Per-projection ranking, rebuilt only when rows, scope or query change:
+/// title-match strength per group and the rows that are the asked-for episode.
+const GalleryRank = struct {
+    key: u64 = 0,
+    strength: [search_content.MAX_ROWS]search_intent.Strength = undefined,
+    has_art: [search_content.MAX_ROWS]bool = undefined,
+    /// Row indexes of the episode an episode query names (on disk first).
+    episode_rows: [32]usize = undefined,
+    episode_count: usize = 0,
+    /// Projection index of the group holding the best episode row.
+    episode_group: ?usize = null,
+};
+var gallery_rank: GalleryRank = .{};
+
+fn refreshGalleryRank() void {
+    const rows = view_cache.rows.?[0..view_cache.loaded];
+    const intent = queryIntent();
+    var hasher = std.hash.Wyhash.init(0);
+    hasher.update(std.mem.asBytes(&view_cache.revision));
+    hasher.update(std.mem.asBytes(&view_cache.generation));
+    hasher.update(std.mem.asBytes(&content_projection.count));
+    hasher.update(intent.titleText());
+    hasher.update(std.mem.asBytes(&intent.season));
+    hasher.update(std.mem.asBytes(&intent.episode));
+    const key = hasher.final() | 1;
+    if (key == gallery_rank.key) return;
+    gallery_rank.key = key;
+    gallery_rank.episode_count = 0;
+    gallery_rank.episode_group = null;
+    for (content_projection.groups[0..content_projection.count], 0..) |*group, g| {
+        const item = &rows[group.representative];
+        const name = item.name[0..item.name_len];
+        const release = releaseView(item);
+        gallery_rank.strength[g] = search_intent.strength(intent.titleText(), if (release) |*r| r.titleText() else name);
+        gallery_rank.has_art[g] = item.poster_url_len > 0 or item.backdrop_url_len > 0;
+        if (!intent.isEpisode()) continue;
+        for (group.indexes[0..group.count]) |index| {
+            const row = &rows[index];
+            if (row.source != .local and row.source != .torrent) continue;
+            const parsed = search_intent.Release.parse(row.name[0..row.name_len]);
+            if (!search_intent.sameEpisode(intent, &parsed) or gallery_rank.episode_count == gallery_rank.episode_rows.len) continue;
+            gallery_rank.episode_rows[gallery_rank.episode_count] = index;
+            gallery_rank.episode_count += 1;
+        }
+    }
+    // On disk first, then the healthiest torrents.
+    std.sort.insertion(usize, gallery_rank.episode_rows[0..gallery_rank.episode_count], rows, struct {
+        fn less(r: []const @import("resolver.zig").ResolvedItem, a: usize, b: usize) bool {
+            const la = r[a].source == .local;
+            const lb = r[b].source == .local;
+            if (la != lb) return la;
+            return r[a].seeds > r[b].seeds;
+        }
+    }.less);
+    if (gallery_rank.episode_count > 0) {
+        const best = gallery_rank.episode_rows[0];
+        for (content_projection.groups[0..content_projection.count], 0..) |*group, g| {
+            if (std.mem.indexOfScalar(u16, group.indexes[0..group.count], @intCast(best)) != null) {
+                gallery_rank.episode_group = g;
+                break;
+            }
+        }
+    }
+}
+
+fn isEpisodeRow(index: usize) bool {
+    return std.mem.indexOfScalar(usize, gallery_rank.episode_rows[0..gallery_rank.episode_count], index) != null;
+}
+
+/// Visible in the gallery under every filter except the content type (chips).
+fn galleryGroupVisibleAnyType(group: *const search_content.Group) bool {
+    if (!currentScope().matches(view_cache.projected[group.representative])) return false;
+    var filters = view_filters;
+    filters.content = .all;
+    for (group.indexes[0..group.count]) |index| if (search_view.matches(view_cache.projected[index], filters)) return true;
+    return false;
+}
 /// Content width of the gallery this frame (cards pick the phone layout from it).
 var view_width: f32 = 1000;
 const GalleryCover = struct { identity: u64 = 0, used: u64 = 0, slot: components.CoverSlot = .{} };
@@ -1986,6 +2089,18 @@ pub fn galleryTextRowsForTest() usize {
     if (!@import("builtin").is_test) @compileError("gallery text counter is test-only");
     return gallery_text_rows_for_test;
 }
+pub fn galleryFeaturedNameForTest() []const u8 {
+    if (!@import("builtin").is_test) @compileError("gallery selection API is test-only");
+    for (content_projection.groups[0..content_projection.count]) |*group| if (group.identity == gallery_selection) {
+        const item = &view_cache.rows.?[group.representative];
+        return item.name[0..item.name_len];
+    };
+    return "";
+}
+pub fn galleryEpisodeRowsForTest() usize {
+    if (!@import("builtin").is_test) @compileError("gallery episode API is test-only");
+    return gallery_rank.episode_count;
+}
 pub fn galleryScrollForTest() f32 {
     if (!@import("builtin").is_test) @compileError("gallery viewport API is test-only");
     return result_scroll.viewport.y;
@@ -2080,9 +2195,12 @@ fn renderContentGallery(pending: *?ResultAction) void {
         gallery_selected_manually = false;
         gallery_show_sources = false;
         gallery_release_limit = 12;
+        gallery_more_open = false;
         gallery_generation = view_cache.generation;
         @import("search_preview.zig").stop();
     }
+    refreshGalleryRank();
+    const intent = queryIntent();
     var visible: [search_content.MAX_ROWS]usize = undefined;
     var identities: [search_content.MAX_ROWS]u64 = undefined;
     var visible_count: usize = 0;
@@ -2103,12 +2221,103 @@ fn renderContentGallery(pending: *?ResultAction) void {
         }
     }.less);
     for (visible[0..visible_count], 0..) |index, position| identities[position] = content_projection.groups[index].identity;
-    const selected_position = gallery_layout.retainSelection(identities[0..visible_count], if (gallery_selected_manually) gallery_selection else 0) orelse {
+    // An episode query leads with the show itself, else the episode's own row.
+    var target_position: ?usize = null;
+    if (intent.isEpisode()) {
+        for (visible[0..visible_count], 0..) |index, position| {
+            const group = &content_projection.groups[index];
+            if (group.category == .shows and gallery_rank.strength[index] == .exact) {
+                target_position = position;
+                break;
+            }
+        }
+        if (target_position == null) if (gallery_rank.episode_group) |episode_group| {
+            for (visible[0..visible_count], 0..) |index, position| if (index == episode_group) {
+                target_position = position;
+                break;
+            };
+        };
+    }
+    const default_identity = if (target_position) |position| identities[position] else 0;
+    const selected_position = gallery_layout.retainSelection(identities[0..visible_count], if (gallery_selected_manually) gallery_selection else default_identity) orelse {
         @import("search_preview.zig").stop();
         return;
     };
-    const selected = &content_projection.groups[visible[selected_position]];
+    const selected_index = visible[selected_position];
+    const selected = &content_projection.groups[selected_index];
     gallery_selection = selected.identity;
+    const episode_hero = intent.isEpisode() and target_position != null and selected_position == target_position.?;
+
+    // Sections: categories in relevance order, members strong-first.
+    var categories: [@typeInfo(search_content.Category).@"enum".field_names.len]search_content.Category = undefined;
+    var category_total = search_content.categoryOrder(&content_projection, visible[0..visible_count], &categories);
+    if (intent.isEpisode()) {
+        // Shows before clips and everything else for an episode query.
+        if (std.mem.indexOfScalar(search_content.Category, categories[0..category_total], .shows)) |at| {
+            std.mem.copyBackwards(search_content.Category, categories[1 .. at + 1], categories[0..at]);
+            categories[0] = .shows;
+        }
+    }
+
+    // The featured work and the episode rows it plays are not repeated below.
+    const featured_item = &rows[selected.representative];
+    const featured_release = releaseView(featured_item);
+    const featured_title = if (featured_release) |*r| r.titleText() else featured_item.name[0..featured_item.name_len];
+    // A poster that failed to load is no artwork: never feature an empty frame.
+    const feature_art = featured_item.backdrop_url_len > 0 or
+        (featured_item.poster_url_len > 0 and !galleryCoverFailed(selected.identity));
+    const feature = selected.category != .releases and (episode_hero or gallery_layout.shouldFeature(intent.titleText(), featured_title, feature_art, gallery_selected_manually));
+    var hidden: [search_content.MAX_ROWS]bool = @splat(false);
+    if (feature and !gallery_selected_manually) hidden[selected_index] = true;
+    if (episode_hero) for (visible[0..visible_count]) |index| {
+        const group = &content_projection.groups[index];
+        if (group.category != .shows and isEpisodeRow(group.representative)) hidden[index] = true;
+    };
+
+    var members: [@typeInfo(search_content.Category).@"enum".field_names.len][search_content.MAX_ROWS]usize = undefined;
+    var member_count: [@typeInfo(search_content.Category).@"enum".field_names.len]usize = @splat(0);
+    var best: [@typeInfo(search_content.Category).@"enum".field_names.len]search_intent.Strength = @splat(.weak);
+    for (visible[0..visible_count]) |index| {
+        if (hidden[index]) continue;
+        const cat_index = @intFromEnum(content_projection.groups[index].category);
+        members[cat_index][member_count[cat_index]] = index;
+        member_count[cat_index] += 1;
+        if (@intFromEnum(gallery_rank.strength[index]) > @intFromEnum(best[cat_index])) best[cat_index] = gallery_rank.strength[index];
+    }
+    if (view_sort == .relevance) for (&members, member_count) |*list, count| {
+        std.sort.insertion(usize, list[0..count], {}, struct {
+            fn less(_: void, a: usize, b: usize) bool {
+                const sa = @intFromEnum(gallery_rank.strength[a]);
+                const sb = @intFromEnum(gallery_rank.strength[b]);
+                if (sa != sb) return sa > sb;
+                return gallery_rank.has_art[a] and !gallery_rank.has_art[b];
+            }
+        }.less);
+    };
+    // Drop categories emptied by the featured/episode dedupe.
+    {
+        var kept: usize = 0;
+        for (categories[0..category_total]) |category| if (member_count[@intFromEnum(category)] > 0) {
+            categories[kept] = category;
+            kept += 1;
+        };
+        category_total = kept;
+    }
+    // The featured work counts as a strong match (and keeps its own section
+    // unfolded) even though it is not repeated in that section.
+    var any_strong = feature and gallery_rank.strength[selected_index] != .weak;
+    for (categories[0..category_total]) |category| if (best[@intFromEnum(category)] != .weak) {
+        any_strong = true;
+    };
+    if (feature and gallery_rank.strength[selected_index] != .weak) {
+        const featured_cat = @intFromEnum(selected.category);
+        if (best[featured_cat] == .weak) best[featured_cat] = .phrase;
+    }
+    // Fold loosely matching sections, but only when something matched well.
+    const fold = view_filters.content == .all and view_cache.query_len > 0 and any_strong;
+
+    renderTypeChips(categories[0..category_total], &hidden);
+
     if (@import("../core/ui_restore_scroll.zig").hook(.search_results, result_scroll.scrollMax(.vertical), result_scroll.viewport.y)) |y| result_scroll.scrollToOffset(.vertical, y);
     var scroll = dvui.scrollArea(@src(), .{ .scroll_info = &result_scroll }, .{ .expand = .both, .background = true, .color_fill = .{ .color = theme.colors.bg_app } });
     defer scroll.deinit();
@@ -2116,91 +2325,175 @@ fn renderContentGallery(pending: *?ResultAction) void {
     defer content.deinit();
     const width = content.data().contentRect().w;
     view_width = width;
-    // A raw release has no dependable feature artwork. It stays in the compact
-    // source comparison until a matching catalog or library record arrives.
-    const featured_item = &rows[selected.representative];
-    // A poster that failed to load is no artwork: never feature an empty frame.
-    const feature_art = featured_item.backdrop_url_len > 0 or
-        (featured_item.poster_url_len > 0 and !galleryCoverFailed(selected.identity));
-    if (selected.category != .releases and gallery_layout.shouldFeature(view_cache.query[0..view_cache.query_len], featured_item.name[0..featured_item.name_len], feature_art, gallery_selected_manually)) renderGalleryHero(selected, width, pending) else @import("search_preview.zig").stop();
+    if (feature) renderGalleryHero(selected, width, pending, episode_hero) else @import("search_preview.zig").stop();
     if (gallery_show_sources) {
-        renderResultGroupHeading("Available sources", 94500);
-        var source_indexes: [search_content.MAX_ROWS]u16 = undefined;
-        @memcpy(source_indexes[0..selected.count], selected.indexes[0..selected.count]);
-        std.sort.insertion(u16, source_indexes[0..selected.count], {}, struct {
-            fn less(_: void, a: u16, b: u16) bool {
-                return search_view.lessThan(view_sort, view_cache.projected[a], view_cache.projected[b]);
+        renderResultGroupHeading(if (episode_hero) "Sources for this episode" else "Available sources", 94500);
+        if (episode_hero and gallery_rank.episode_count > 0) {
+            for (gallery_rank.episode_rows[0..gallery_rank.episode_count]) |index| renderCompactRow(index, &rows[index], pending);
+        } else {
+            var source_indexes: [search_content.MAX_ROWS]u16 = undefined;
+            @memcpy(source_indexes[0..selected.count], selected.indexes[0..selected.count]);
+            std.sort.insertion(u16, source_indexes[0..selected.count], {}, struct {
+                fn less(_: void, a: u16, b: u16) bool {
+                    return search_view.lessThan(view_sort, view_cache.projected[a], view_cache.projected[b]);
+                }
+            }.less);
+            for (source_indexes[0..selected.count]) |index| {
+                if (rows[index].source == .tmdb and selected.count > 1) continue;
+                renderCompactRow(index, &rows[index], pending);
             }
-        }.less);
-        for (source_indexes[0..selected.count]) |index| {
-            if (rows[index].source == .tmdb and selected.count > 1) continue;
-            renderCompactRow(index, &rows[index], pending);
         }
         if (pending.*) |*action| {
             if (action.idx != selected.representative and featured_item.source == .tmdb and selected.category == .movies) action.movie_index = selected.representative;
         }
     }
-    var categories: [@typeInfo(search_content.Category).@"enum".field_names.len]search_content.Category = undefined;
-    const category_count_visible = search_content.categoryOrder(&content_projection, visible[0..visible_count], &categories);
-    for (categories[0..category_count_visible]) |category| {
-        var category_count: usize = 0;
-        for (visible[0..visible_count]) |index| if (content_projection.groups[index].category == category) {
-            category_count += 1;
+    var folded: usize = 0;
+    for (categories[0..category_total]) |category| {
+        const cat_index = @intFromEnum(category);
+        if (fold and best[cat_index] == .weak) {
+            folded += member_count[cat_index];
+            continue;
+        }
+        renderGallerySection(category, members[cat_index][0..member_count[cat_index]], width, pending);
+    }
+    if (folded > 0) {
+        var label_buf: [48]u8 = undefined;
+        const label = std.fmt.bufPrint(&label_buf, "{s} ({d})", .{ if (gallery_more_open) "Fewer results" else "More results", folded }) catch "More results";
+        var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .margin = .{ .x = 0, .y = 16, .w = 0, .h = 4 }, .padding = .{ .x = 10, .y = 8, .w = 10, .h = 8 }, .background = true, .color_fill = .{ .color = theme.colors.bg_surface }, .corners = theme.dims.rad_md });
+        if (row.data().borderRectScale().r.contains(dvui.currentWindow().mouse_pt)) row.data().options.color_fill = .{ .color = theme.colors.bg_hover };
+        row.drawBackground();
+        dvui.icon(@src(), "more-results", if (gallery_more_open) icons.tvg.lucide.@"chevron-up" else icons.tvg.lucide.@"chevron-down", .{}, .{ .min_size_content = theme.iconSize(.sm), .color_text = .{ .color = theme.colors.text_secondary }, .gravity_y = 0.5, .margin = .{ .w = 8 } });
+        _ = dvui.label(@src(), "{s}", .{label}, .{ .color_text = .{ .color = theme.colors.text_primary }, .gravity_y = 0.5 });
+        _ = dvui.label(@src(), "Loose matches that only share words with your search", .{}, .{ .color_text = .{ .color = theme.colors.text_tertiary }, .font = dvui.themeGet().font_body.withSize(theme.font_size.small), .gravity_y = 0.5, .margin = .{ .x = 10 } });
+        if (dvui.clicked(row.data(), .{})) gallery_more_open = !gallery_more_open;
+        row.deinit();
+        if (gallery_more_open) for (categories[0..category_total]) |category| {
+            const cat_index = @intFromEnum(category);
+            if (best[cat_index] == .weak) renderGallerySection(category, members[cat_index][0..member_count[cat_index]], width, pending);
         };
-        if (category_count > 0) {
-            var heading = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = 94600 + @as(usize, @intFromEnum(category)), .expand = .horizontal, .padding = .{ .x = 0, .y = 16, .w = 0, .h = 8 } });
-            _ = dvui.label(@src(), "{s}", .{galleryCategoryLabel(category)}, .{ .font = dvui.themeGet().font_heading, .color_text = .{ .color = theme.colors.text_primary }, .gravity_y = 0.5 });
-            var tally: [32]u8 = undefined;
-            const tally_text = std.fmt.bufPrint(&tally, "{d}", .{category_count}) catch "";
-            _ = dvui.label(@src(), "{s}", .{tally_text}, .{ .color_text = .{ .color = theme.colors.text_tertiary }, .gravity_y = 0.5, .margin = dvui.Rect.all(6) });
-            var spacer = dvui.box(@src(), .{}, .{ .expand = .horizontal });
-            spacer.deinit();
-            if (category_count > 2 and category != .releases and view_filters.content == .all and components.actionButton(@src(), "See all", .secondary, 94650 + @as(usize, @intFromEnum(category)))) {
-                view_filters.content = galleryCategoryFilter(category);
-                view_dirty = true;
-                result_scroll.viewport.y = 0;
+    }
+}
+
+/// "All · Shows 7 · Movies 8 · …": one click narrows the page to a type.
+fn renderTypeChips(order: []const search_content.Category, hidden: *const [search_content.MAX_ROWS]bool) void {
+    if (view_cache.query_len == 0) return;
+    var counts: [@typeInfo(search_content.Category).@"enum".field_names.len]usize = @splat(0);
+    // Items already shown in the featured result are not counted twice.
+    for (content_projection.groups[0..content_projection.count], 0..) |*group, index| {
+        if (!hidden[index] and galleryGroupVisibleAnyType(group)) counts[@intFromEnum(group.category)] += 1;
+    }
+    var present: usize = 0;
+    for (counts) |n| if (n > 0) {
+        present += 1;
+    };
+    if (present < 2 and view_filters.content == .all) return;
+    var bar = dvui.flexbox(@src(), .{ .justify_content = .start }, .{ .expand = .horizontal, .padding = .{ .x = theme.spacing.md, .y = 0, .w = theme.spacing.md, .h = 6 } });
+    defer bar.deinit();
+    if (typeChip("All", 0, view_filters.content == .all, 94400)) {
+        view_filters.content = .all;
+        view_dirty = true;
+        result_scroll.viewport.y = 0;
+    }
+    // Sections on screen first, then types the current filter hides.
+    var seen: [@typeInfo(search_content.Category).@"enum".field_names.len]bool = @splat(false);
+    var listed: [@typeInfo(search_content.Category).@"enum".field_names.len]search_content.Category = undefined;
+    var listed_count: usize = 0;
+    for (order) |category| if (!seen[@intFromEnum(category)]) {
+        seen[@intFromEnum(category)] = true;
+        listed[listed_count] = category;
+        listed_count += 1;
+    };
+    for (std.enums.values(search_content.Category)) |category| if (!seen[@intFromEnum(category)] and counts[@intFromEnum(category)] > 0) {
+        seen[@intFromEnum(category)] = true;
+        listed[listed_count] = category;
+        listed_count += 1;
+    };
+    for (listed[0..listed_count]) |category| {
+        if (category == .releases) continue;
+        const n = counts[@intFromEnum(category)];
+        if (n == 0) continue;
+        const filter = galleryCategoryFilter(category);
+        const active = view_filters.content != .all and view_filters.content == filter;
+        if (typeChip(galleryCategoryLabel(category), n, active, 94410 + @as(usize, @intFromEnum(category)))) {
+            view_filters.content = if (active) .all else filter;
+            view_dirty = true;
+            result_scroll.viewport.y = 0;
+        }
+    }
+}
+
+fn typeChip(label: []const u8, count: usize, active: bool, id: usize) bool {
+    var text_buf: [64]u8 = undefined;
+    const text = if (count > 0) std.fmt.bufPrint(&text_buf, "{s}  {d}", .{ label, count }) catch label else label;
+    return dvui.button(@src(), text, .{}, .{
+        .id_extra = id,
+        .background = true,
+        .color_fill = .{ .color = if (active) theme.colors.accent_dim else theme.colors.bg_surface },
+        .color_fill_hover = .{ .color = if (active) theme.colors.accent_dim else theme.colors.bg_hover },
+        .color_fill_press = .{ .color = theme.colors.bg_elevated },
+        .color_text = .{ .color = if (active) theme.colors.accent else theme.colors.text_secondary },
+        .border = dvui.Rect.all(1),
+        .color_border = .{ .color = if (active) theme.colors.accent.opacity(0.45) else theme.colors.border_subtle },
+        .corners = dvui.CornerRect.all(999),
+        .padding = .{ .x = 12, .y = 4, .w = 12, .h = 4 },
+        .margin = .{ .x = 0, .y = 2, .w = 6, .h = 2 },
+        .font = dvui.themeGet().font_body.withSize(theme.font_size.small),
+    });
+}
+
+/// One category: heading (+ See all), then a rail, a grid (filtered view),
+/// compact summary rows (two or fewer) or the release list.
+fn renderGallerySection(category: search_content.Category, members: []const usize, width: f32, pending: *?ResultAction) void {
+    const rows = view_cache.rows.?[0..view_cache.loaded];
+    const category_count = members.len;
+    if (category_count == 0) return;
+    var heading = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = 94600 + @as(usize, @intFromEnum(category)), .expand = .horizontal, .padding = .{ .x = 0, .y = 16, .w = 0, .h = 8 } });
+    _ = dvui.label(@src(), "{s}", .{galleryCategoryLabel(category)}, .{ .font = dvui.themeGet().font_heading, .color_text = .{ .color = theme.colors.text_primary }, .gravity_y = 0.5 });
+    var tally: [32]u8 = undefined;
+    const tally_text = std.fmt.bufPrint(&tally, "{d}", .{category_count}) catch "";
+    _ = dvui.label(@src(), "{s}", .{tally_text}, .{ .color_text = .{ .color = theme.colors.text_tertiary }, .gravity_y = 0.5, .margin = dvui.Rect.all(6) });
+    var spacer = dvui.box(@src(), .{}, .{ .expand = .horizontal });
+    spacer.deinit();
+    if (category_count > 2 and category != .releases and view_filters.content == .all and components.actionButton(@src(), "See all", .secondary, 94650 + @as(usize, @intFromEnum(category)))) {
+        view_filters.content = galleryCategoryFilter(category);
+        view_dirty = true;
+        result_scroll.viewport.y = 0;
+    }
+    heading.deinit();
+    if (category == .releases) {
+        var shown: usize = 0;
+        for (members) |index| {
+            const group = &content_projection.groups[index];
+            if (shown >= gallery_release_limit) break;
+            renderCompactRow(group.representative, &rows[group.representative], pending);
+            shown += 1;
+        }
+        if (shown < category_count and components.actionButton(@src(), "Show more releases", .secondary, 94700)) gallery_release_limit += 24;
+    } else if (category_count <= 2 and view_filters.content == .all) {
+        for (members) |index| renderGallerySummary(&content_projection.groups[index], width);
+    } else {
+        const art = gallery_layout.cardSize(galleryShape(category), width);
+        if (view_filters.content != .all) {
+            var grid = dvui.flexbox(@src(), .{ .justify_content = .start }, .{ .id_extra = 94950 + @as(usize, @intFromEnum(category)), .expand = .horizontal });
+            const cell_w = @floor(media_card.pure.columns(grid.data().contentRect().w, art.w, GALLERY_CARD_MARGIN, 1, search_content.MAX_ROWS).card_w);
+            for (members) |index| {
+                const group = &content_projection.groups[index];
+                const cell_h = if (rows[group.representative].source == .audiobooks) cell_w else cell_w * art.h / art.w;
+                renderGalleryCard(group, .{ .w = cell_w, .h = cell_h });
             }
-            heading.deinit();
-            if (category == .releases) {
-                var shown: usize = 0;
-                for (visible[0..visible_count]) |index| {
-                    const group = &content_projection.groups[index];
-                    if (group.category != category or shown >= gallery_release_limit) continue;
-                    renderCompactRow(group.representative, &rows[group.representative], pending);
-                    shown += 1;
-                }
-                if (shown < category_count and components.actionButton(@src(), "Show more releases", .secondary, 94700)) gallery_release_limit += 24;
-            } else if (category_count <= 2 and view_filters.content == .all) {
-                for (visible[0..visible_count]) |index| {
-                    const group = &content_projection.groups[index];
-                    if (group.category == category) renderGallerySummary(group, width);
-                }
-            } else {
-                const art = gallery_layout.cardSize(galleryShape(category), width);
-                if (view_filters.content != .all) {
-                    var grid = dvui.flexbox(@src(), .{ .justify_content = .start }, .{ .id_extra = 94950 + @as(usize, @intFromEnum(category)), .expand = .horizontal });
-                    const cell_w = @floor(media_card.pure.columns(grid.data().contentRect().w, art.w, GALLERY_CARD_MARGIN, 1, search_content.MAX_ROWS).card_w);
-                    for (visible[0..visible_count]) |index| {
-                        const group = &content_projection.groups[index];
-                        if (group.category != category) continue;
-                        const cell_h = if (rows[group.representative].source == .audiobooks) cell_w else cell_w * art.h / art.w;
-                        renderGalleryCard(group, .{ .w = cell_w, .h = cell_h });
-                    }
-                    grid.deinit();
-                } else {
-                    // The rail is exactly one media-card row tall: cover + measured
-                    // footer + margins, so Details is never clipped.
-                    const rail_height = media_card.pure.rowPitch(art.h, media_card.footerHeight(gallery_layout.cardFooter(gallery_layout.isPhone(width))), GALLERY_CARD_MARGIN);
-                    var rail = dvui.scrollArea(@src(), .{ .horizontal = .auto, .horizontal_bar = .auto_overlay, .vertical = .none }, .{ .id_extra = 94800 + @as(usize, @intFromEnum(category)), .expand = .horizontal, .min_size_content = .{ .w = 1, .h = rail_height }, .max_size_content = .{ .w = std.math.floatMax(f32), .h = rail_height }, .background = false, .color_fill = .{ .color = theme.transparent } });
-                    var strip = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = 94900 + @as(usize, @intFromEnum(category)) });
-                    for (visible[0..visible_count]) |index| {
-                        const group = &content_projection.groups[index];
-                        if (group.category == category) renderGalleryCard(group, if (rows[group.representative].source == .audiobooks) gallery_layout.cardSize(.square, width) else art);
-                    }
-                    strip.deinit();
-                    rail.deinit();
-                }
+            grid.deinit();
+        } else {
+            // The rail is exactly one media-card row tall: cover + measured
+            // footer + margins, so Details is never clipped.
+            const rail_height = media_card.pure.rowPitch(art.h, media_card.footerHeight(gallery_layout.cardFooter(gallery_layout.isPhone(width))), GALLERY_CARD_MARGIN);
+            var rail = dvui.scrollArea(@src(), .{ .horizontal = .auto, .horizontal_bar = .auto_overlay, .vertical = .none }, .{ .id_extra = 94800 + @as(usize, @intFromEnum(category)), .expand = .horizontal, .min_size_content = .{ .w = 1, .h = rail_height }, .max_size_content = .{ .w = std.math.floatMax(f32), .h = rail_height }, .background = false, .color_fill = .{ .color = theme.transparent } });
+            var strip = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = 94900 + @as(usize, @intFromEnum(category)) });
+            for (members) |index| {
+                const group = &content_projection.groups[index];
+                renderGalleryCard(group, if (rows[group.representative].source == .audiobooks) gallery_layout.cardSize(.square, width) else art);
             }
+            strip.deinit();
+            rail.deinit();
         }
     }
 }
@@ -2239,19 +2532,24 @@ fn renderGallerySummary(group: *const search_content.Group, width: f32) void {
         .corners = theme.dims.rad_md,
     });
     defer row.deinit();
-    if (galleryCover(group.identity)) |slot| components.galleryCoverArt(@src(), key +% 1, slot, item.poster_url[0..item.poster_url_len], galleryIcon(group.category), theme.radius.sm, size.w, size.h);
+    var cover_title: [MAX_COVER_TITLE]u8 = undefined;
+    if (galleryCover(group.identity)) |slot| components.galleryCoverArtTitled(@src(), key +% 1, slot, item.poster_url[0..item.poster_url_len], galleryIcon(group.category), theme.radius.sm, size.w, size.h, coverTitle(item, &cover_title));
     var copy = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .gravity_y = 0.5, .padding = .{ .x = 12, .y = 0, .w = 8, .h = 0 } });
-    const font = theme.mediaTitleFont(item.name[0..item.name_len], dvui.themeGet().font_body);
+    const release = releaseView(item);
+    var clean_title: [320]u8 = undefined;
+    const display_name = if (release) |*r| r.displayTitle(&clean_title) else item.name[0..item.name_len];
+    const font = theme.mediaTitleFont(display_name, dvui.themeGet().font_body);
     var title: [520]u8 = undefined;
     const text_width = @max(40, width - size.w - 140);
-    _ = dvui.label(@src(), "{s}", .{searchRowTitle(item.name[0..item.name_len], font, text_width, &title)}, .{
+    _ = dvui.label(@src(), "{s}", .{searchRowTitle(display_name, font, text_width, &title)}, .{
         .font = font,
         .color_text = .{ .color = theme.colors.text_primary },
         .expand = .horizontal,
     });
     {
         var meta_buf: [256]u8 = undefined;
-        const meta = gallery_layout.summaryMeta(&meta_buf, item.year, summaryKind(group.category), item.rating, safeUtf8(item.author[0..item.author_len]));
+        var tag_buf: [160]u8 = undefined;
+        const meta = if (release) |*r| r.tagLine(&tag_buf) else gallery_layout.summaryMeta(&meta_buf, item.year, summaryKind(group.category), item.rating, safeUtf8(item.author[0..item.author_len]));
         if (meta.len > 0) searchRowLine(key +% 2, safeUtf8(meta), dvui.themeGet().font_body.withSize(theme.font_size.small), text_width, theme.colors.text_secondary);
     }
     copy.deinit();
@@ -2263,6 +2561,39 @@ fn renderGallerySummary(group: *const search_content.Group, width: f32) void {
     }
     if (@import("builtin").is_test) gallery_text_rows_for_test += 1;
     components.tipId(@src(), row.data().*, safeUtf8(item.name[0..item.name_len]), key);
+}
+
+var metadata_scratch: [256]u8 = undefined;
+
+const MAX_COVER_TITLE = 128;
+/// Title the artwork placeholder spells: a release's clean title, else the name.
+fn coverTitle(item: *const @import("resolver.zig").ResolvedItem, out: *[MAX_COVER_TITLE]u8) []const u8 {
+    const text = if (releaseView(item)) |r| blk: {
+        const len = @min(r.title_len, out.len);
+        @memcpy(out[0..len], r.title[0..len]);
+        break :blk out[0..len];
+    } else item.name[0..@min(item.name_len, out.len)];
+    return safeUtf8(text);
+}
+
+/// Card secondary line: "2009 · Rating 8.9 · 3 sources" for works, the quality
+/// tags for a release on disk, or the artist/channel. "1 source" is omitted.
+fn cardMetaLine(group: *const search_content.Group, item: *const @import("resolver.zig").ResolvedItem, out: []u8) []const u8 {
+    const total_sources = groupSourceTotal(group);
+    var base_buf: [192]u8 = undefined;
+    var tag_buf: [160]u8 = undefined;
+    const base = if (releaseView(item)) |r| blk: {
+        var copy = r;
+        const tags = copy.tagLine(&tag_buf);
+        break :blk std.fmt.bufPrint(&base_buf, "{s}", .{tags}) catch "";
+    } else gallery_layout.summaryMeta(&base_buf, item.year, "", item.rating, safeUtf8(item.author[0..item.author_len]));
+    if (total_sources > 1) {
+        if (base.len > 0) return std.fmt.bufPrint(out, "{s} \u{00B7} {d} sources", .{ base, total_sources }) catch base;
+        return std.fmt.bufPrint(out, "{d} sources", .{total_sources}) catch "";
+    }
+    if (base.len > 0) return std.fmt.bufPrint(out, "{s}", .{base}) catch "";
+    if (item.source == .local) return "On disk";
+    return if (total_sources == 1) "1 source" else "";
 }
 
 /// Half the gap between gallery cards (shelves and the filtered grid).
@@ -2281,17 +2612,18 @@ fn renderGalleryCard(group: *const search_content.Group, size: gallery_layout.Si
     defer card.end();
     // Artwork only for covers in the viewport (shelves are not virtualized).
     if (card.cover.stack.data().visible()) {
-        if (galleryCover(group.identity)) |slot| components.galleryCoverArt(@src(), key +% 2, slot, item.poster_url[0..item.poster_url_len], galleryIcon(group.category), theme.radius.lg, size.w, size.h);
+        var cover_title: [MAX_COVER_TITLE]u8 = undefined;
+        if (galleryCover(group.identity)) |slot| components.galleryCoverArtTitled(@src(), key +% 2, slot, item.poster_url[0..item.poster_url_len], galleryIcon(group.category), theme.radius.lg, size.w, size.h, coverTitle(item, &cover_title));
     }
     if (card.endCover()) select = true;
-    var metadata: [128]u8 = undefined;
-    const total_sources = groupSourceTotal(group);
-    const raw_line = if (total_sources > 0) std.fmt.bufPrint(&metadata, "{d} source{s}", .{ total_sources, if (total_sources == 1) "" else "s" }) catch "" else if (item.author_len > 0) item.author[0..item.author_len] else item.detail[0..item.detail_len];
     var line_buf: [256]u8 = undefined;
-    const line = search_view.singleLine(&line_buf, safeUtf8(raw_line));
+    const line = search_view.singleLine(&line_buf, safeUtf8(cardMetaLine(group, item, &metadata_scratch)));
+    const release = releaseView(item);
+    var clean_title: [320]u8 = undefined;
+    const card_title = if (release) |*r| r.displayTitle(&clean_title) else item.name[0..item.name_len];
     if (card.outer.data().visible()) {
         if (@import("builtin").is_test) gallery_text_rows_for_test += 1;
-        if (media_card.title(safeUtf8(item.name[0..item.name_len]), footer.title_lines)) select = true;
+        if (media_card.title(safeUtf8(card_title), footer.title_lines)) select = true;
         if (phone) media_card.meta(safeUtf8(line), key +% 4, .secondary);
     } else {
         // Keep the action row (and its Details tab stop) at its real position
@@ -2302,9 +2634,13 @@ fn renderGalleryCard(group: *const search_content.Group, size: gallery_layout.Si
     if (footer.action_row) {
         var actions = media_card.actionRow();
         defer actions.deinit();
-        if (card.outer.data().visible()) media_card.rowText(safeUtf8(line), size.w - 30, .secondary);
+        // Details shows on hover or for the featured card; the cover and title
+        // already open details, so idle cards stay quiet.
+        const hovered = card.outer.data().borderRectScale().r.contains(dvui.currentWindow().mouse_pt);
+        const show_details = hovered or gallery_selection == group.identity;
+        if (card.outer.data().visible()) media_card.rowText(safeUtf8(line), size.w - (if (show_details) @as(f32, 30) else 4), .secondary);
         media_card.spacer();
-        if (media_card.iconAction(@src(), icons.tvg.lucide.info, "Details", key +% 5, false)) select = true;
+        if (show_details and media_card.iconAction(@src(), icons.tvg.lucide.info, "Details", key +% 5, false)) select = true;
     }
     if (select) {
         gallery_selection = group.identity;
@@ -2316,8 +2652,13 @@ fn renderGalleryCard(group: *const search_content.Group, size: gallery_layout.Si
     renderSearchResultContext(key, card.outer.data().borderRectScale().r, item);
 }
 
-fn renderGalleryHero(group: *const search_content.Group, width: f32, pending: *?ResultAction) void {
+fn renderGalleryHero(group: *const search_content.Group, width: f32, pending: *?ResultAction, episode_hero: bool) void {
     const item = &view_cache.rows.?[group.representative];
+    const intent = queryIntent();
+    const release = releaseView(item);
+    // The episode an episode query asked for, when one is reachable.
+    const episode_row: ?usize = if (episode_hero and gallery_rank.episode_count > 0) gallery_rank.episode_rows[0] else null;
+    const episode_release: ?search_intent.Release = if (episode_row) |index| search_intent.Release.parse(view_cache.rows.?[index].name[0..view_cache.rows.?[index].name_len]) else null;
     const key: usize = @truncate(group.identity);
     // The title's own colour washes in from the artwork side (last frame's
     // decoded tint), fading into the surface — no flat grey slab.
@@ -2345,19 +2686,52 @@ fn renderGalleryHero(group: *const search_content.Group, width: f32, pending: *?
     } else if (has_backdrop) {
         const backdrop = if (item.backdrop_url_len > 0) item.backdrop_url[0..item.backdrop_url_len] else preview_state.metadata.backdrop_url[0..preview_state.metadata.backdrop_url_len];
         components.galleryCoverArt(@src(), key +% 9, &gallery_backdrop, backdrop, galleryIcon(group.category), theme.radius.md, art_size.w, art_size.h);
-    } else if (galleryCover(group.identity)) |slot| components.galleryCoverArt(@src(), key +% 9, slot, item.poster_url[0..item.poster_url_len], galleryIcon(group.category), theme.radius.md, art_size.w, art_size.h);
+    } else if (galleryCover(group.identity)) |slot| {
+        var cover_title: [MAX_COVER_TITLE]u8 = undefined;
+        components.galleryCoverArtTitled(@src(), key +% 9, slot, item.poster_url[0..item.poster_url_len], galleryIcon(group.category), theme.radius.md, art_size.w, art_size.h, coverTitle(item, &cover_title));
+    }
     art.deinit();
     var copy = dvui.box(@src(), .{ .dir = .vertical }, .{ .id_extra = 95001, .expand = .horizontal, .gravity_y = gallery_layout.heroCopyGravity(width), .padding = dvui.Rect.all(4) });
     defer copy.deinit();
     // Category is a quiet eyebrow label, not an accent link.
-    var eyebrow_buf: [48]u8 = undefined;
-    const eyebrow = std.ascii.upperString(eyebrow_buf[0..@min(eyebrow_buf.len, galleryCategoryLabel(group.category).len)], galleryCategoryLabel(group.category)[0..@min(eyebrow_buf.len, galleryCategoryLabel(group.category).len)]);
+    var eyebrow_raw: [64]u8 = undefined;
+    var episode_label_buf: [24]u8 = undefined;
+    const episode_label: []const u8 = if (intent.episode > 0 and intent.season > 0)
+        std.fmt.bufPrint(&episode_label_buf, "S{d} E{d}", .{ intent.season, intent.episode }) catch ""
+    else if (intent.season > 0)
+        std.fmt.bufPrint(&episode_label_buf, "Season {d}", .{intent.season}) catch ""
+    else
+        std.fmt.bufPrint(&episode_label_buf, "E{d}", .{intent.episode}) catch "";
+    const kind_label = if (release) |*r| (if (r.is_tv) "Episode" else "Movie") else galleryCategoryLabel(group.category);
+    const eyebrow_text = if (episode_hero and group.category == .shows)
+        std.fmt.bufPrint(&eyebrow_raw, "Show \u{00B7} {s}", .{episode_label}) catch kind_label
+    else if (item.source == .local)
+        std.fmt.bufPrint(&eyebrow_raw, "{s} \u{00B7} On disk", .{kind_label}) catch kind_label
+    else
+        kind_label;
+    var eyebrow_buf: [64]u8 = undefined;
+    const eyebrow = std.ascii.upperString(eyebrow_buf[0..eyebrow_text.len], eyebrow_text);
     _ = dvui.label(@src(), "{s}", .{eyebrow}, .{ .color_text = .{ .color = theme.colors.text_tertiary }, .font = dvui.themeGet().font_heading.withSize(theme.font_size.small) });
     const copy_width = @max(1, copy.data().contentRect().w);
-    const heading = theme.mediaTitleFont(item.name[0..item.name_len], dvui.themeGet().font_title.withSize(if (width < 760) theme.font_size.display else theme.font_size.hero));
+    var clean_title: [320]u8 = undefined;
+    const display_name = if (release) |*r| r.displayTitle(&clean_title) else item.name[0..item.name_len];
+    const heading = theme.mediaTitleFont(display_name, dvui.themeGet().font_title.withSize(if (width < 760) theme.font_size.display else theme.font_size.hero));
     var title: [520]u8 = undefined;
-    _ = dvui.label(@src(), "{s}", .{searchRowTitle(item.name[0..item.name_len], heading, copy_width, &title)}, .{ .id_extra = 95002, .color_text = .{ .color = theme.colors.text_primary }, .font = heading, .max_size_content = .{ .w = copy_width, .h = heading.textHeight() * 2 }, .margin = .{ .x = 0, .y = 4, .w = 0, .h = 8 } });
-    if (item.detail_len > 0) searchRowLine(95003, safeUtf8(item.detail[0..item.detail_len]), dvui.themeGet().font_body.withSize(theme.font_size.subtitle), copy_width, theme.colors.text_secondary);
+    _ = dvui.label(@src(), "{s}", .{searchRowTitle(display_name, heading, copy_width, &title)}, .{ .id_extra = 95002, .color_text = .{ .color = theme.colors.text_primary }, .font = heading, .max_size_content = .{ .w = copy_width, .h = heading.textHeight() * 2 }, .margin = .{ .x = 0, .y = 4, .w = 0, .h = 8 } });
+    // Quality tags of the release (or of the episode this show hero plays).
+    const tag_release: ?*const search_intent.Release = if (episode_release) |*r| r else if (release) |*r| r else null;
+    if (tag_release) |r| if (r.tag_count > 0) {
+        var tags = dvui.flexbox(@src(), .{ .justify_content = .start }, .{ .id_extra = 95013, .expand = .horizontal, .margin = .{ .x = 0, .y = 0, .w = 0, .h = 6 } });
+        if (episode_release != null) {
+            var lead_buf: [64]u8 = undefined;
+            const on_disk = view_cache.rows.?[episode_row.?].source == .local;
+            const lead = std.fmt.bufPrint(&lead_buf, "{s} {s}", .{ episode_label, if (on_disk) "on disk" else "available" }) catch "Episode";
+            heroTag(lead, 0, true);
+        }
+        for (r.tagList(), 0..) |tag, i| heroTag(tag, i + 1, false);
+        tags.deinit();
+    };
+    if (item.detail_len > 0 and release == null and !(item.source == .local and std.mem.eql(u8, item.detail[0..item.detail_len], "On disk"))) searchRowLine(95003, safeUtf8(item.detail[0..item.detail_len]), dvui.themeGet().font_body.withSize(theme.font_size.subtitle), copy_width, theme.colors.text_secondary);
     if (item.summary_len > 0) {
         var summary = dvui.textLayout(@src(), .{ .break_lines = true }, .{ .id_extra = 95004, .expand = .horizontal, .background = false, .color_fill = .{ .color = theme.transparent }, .max_size_content = dvui.Options.MaxSize.width(copy_width), .margin = .{ .x = 0, .y = 10, .w = 0, .h = 12 } });
         summary.addText(safeUtf8(item.summary[0..item.summary_len]), .{ .color_text = .{ .color = theme.colors.text_secondary }, .font = dvui.themeGet().font_body.withSize(theme.font_size.subtitle).withLineHeight(theme.line_height.relaxed) });
@@ -2367,7 +2741,17 @@ fn renderGalleryHero(group: *const search_content.Group, width: f32, pending: *?
     const television = item.source == .tmdb and std.mem.eql(u8, item.catalog_kind[0..item.catalog_kind_len], "tv");
     const movie = item.source == .tmdb and !television;
     const single = if (movie and groupSourceTotal(group) == 1) singleMovieSource(group) else null;
-    if (single) |index| {
+    if (episode_row) |index| {
+        var play_buf: [40]u8 = undefined;
+        const play_label = std.fmt.bufPrint(&play_buf, "Play {s}", .{episode_label}) catch "Play episode";
+        if (components.heroButton(@src(), icons.tvg.lucide.play, play_label, .primary, 95006)) pending.* = .{ .idx = index };
+        if (television and components.heroButton(@src(), icons.tvg.lucide.@"list-video", "Episodes", .secondary, 95014)) pending.* = .{ .idx = group.representative };
+        if (gallery_rank.episode_count > 1) {
+            var source_text: [48]u8 = undefined;
+            const text = std.fmt.bufPrint(&source_text, "Sources ({d})", .{gallery_rank.episode_count}) catch "Sources";
+            if (components.heroButton(@src(), icons.tvg.lucide.layers, text, .secondary, 95007)) gallery_show_sources = !gallery_show_sources;
+        }
+    } else if (single) |index| {
         const source = &view_cache.rows.?[index];
         const label = if (source.source == .torrent) "Open torrent" else if (source.source == .plugin) "Open plugin source" else "Play";
         if (components.heroButton(@src(), icons.tvg.lucide.play, label, .primary, 95006)) pending.* = .{ .idx = index, .movie_index = group.representative };
@@ -2376,7 +2760,8 @@ fn renderGalleryHero(group: *const search_content.Group, width: f32, pending: *?
     } else if (!movie) {
         if (components.heroButton(@src(), if (television) icons.tvg.lucide.@"list-video" else icons.tvg.lucide.play, if (television) "Episodes" else "Open", .primary, 95006)) pending.* = .{ .idx = group.representative };
     }
-    if (group.offer_count > 0 and single == null) {
+    // One source that Open already plays needs no source list.
+    if (episode_row == null and group.offer_count > 0 and single == null and (movie or groupSourceTotal(group) > 1)) {
         var source_text: [48]u8 = undefined;
         const text = std.fmt.bufPrint(&source_text, "Sources ({d})", .{groupSourceTotal(group)}) catch "Sources";
         if (components.heroButton(@src(), icons.tvg.lucide.layers, text, if (movie) .primary else .secondary, 95007)) gallery_show_sources = !gallery_show_sources;
@@ -2400,6 +2785,22 @@ fn renderGalleryHero(group: *const search_content.Group, width: f32, pending: *?
     }
     actions.deinit();
     if (item.source == .tmdb and @import("search_preview_pure.zig").showsStatusLine(preview_state.status)) searchRowLine(95012, preview_state.label(), dvui.themeGet().font_body.withSize(theme.font_size.small), copy_width, theme.colors.text_tertiary);
+}
+
+/// Small pill under the hero title: quality tags, or the episode lead.
+fn heroTag(text: []const u8, id: usize, lead: bool) void {
+    _ = dvui.label(@src(), "{s}", .{text}, .{
+        .id_extra = 95100 + id,
+        .background = true,
+        .color_fill = .{ .color = if (lead) theme.colors.accent_dim else theme.colors.bg_elevated },
+        .color_text = .{ .color = if (lead) theme.colors.accent else theme.colors.text_secondary },
+        .border = dvui.Rect.all(1),
+        .color_border = .{ .color = if (lead) theme.colors.accent.opacity(0.4) else theme.colors.border_subtle },
+        .corners = dvui.CornerRect.all(6),
+        .padding = .{ .x = 8, .y = 2, .w = 8, .h = 2 },
+        .margin = .{ .x = 0, .y = 2, .w = 6, .h = 2 },
+        .font = dvui.themeGet().font_body.withSize(theme.font_size.small),
+    });
 }
 
 fn showResult(item: *const @import("resolver.zig").ResolvedItem) bool {
@@ -2712,7 +3113,7 @@ fn renderCompactRowMain(idx: usize, item: *const @import("resolver.zig").Resolve
     const metadata = if (item.source == .torrent)
         std.fmt.bufPrint(&line, "{s}{s} · {s} · {s}{s}{s}", .{ caution, summary, provider, meta, if (meta.len > 0) " · " else "", chip_text }) catch chip_text
     else
-        std.fmt.bufPrint(&line, "{s}{s}{s}{s}{s}", .{ chip_text, if (meta.len > 0) " · " else "", meta, if (item.detail_len > 0) " · " else "", safeUtf8(item.detail[0..item.detail_len]) }) catch chip_text;
+        compactMeta(&line, chip_text, meta, safeUtf8(item.detail[0..item.detail_len]));
     searchRowLine(row_key +% 2, metadata, small, text_width, if (risk.risk == .block) theme.colors.danger else if (risk.risk != .ok) theme.colors.warning else theme.colors.text_secondary);
     content.deinit();
     var actions = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_y = 0.5 });
@@ -2747,6 +3148,14 @@ fn renderCompactRowMain(idx: usize, item: *const @import("resolver.zig").Resolve
     }
     if (dvui.clicked(row.data(), .{})) pending.* = .{ .idx = idx };
     renderSearchResultContext(row_key, row.data().borderRectScale().r, item);
+}
+
+/// "On disk · 4K · 2.1 GB": the detail is dropped when it only repeats the
+/// source label ("On disk · On disk").
+fn compactMeta(out: []u8, chip: []const u8, meta: []const u8, detail: []const u8) []const u8 {
+    const show_detail = detail.len > 0 and !std.mem.eql(u8, detail, chip);
+    const tail = if (show_detail and std.mem.startsWith(u8, detail, chip) and detail.len > chip.len) std.mem.trimStart(u8, detail[chip.len..], " \u{00B7}") else detail;
+    return std.fmt.bufPrint(out, "{s}{s}{s}{s}{s}", .{ chip, if (meta.len > 0) " \u{00B7} " else "", meta, if (show_detail and tail.len > 0) " \u{00B7} " else "", if (show_detail) tail else "" }) catch chip;
 }
 
 fn renderSearchResultContext(id: usize, rect: dvui.Rect.Physical, item: *const @import("resolver.zig").ResolvedItem) void {

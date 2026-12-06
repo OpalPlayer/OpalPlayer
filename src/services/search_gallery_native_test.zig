@@ -78,6 +78,51 @@ fn decodedFixtureTexture(bytes: []const u8) !dvui.Texture {
 var capture_time_base: i128 = 0;
 
 fn renderSize(width: u32, height: u32, rows: []const resolver.ResolvedItem, movies_only: bool) !void {
+    return renderQuery(width, height, rows, movies_only, "Arrival", "");
+}
+
+/// Episode search fixture: the show, the episode on disk and as a torrent,
+/// clips that mention it, and loose matches that only share words.
+fn episodeRows() ![]resolver.ResolvedItem {
+    const Spec = struct { source: resolver.SourceType, name: []const u8, kind: []const u8 = "", poster: bool = true, seeds: u16 = 0, year: u16 = 0 };
+    const specs = [_]Spec{
+        .{ .source = .tmdb, .name = "Breaking Bad", .kind = "tv", .year = 2008 },
+        .{ .source = .local, .name = "Breaking Bad S01E01 Pilot 2160p NF WEB-DL DDP5 1 H 265-XEBEC", .poster = false },
+        .{ .source = .torrent, .name = "Breaking.Bad.S01E01.720p.HDTV.x264-CTU", .poster = false, .seeds = 52 },
+        .{ .source = .youtube, .name = "Opening Scene | Breaking Bad (S01E01)" },
+        .{ .source = .youtube, .name = "Walter And Jesse's First Cook | Breaking Bad (S01E01)" },
+        .{ .source = .youtube, .name = "Breaking Bad Pilot: 23 Hidden Details" },
+        .{ .source = .tmdb, .name = "The Bad Guys: Breaking In", .kind = "tv", .year = 2025 },
+        .{ .source = .tmdb, .name = "Fixing Breaking Bad", .kind = "tv", .poster = false, .year = 2013 },
+        .{ .source = .tmdb, .name = "No Half Measures: Creating the Final Season of Breaking Bad", .kind = "movie", .year = 2013 },
+        .{ .source = .novels, .name = "After Breaking up With His Fiancee, the Bad Boy Returns" },
+        .{ .source = .novels, .name = "Breaking up, No Joke", .poster = false },
+        .{ .source = .novels, .name = "Breaking Off the Engagement" },
+    };
+    const rows = try alloc.alloc(resolver.ResolvedItem, specs.len);
+    for (rows, specs, 0..) |*row, spec, index| {
+        row.* = .{};
+        row.source = spec.source;
+        field(&row.name, &row.name_len, spec.name);
+        if (spec.kind.len > 0) {
+            field(&row.catalog_kind, &row.catalog_kind_len, spec.kind);
+            row.catalog_id = @intCast(20000 + index);
+        }
+        if (spec.poster) field(&row.poster_url, &row.poster_url_len, "fixture://offline-art");
+        if (spec.source == .local) field(&row.url, &row.url_len, "C:/Media/Breaking Bad S01E01 Pilot 2160p NF WEB-DL DDP5 1 H 265-XEBEC.mkv");
+        if (spec.source == .torrent) field(&row.url, &row.url_len, "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567");
+        if (spec.source == .youtube) field(&row.url, &row.url_len, "https://www.youtube.com/watch?v=fixture");
+        row.seeds = spec.seeds;
+        row.year = spec.year;
+        row.score = @intCast(index * 10);
+    }
+    // The file on disk ranks first, as the provider fan-out returned it.
+    rows[1].score = 0;
+    rows[0].score = 5;
+    return rows;
+}
+
+fn renderQuery(width: u32, height: u32, rows: []const resolver.ResolvedItem, movies_only: bool, query: []const u8, suffix: []const u8) !void {
     // Separate windows must not reuse a simulated frame timestamp: poster
     // uploads share a per-frame budget across the application.
     capture_time_base += 1_000_000_000;
@@ -89,14 +134,14 @@ fn renderSize(width: u32, height: u32, rows: []const resolver.ResolvedItem, movi
     const saved_scope = search.currentScope();
     defer search.setSearchScope(saved_scope);
     search.setSearchScope(.all);
-    search.setGalleryFixtureForTest(rows, "Arrival");
+    search.setGalleryFixtureForTest(rows, query);
     if (movies_only) search.setGalleryContentFilterForTest(.movies);
     // Parent-owned workers must finish before their GPU storage is destroyed.
     defer workers.beginShutdownAndDrain(800);
     const projection = try alloc.create(content.Projection);
     defer alloc.destroy(projection);
-    const indices = [_]usize{ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13 };
-    content.projectInto(rows, &indices, projection);
+    const all_indices = [_]usize{ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13 };
+    content.projectInto(rows, all_indices[0..rows.len], projection);
     var keyboard_focus_ok = true;
     for (0..if (movies_only) @as(usize, 6) else 4) |frame| {
         try window.begin(capture_time_base + @as(i128, @intCast(frame + 1)) * 16_666_667);
@@ -108,6 +153,8 @@ fn renderSize(width: u32, height: u32, rows: []const resolver.ResolvedItem, movi
         }
         if (frame == 0) {
             for (projection.groups[0..projection.count]) |group| {
+                // Rows without artwork keep their placeholder tile.
+                if (rows[group.representative].poster_url_len == 0) continue;
                 const texture = try fixtureTexture(group.representative);
                 search.setGalleryTextureForTest(group.identity, rows[group.representative].poster_url[0..rows[group.representative].poster_url_len], texture, texture.width, texture.height);
             }
@@ -150,7 +197,7 @@ fn renderSize(width: u32, height: u32, rows: []const resolver.ResolvedItem, movi
             try std.testing.expectEqual(@as(u32, @intFromFloat(rect.h)), std.mem.readInt(u32, encoded[20..24], .big));
             if (io.getenv("OPAL_GALLERY_CAPTURE_DIR")) |directory| {
                 try std.Io.Dir.cwd().createDirPath(io.io(), directory);
-                const name = try std.fmt.allocPrint(alloc, "gallery-{d}x{d}{s}.png", .{ width, height, if (movies_only and frame == 5) "-movies-scrolled" else if (movies_only) "-movies" else "" });
+                const name = try std.fmt.allocPrint(alloc, "gallery-{d}x{d}{s}{s}.png", .{ width, height, if (movies_only and frame == 5) "-movies-scrolled" else if (movies_only) "-movies" else "", suffix });
                 defer alloc.free(name);
                 const path = try std.fs.path.join(alloc, &.{ directory, name });
                 defer alloc.free(path);
@@ -159,6 +206,11 @@ fn renderSize(width: u32, height: u32, rows: []const resolver.ResolvedItem, movi
         }
         picture.deinit();
         picture_alive = false;
+        if (suffix.len > 0 and frame == 3) {
+            // Episode query: the show leads, and both episode files are its sources.
+            try std.testing.expectEqualStrings("Breaking Bad", search.galleryFeaturedNameForTest());
+            try std.testing.expectEqual(@as(usize, 2), search.galleryEpisodeRowsForTest());
+        }
         if (frame == (if (movies_only) @as(usize, 5) else 3)) {
             workers.beginShutdownAndDrain(800);
             search.shutdown();
@@ -249,6 +301,16 @@ test "Native Search gallery offline SDL pixel capture" {
             try renderSize(size[0], size[1], rows, movies_only);
             workers.finishShutdown();
         }
+    }
+}
+
+test "Native Search episode query leads with the show and folds loose matches" {
+    const rows = try episodeRows();
+    defer alloc.free(rows);
+    for ([_][2]u32{ .{ 1360, 1000 }, .{ 640, 800 } }) |size| {
+        workers.init();
+        try renderQuery(size[0], size[1], rows, false, "breaking bad s01e01", "-episode");
+        workers.finishShutdown();
     }
 }
 

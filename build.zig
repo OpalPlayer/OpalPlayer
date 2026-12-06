@@ -2909,6 +2909,16 @@ fn buildSupported(b: *std.Build) void {
     });
     test_step.dependOn(&b.addRunArtifact(test_search_meta_pure).step);
 
+    // Search intent: episode queries, release tags, title match strength.
+    const test_search_intent_pure = addBoundTest(b, .{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/services/search_intent_pure.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
+    });
+    test_step.dependOn(&b.addRunArtifact(test_search_intent_pure).step);
+
     // UI motion + type-scale math (easing, pulse, line-height).
     const test_theme_pure = addBoundTest(b, .{
         .root_module = b.createModule(.{
