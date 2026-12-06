@@ -23,9 +23,9 @@ Downloads · RSS · Plugins · Local AI · Voice control · Agent `
 
 </div>
 
-![Opal Search showing a selected movie and matching playback sources.](assets/releases/v0.9.9/movie-search.png)
+![The Comics tab with an icon beside each comic source.](assets/releases/v0.9.10/comic-sources.png)
 
-<sub>Choose a movie and see matching sources directly in Search. Native UI capture with staged data.</sub>
+<sub>Every comic source has its own icon in the Comics bar. Native UI capture with staged data.</sub>
 
 ## Why Opal
 

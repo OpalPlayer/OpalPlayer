@@ -8,7 +8,7 @@ const alloc = @import("../core/alloc.zig").allocator;
 const search = @import("../services/search.zig");
 const resolver = @import("../services/resolver.zig");
 const capture = @import("native_capture.zig");
-const Case = struct { name: []const u8, route: router.Route, tab: state.DrawerTab = .TMDB, settings: state.SettingsTab = .General, plugin: router.PluginTab = .sources, sidebar: ?bool = null, navigate_anime: bool = false, hover_sidebar: bool = false, fullscreen_comics: bool = false, toggle_sidebar: bool = false, ui_scale: f32 = 1, scope: ?search.scope_model.Scope = null, remove_scope: bool = false, clear_query: bool = false, clear_query_click: bool = false, submit_query: bool = false, navigate_movies: bool = false, nav_api: bool = false, ranking_fixture: bool = false, comic_reader: bool = false, novels_empty: bool = false, anime_episodes: bool = false, wallpaper_performance: bool = false, reading_mode: bool = false, continue_fixture: enum { empty, populated, hidden, filtered } = .empty };
+const Case = struct { name: []const u8, route: router.Route, tab: state.DrawerTab = .TMDB, settings: state.SettingsTab = .General, plugin: router.PluginTab = .sources, sidebar: ?bool = null, navigate_anime: bool = false, hover_sidebar: bool = false, fullscreen_comics: bool = false, toggle_sidebar: bool = false, ui_scale: f32 = 1, scope: ?search.scope_model.Scope = null, remove_scope: bool = false, clear_query: bool = false, clear_query_click: bool = false, submit_query: bool = false, navigate_movies: bool = false, nav_api: bool = false, ranking_fixture: bool = false, comic_reader: bool = false, comic_sources: bool = false, novels_empty: bool = false, anime_episodes: bool = false, wallpaper_performance: bool = false, reading_mode: bool = false, continue_fixture: enum { empty, populated, hidden, filtered } = .empty };
 var current: Case = undefined;
 var first_frame = true;
 var preset: theme.ThemePreset = .midnight;
@@ -58,6 +58,7 @@ fn setup() !void {
     state.app.settings_tab = current.settings;
     state.app.plugin_tab = current.plugin;
     @import("../services/plugins.zig").setSourceFixtureForTest(current.route == .plugins and current.plugin == .sources);
+    @import("../services/comics.zig").setAllSourcesFixtureForTest(current.comic_sources);
     state.app.config_loaded.store(current.route == .settings, .release);
     if (current.route == .history) {
         const history = @import("../player/watch_history.zig");
@@ -612,6 +613,7 @@ fn cleanup() void {
     @import("anime_images.zig").deinit();
     if (current.route == .history) @import("../player/watch_history.zig").count = 0;
     @import("../services/plugins.zig").setSourceFixtureForTest(false);
+    @import("../services/comics.zig").setAllSourcesFixtureForTest(false);
     state.app.comic.page_count = 0;
     state.app.comic.title_len = 0;
     @import("../services/rss.zig").setNativeFixtureForTest(false);
@@ -704,6 +706,7 @@ test "Native shell offline route pixel capture" {
         .{ .name = "wallpaper-gallery-motion", .route = .browse, .tab = .Wallpapers },
         .{ .name = "novels-empty", .route = .browse, .tab = .Novels, .novels_empty = true },
         .{ .name = "comic-reader", .route = .browse, .tab = .Comics, .comic_reader = true },
+        .{ .name = "comics-all-sources", .route = .browse, .tab = .Comics, .comic_sources = true },
     };
     const browse = [_]state.DrawerTab{ .TMDB, .YouTube, .Iptv, .Anime, .Podcasts, .Radio, .Music, .Comics, .Web, .RSS, .Jellyfin, .Plex, .Audiobooks, .Opds, .Novels, .Vndb, .Drama, .Wallpapers };
     for ([_][2]u32{ .{ 1360, 1000 }, .{ 640, 800 } }) |size| {

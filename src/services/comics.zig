@@ -2351,7 +2351,14 @@ pub fn copySearchSnapshot(out: []OwnedSearchRow) usize {
 pub const Source = enum(u8) { all, readallcomics, mangadex, heancms, mangathemesia, madara, suwayomi, weebcentral, comicbookplus, comicfury, xkcd, smbc, poorlydrawnlines, latestcomics, ysk, xoxo, imagecomics, globalcomix };
 var active_source = std.atomic.Value(Source).init(.all);
 
+var all_sources_fixture = false;
+pub fn setAllSourcesFixtureForTest(enabled: bool) void {
+    if (!@import("builtin").is_test) @compileError("Native fixture is test-only");
+    all_sources_fixture = enabled;
+}
+
 fn sourceAvailable(source: Source) bool {
+    if (@import("builtin").is_test and all_sources_fixture) return true;
     const source_config = @import("../core/source_config.zig");
     return switch (source) {
         .all, .mangadex => true,

@@ -12,6 +12,16 @@ match the tag exactly.
 
 ## Unreleased
 
+## v0.9.10 — 2026-12-06
+
+- **Pages that build their content with JavaScript.** On Apple silicon Macs, Opal ships a built-in Lightpanda renderer, on by default. When a Standard Ebooks or Wuxia novel listing comes back empty, Opal renders the page and reads it again. Turn it off under Settings → Network.
+- **Check a comic source.** Installed Madara and MangaThemesia sources have a health check in Plugins → Sources. It reports whether the listing loads, whether the site blocked the request, and whether JavaScript rendering recovers titles.
+- **Find comic sources at a glance.** Each source in the Comics bar has its own icon, and the web reader offers the same source list as the desktop app.
+- **More comics open.** MangaDex, LatestComics, GlobalComix, ComicBookPlus, Madara sites, ComicFury, XOXO and Image Comics load issues that previously failed. When an issue can't open, the reader says why, and age-gated issues link to the publisher.
+- **YouTube and torrent search.** Opal finds its managed yt-dlp when macOS launches it with a limited PATH and tells you when YouTube asks you to sign in. Knaben and Public Domain Torrents join the starter pack, and Prowlarr can search every enabled indexer.
+- **Close dead torrents.** Close Stream on a torrent with no peers now closes the player.
+- **New home on GitHub.** Opal, its plugins and the Opal Connect browser extension now live under the OpalPlayer organization. Updates and plugin installs follow the new addresses.
+
 ## v0.9.9 — 2026-12-04
 
 - **Desktop update verification.** Opal verifies downloads against the SHA-256 from the GitHub release response and uses the checksum file when that response has no digest. Verification errors identify whether the checksum, the file, or a mismatch blocked the update.

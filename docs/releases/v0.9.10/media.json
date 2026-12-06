@@ -1,0 +1,10 @@
+{
+  "tag": "v0.9.10",
+  "items": [
+    {
+      "path": "assets/releases/v0.9.10/comic-sources.png",
+      "alt": "The Comics tab with a scrollable source bar where each source, including MangaDex, Weeb Central and LatestComics, has its own icon.",
+      "caption": "Every comic source now has its own icon in the Comics bar. Native UI capture with staged catalog data."
+    }
+  ]
+}
