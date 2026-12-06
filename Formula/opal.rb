@@ -3,8 +3,8 @@ class Opal < Formula
   # needs a matching Homebrew mpv/FFmpeg and cannot be installed independently.
   desc "Pure-Zig desktop media browser and AI copilot"
   homepage "https://github.com/OpalPlayer/OpalPlayer"
-  url "https://github.com/OpalPlayer/OpalPlayer/releases/download/v0.8.7/Opal-0.8.7-macos-arm64.app.zip"
-  sha256 "055aeb52eeca077852b357e222e3c8675e30b32a6e2927a7c781513b0dc35e49"
+  url "https://github.com/OpalPlayer/OpalPlayer/releases/download/v0.9.10/Opal-0.9.10-macos-arm64.app.zip"
+  sha256 "e69f71e5882c40a02f9cdacccc3dbcde75a13a782d7d96c880b3641b8ad62cce"
   license "GPL-3.0-only"
 
   # The published binary is Apple-silicon only (GitHub retired the Intel runners).
