@@ -198,7 +198,9 @@ pub fn summaryThumb(shape: Shape) Size {
     };
 }
 
-/// Secondary line under a summary row's title: "2022 · Movie · ★ 8.4 · By".
+/// Secondary line under a summary row's title: 2022 · Movie · Rating 8.4 · By.
+/// The rating is a word, not a star: Noto Sans has no U+2605 and dvui has no
+/// per-glyph fallback, so a star renders as tofu.
 /// Unknown parts (year 0, rating 0, empty kind/author) are omitted.
 pub fn summaryMeta(out: []u8, year: u16, kind: []const u8, rating: f32, author: []const u8) []const u8 {
     var w: std.Io.Writer = .fixed(out);
@@ -213,7 +215,7 @@ pub fn summaryMeta(out: []u8, year: u16, kind: []const u8, rating: f32, author: 
         first = false;
     }
     if (rating > 0 and std.math.isFinite(rating)) {
-        w.print("{s}\u{2605} {d:.1}", .{ if (first) "" else sep, @min(rating, 10) }) catch return w.buffered();
+        w.print("{s}Rating {d:.1}", .{ if (first) "" else sep, @min(rating, 10) }) catch return w.buffered();
         first = false;
     }
     if (author.len > 0) w.print("{s}{s}", .{ if (first) "" else sep, author }) catch {};
@@ -223,7 +225,16 @@ pub fn summaryMeta(out: []u8, year: u16, kind: []const u8, rating: f32, author: 
 test "summary rows share one thumbnail width and list only known metadata" {
     try std.testing.expectEqual(summaryThumb(.portrait).w, summaryThumb(.square).w);
     var buf: [96]u8 = undefined;
-    try std.testing.expectEqualStrings("2022 \u{00B7} Movie \u{00B7} \u{2605} 8.4", summaryMeta(&buf, 2022, "Movie", 8.44, ""));
+    try std.testing.expectEqualStrings("2022 \u{00B7} Movie \u{00B7} Rating 8.4", summaryMeta(&buf, 2022, "Movie", 8.44, ""));
     try std.testing.expectEqualStrings("Music \u{00B7} Artist", summaryMeta(&buf, 0, "Music", 0, "Artist"));
     try std.testing.expectEqualStrings("", summaryMeta(&buf, 0, "", 0, ""));
+}
+
+test "summary metadata uses only glyphs the UI font has" {
+    // REGRESSION: the rating used U+2605 (black star), which Noto Sans lacks,
+    // so Search summary rows drew a tofu box before the score.
+    var buf: [96]u8 = undefined;
+    const line = summaryMeta(&buf, 2022, "Movie", 8.44, "Author");
+    var it = (try std.unicode.Utf8View.init(line)).iterator();
+    while (it.nextCodepoint()) |cp| try std.testing.expect(cp < 0x80 or cp == 0x00B7);
 }

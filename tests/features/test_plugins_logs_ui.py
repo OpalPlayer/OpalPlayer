@@ -27,16 +27,16 @@ def test_plugins_grouped_filter():
         # Production routes through the pure module (no drift).
         "render uses categories": "pp.ordered_categories" in pl and "pp.categoryOf(" in pl,
         "render uses matches": "pp.matches(" in pl,
-        # UI affordances: filter buffer, installed-only toggle, count summary.
-        "filter state": "src_filter_buf" in pl and "src_installed_only" in pl,
-        "count summary": "Installed ({d})" in pl and "installed" in pl,
+        # UI affordances: filter buffer, Installed/Available/All segment, counts.
+        "filter state": "src_filter_buf" in pl and "SourceState = enum { installed, available, all }" in pl,
+        "count summary": '"{s} {d}"' in pl and "stateSegment(.{ installed_count, source_count - installed_count, source_count })" in pl,
         "empty-filter message": "No sources match the filter." in pl,
     }
     missing = [k for k, v in checks.items() if not v]
     if missing:
         return "fail", "plugins page grouping/filter incomplete: " + ", ".join(missing)
     return "pass", ("plugins grouped by category with name/kind filter + "
-                    "installed-only toggle + count summary, routed through plugins_pure")
+                    "Installed/Available/All segment with counts, routed through plugins_pure")
 
 
 @test("Logs view compacts duplicates + shows source", "UI Standards")
