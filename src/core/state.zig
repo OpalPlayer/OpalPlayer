@@ -370,9 +370,11 @@ pub const AppState = struct {
     ui_scale_auto: bool = true,
     channel_previews: bool = true,
     reduce_motion: bool = false,
-    /// macOS: merge Opal's top bar into a transparent title bar (opt-in,
-    /// applied at launch — experimental until header clicks are verified).
-    unified_titlebar: bool = false,
+    /// macOS: merge Opal's top bar into a transparent title bar, traffic
+    /// lights at its left (applied at launch). The row's gaps drag the window
+    /// and its buttons stay clickable (titlebar.markNoDrag), matching the
+    /// integrated bar on Windows/Linux.
+    unified_titlebar: bool = true,
     // Set true once config.load() has run, so the first frame can safely
     // decide whether to apply the auto device scale (config load is async on
     // the init worker; without this the device scale could race the saved

@@ -224,6 +224,8 @@ fn hostWindowRect() dvui.Rect.Natural {
 }
 
 pub fn render() !void {
+    // Hand the finished frame's title-bar row to the window hit-test.
+    defer @import("titlebar.zig").publishHitRegions();
     if (@import("builtin").is_test) sidebar_toggle_rect = .{};
     // Player popovers and panels are route-bound. Leaving Now Playing must not
     // leave an invisible modal armed that reappears on the next visit or eats
@@ -237,7 +239,9 @@ pub fn render() !void {
 
     const live_width = @import("../core/scale_pure.zig").layoutUnits(hostWindowRect().w, state.app.ui_scale);
     const titlebar = @import("titlebar.zig");
-    const titlebar_in_flow = titlebar.active() and state.app.router.current != .player;
+    // The page shell carries the window controls in its own top row, so no
+    // separate strip takes height (titlebar.render is a no-op here).
+    const titlebar_in_flow = titlebar.active() and !titlebar.inlineControls() and state.app.router.current != .player;
     const live_height = @import("../core/scale_pure.zig").layoutUnits(
         @max(1, hostWindowRect().h - @as(f32, if (titlebar_in_flow) titlebar.HEIGHT else 0)),
         state.app.ui_scale,
@@ -355,9 +359,8 @@ pub fn render() !void {
                 .expand = .horizontal,
                 .gravity_y = 0.0,
             });
-            // On the Player route the custom Windows title strip belongs to
-            // this overlay as well, so the video extends behind all top chrome.
-            titlebar.render();
+            // The player's top row carries the window controls too, inside
+            // this overlay, so the video extends behind all top chrome.
             renderPlayerTopNav();
             player_top_chrome_rect = chrome_controls.data().borderRectScale().r;
             chrome_controls.deinit();
@@ -573,14 +576,26 @@ fn anyHasMedia() bool {
 fn renderTopNav(compact: bool, narrow: bool) void {
     const browser_toolbar = browserToolbarActive();
     if (browser_toolbar) @import("browser_tabs.zig").handleShortcuts();
-    var bar = dvui.box(@src(), .{ .dir = .horizontal }, .{
+    // This row is also the window's title bar (titlebar.inlineBand): window
+    // controls sit flush at its right edge (Windows/Linux) or the native
+    // traffic lights float over its left inset (macOS), and every gap drags,
+    // double-click maximizes and edge-drag snaps through the OS.
+    const titlebar = @import("titlebar.zig");
+    const inline_controls = titlebar.inlineControls();
+    var row = dvui.box(@src(), .{ .dir = .horizontal }, .{
         .expand = .horizontal,
-        .min_size_content = .{ .w = 0, .h = 36 },
         .background = true,
         .color_fill = @import("color_compat.zig").wrap(theme.colors.bg_app),
         .color_border = @import("color_compat.zig").wrap(theme.colors.border_subtle),
         .border = .{ .x = 0, .y = 0, .w = 0, .h = 1 },
-        .padding = .{ .x = theme.spacing.xs + mac_titlebar_inset / @max(0.1, state.app.ui_scale), .y = 3, .w = theme.spacing.xs, .h = 3 },
+    });
+    defer row.deinit();
+    if (titlebar.inlineBand()) titlebar.markBand(row.data().borderRectScale().r);
+    defer if (inline_controls) titlebar.renderInlineControls(false);
+    var bar = dvui.box(@src(), .{ .dir = .horizontal }, .{
+        .expand = .horizontal,
+        .min_size_content = .{ .w = 0, .h = 36 },
+        .padding = .{ .x = theme.spacing.xs + mac_titlebar_inset / @max(0.1, state.app.ui_scale), .y = 3, .w = if (inline_controls) theme.spacing.sm else theme.spacing.xs, .h = 3 },
     });
     defer bar.deinit();
 
@@ -592,7 +607,11 @@ fn renderTopNav(compact: bool, narrow: bool) void {
     if (!in_band and !phone) renderBrandAndToggle(browser_toolbar, compact);
     // Persistent navigation owns destinations; this row owns the single query.
     if (browser_toolbar) {
+        // The browser toolbar is dense (tabs + address); keep it all clickable.
+        var tb_group = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .gravity_y = 0.5 });
+        titlebar.markNoDrag(tb_group.data().borderRectScale().r);
         @import("browser_hub.zig").renderToolbar();
+        tb_group.deinit();
     } else {
         if (!compact) {
             if (chromeIconButton(@src(), icons.tvg.lucide.@"chevron-left", i18n.t(.common_back), false, state.app.router.canGoBack())) state.app.router.goBack();
@@ -600,11 +619,14 @@ fn renderTopNav(compact: bool, narrow: bool) void {
         }
         omnibox(narrow);
     }
+    var trailing = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_y = 0.5 });
+    titlebar.markNoDrag(trailing.data().borderRectScale().r);
     if (state.app.router.current == .search) search_mod.renderShellSearchControls(compact);
     if (!compact and anyHasMedia()) {
         if (chromeIconButton(@src(), icons.tvg.lucide.play, "Now playing", false, true)) state.app.router.navigate(.player);
     }
     if (!in_band) renderProfileAndMore(compact);
+    trailing.deinit();
 }
 
 /// iOS cutout strip: brand + sidebar toggle left of the Dynamic Island,
@@ -730,16 +752,29 @@ fn renderProfileAndMore(compact: bool) void {
 /// browsing shell; repeating all of them over a film creates a wall of icons.
 fn renderPlayerTopNav() void {
     const titlebar_inset = mac_titlebar_inset / @max(0.1, state.app.ui_scale);
+    // Same single-row title bar as browsing: controls flush right over the
+    // video, gaps drag the window. It fades with the rest of the chrome.
+    const titlebar = @import("titlebar.zig");
+    const inline_controls = titlebar.inlineControls();
+    var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
+    defer row.deinit();
+    if (titlebar.inlineBand()) titlebar.markBand(row.data().borderRectScale().r);
+    defer if (inline_controls) titlebar.renderInlineControls(true);
     var bar = dvui.box(@src(), .{ .dir = .horizontal }, .{
         .expand = .horizontal,
         .min_size_content = .{ .w = 0, .h = 30 },
-        .padding = .{ .x = theme.spacing.md + titlebar_inset, .y = 1, .w = theme.spacing.md, .h = 1 },
+        .padding = .{ .x = theme.spacing.md + titlebar_inset, .y = 1, .w = if (inline_controls) theme.spacing.sm else theme.spacing.md, .h = 1 },
     });
     defer bar.deinit();
 
-    if (components.iconButtonOverlay(@src(), icons.tvg.lucide.@"chevron-left", i18n.t(.common_back), false, true)) {
-        if (state.app.router.canGoBack()) state.app.router.goBack() else state.app.router.navigate(.home);
-        dvui.refresh(null, @src(), null);
+    {
+        var back = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_y = 0.5 });
+        defer back.deinit();
+        titlebar.markNoDrag(back.data().borderRectScale().r);
+        if (components.iconButtonOverlay(@src(), icons.tvg.lucide.@"chevron-left", i18n.t(.common_back), false, true)) {
+            if (state.app.router.canGoBack()) state.app.router.goBack() else state.app.router.navigate(.home);
+            dvui.refresh(null, @src(), null);
+        }
     }
 
     if (state.app.active_player_idx < state.app.players.items.len) {
@@ -759,6 +794,9 @@ fn renderPlayerTopNav() void {
 
     var spacer = dvui.box(@src(), .{}, .{ .expand = .horizontal });
     spacer.deinit();
+    var trailing = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_y = 0.5 });
+    defer trailing.deinit();
+    titlebar.markNoDrag(trailing.data().borderRectScale().r);
     if (state.app.active_player_idx < state.app.players.items.len) {
         const p = state.app.players.items[state.app.active_player_idx];
         // The transport footer is intentionally absent before the first frame,
@@ -799,9 +837,12 @@ fn chromeIconButton(src: std.builtin.SourceLocation, icon: []const u8, tooltip: 
     };
     if (!enabled) {
         dvui.icon(src, tooltip, icon, .{}, opts);
+        @import("titlebar.zig").markNoDrag(data.borderRectScale().r);
         return false;
     }
     const clicked = dvui.buttonIcon(src, tooltip, icon, .{}, .{}, opts);
+    // Chrome buttons live in the title-bar row: keep them out of the drag band.
+    @import("titlebar.zig").markNoDrag(data.borderRectScale().r);
     if (@import("builtin").is_test and std.mem.eql(u8, tooltip, "Clear search")) query_clear_bounds = data.borderRectScale().r;
     if (@import("builtin").is_test and (std.mem.eql(u8, tooltip, "Expand sidebar") or std.mem.eql(u8, tooltip, "Collapse sidebar"))) sidebar_toggle_rect = data.borderRectScale().r;
     components.tip(src, data, tooltip);
@@ -999,9 +1040,30 @@ fn omnibox(narrow: bool) void {
         "Search all content…"
     else
         "Search all content or paste a link…";
+    // When the row doubles as the title bar, cap and centre the field so the
+    // window always keeps empty row on both sides to grab (browser-style).
+    // dvui packs a horizontal box left to right, so centring a capped field
+    // takes a flexible spacer on each side around a fixed-width field.
+    // Narrow windows keep the full-width field: a scope chip ("Movies & TV ×")
+    // inside a small capped field would leave the text box no room, and the
+    // logo still drags the window there.
+    const titlebar = @import("titlebar.zig");
+    const layout_w = @import("../core/scale_pure.zig").layoutUnits(dvui.windowRect().w, state.app.ui_scale);
+    const capped = titlebar.inlineBand() and layout_w >= 1000;
+    // ~560 units hold brand, nav, trailing actions and window controls.
+    const field_w: f32 = std.math.clamp(layout_w - 560, 440, 720);
+    if (capped) {
+        var lead = dvui.box(@src(), .{}, .{ .expand = .horizontal, .min_size_content = .{ .w = theme.spacing.lg, .h = 0 } });
+        lead.deinit();
+    }
+    defer if (capped) {
+        var tail = dvui.box(@src(), .{}, .{ .expand = .horizontal, .min_size_content = .{ .w = theme.spacing.lg, .h = 0 } });
+        tail.deinit();
+    };
     var field = dvui.box(@src(), .{ .dir = .horizontal }, .{
-        .expand = .horizontal,
-        .min_size_content = .{ .w = 80, .h = 30 },
+        .expand = if (capped) .none else .horizontal,
+        .min_size_content = .{ .w = if (capped) field_w else 80, .h = 30 },
+        .max_size_content = .{ .w = if (capped) field_w else std.math.floatMax(f32), .h = std.math.floatMax(f32) },
         .background = true,
         .color_fill = @import("color_compat.zig").wrap(theme.colors.bg_elevated),
         .color_border = @import("color_compat.zig").wrap(if (query_was_focused) theme.colors.focus_ring else theme.colors.border_subtle),
@@ -1011,6 +1073,7 @@ fn omnibox(narrow: bool) void {
         .gravity_y = 0.5,
     });
     defer field.deinit();
+    titlebar.markNoDrag(field.data().borderRectScale().r);
     scopeChip();
     var te = dvui.textEntry(@src(), .{
         .text = .{ .buffer = &state.app.magnet_buf },
@@ -2170,7 +2233,10 @@ fn pluginSubTabs() void {
 pub fn pluginTabControls() void {
     var items: [router.PLUGIN_TABS.len]page_controls.Item = undefined;
     for (router.PLUGIN_TABS, &items) |tab, *item| item.* = .{ .id = @backingInt(tab), .label = router.pluginTabLabel(tab), .icon = pluginTabIcon(tab) };
-    if (page_controls.renderMenu(@src(), .{ .items = &items, .selected = @backingInt(state.app.plugin_tab) }, true)) |id| state.app.plugin_tab = @fromBackingInt(@intCast(id));
+    // Labelled tabs whenever there is room; icon-only (with tooltips) on
+    // narrow windows, where the page's search and actions need the width.
+    const compact = @import("../core/scale_pure.zig").layoutUnits(dvui.windowRect().w, state.app.ui_scale) < 1000;
+    if (page_controls.renderMenu(@src(), .{ .items = &items, .selected = @backingInt(state.app.plugin_tab) }, compact)) |id| state.app.plugin_tab = @fromBackingInt(@intCast(id));
 }
 
 fn pluginTabIcon(t: router.PluginTab) []const u8 {

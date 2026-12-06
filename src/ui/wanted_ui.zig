@@ -173,7 +173,22 @@ pub fn render() void {
     }
 }
 
-/// One aligned row: title (expands, ellipsised) | status pill | icon actions.
+/// One slot of the Wanted action column: components.iconButton's footprint
+/// (4 margin + 6 padding + 20 glyph per side).
+const ACTION_SLOT_W: f32 = 40;
+/// Screen rect of each row's Remove slot, for the native alignment check.
+pub var test_remove_rects: [MAX_ROWS]dvui.Rect.Physical = @splat(.{});
+
+fn actionSlot(n: usize) *dvui.BoxWidget {
+    return dvui.box(@src(), .{}, .{
+        .id_extra = n,
+        .gravity_y = 0.5,
+        .min_size_content = .{ .w = ACTION_SLOT_W, .h = 0 },
+        .max_size_content = .{ .w = ACTION_SLOT_W, .h = std.math.floatMax(f32) },
+    });
+}
+
+/// One aligned row: title (expands, clipped) | status pill | fixed icon actions.
 fn renderRow(i: usize) void {
     const r = &rows[i];
     var item = dvui.box(@src(), .{ .dir = .vertical }, .{
@@ -190,25 +205,12 @@ fn renderRow(i: usize) void {
         var line = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = 91100 + i, .expand = .horizontal });
         defer line.deinit();
 
-        var fit: [96]u8 = undefined;
-        const title_shown = pure.fitTitle(&fit, r.title[0..r.title_len], 56);
-        var name: [160]u8 = undefined;
-        const label = switch (r.kind) {
-            .episode => std.fmt.bufPrint(&name, "{s}  S{d:0>2}E{d:0>2}", .{ title_shown, r.season, r.episode }) catch title_shown,
-            .movie => if (r.year > 0)
-                std.fmt.bufPrint(&name, "{s}  ({d})", .{ title_shown, r.year }) catch title_shown
-            else
-                title_shown,
-        };
-        _ = dvui.label(@src(), "{s}", .{label}, .{
-            .id_extra = 91200 + i,
-            .expand = .horizontal,
-            .gravity_y = 0.5,
-            .color_text = @import("color_compat.zig").wrap(if (pure.isDone(r.status)) theme.colors.text_secondary else theme.colors.text_primary),
-        });
-
+        // Laid out right-to-left: the fixed action column claims the right
+        // edge first, then the status pill, and the title gets what is left —
+        // so a long title can never squeeze the actions on narrow windows.
+        renderRowActions(r, i);
         {
-            var pill_box = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = 91300 + i, .gravity_y = 0.5, .margin = .{ .x = theme.spacing.sm, .y = 0, .w = theme.spacing.sm, .h = 0 } });
+            var pill_box = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = 91300 + i, .gravity_x = 1.0, .gravity_y = 0.5, .margin = .{ .x = theme.spacing.sm, .y = 0, .w = theme.spacing.sm, .h = 0 } });
             defer pill_box.deinit();
             var st: [48]u8 = undefined;
             const text = pure.statusText(&st, r.status, r.attempts);
@@ -219,13 +221,52 @@ fn renderRow(i: usize) void {
             }
         }
 
-        // Fixed-width action column so every row's icons line up.
-        var actions = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = 91400 + i, .gravity_y = 0.5, .min_size_content = .{ .w = 96, .h = 0 } });
-        defer actions.deinit();
+        var fit: [96]u8 = undefined;
+        const title_shown = pure.fitTitle(&fit, r.title[0..r.title_len], 56);
+        var name: [160]u8 = undefined;
+        const label = switch (r.kind) {
+            .episode => std.fmt.bufPrint(&name, "{s}  S{d:0>2}E{d:0>2}", .{ title_shown, r.season, r.episode }) catch title_shown,
+            .movie => if (r.year > 0)
+                std.fmt.bufPrint(&name, "{s}  ({d})", .{ title_shown, r.year }) catch title_shown
+            else
+                title_shown,
+        };
+        var title_wd: dvui.WidgetData = undefined;
+        _ = dvui.label(@src(), "{s}", .{label}, .{
+            .id_extra = 91200 + i,
+            .data_out = &title_wd,
+            .expand = .horizontal,
+            .gravity_y = 0.5,
+            .color_text = @import("color_compat.zig").wrap(if (pure.isDone(r.status)) theme.colors.text_secondary else theme.colors.text_primary),
+        });
+        components.tipId(@src(), title_wd, r.title[0..r.title_len], i);
+    }
+    renderRowExtras(r, i);
+}
+
+/// Fixed action column of three fixed slots (search | pause/resume | remove),
+/// pinned to the row's right edge. An absent action leaves its slot empty
+/// instead of collapsing, so ✕ sits at the same x on every row.
+fn renderRowActions(r: *const wanted.Row, i: usize) void {
+    var actions = dvui.box(@src(), .{ .dir = .horizontal }, .{
+        .id_extra = 91400 + i,
+        .gravity_x = 1.0,
+        .gravity_y = 0.5,
+        .min_size_content = .{ .w = 3 * ACTION_SLOT_W, .h = 0 },
+        .max_size_content = .{ .w = 3 * ACTION_SLOT_W, .h = std.math.floatMax(f32) },
+    });
+    defer actions.deinit();
+    {
+        var slot = actionSlot(0);
+        defer slot.deinit();
         if (r.status == .wanted and components.iconButton(@src(), icons.tvg.lucide.search, "Search now", false)) {
             _ = wanted.checkNow(r.id);
             dirty = true;
         }
+    }
+    {
+        var slot = actionSlot(1);
+        defer slot.deinit();
         if (r.status == .wanted and components.iconButton(@src(), icons.tvg.lucide.pause, "Pause", false)) {
             _ = wanted.pause(r.id);
             dirty = true;
@@ -234,11 +275,20 @@ fn renderRow(i: usize) void {
             _ = wanted.resume_(r.id);
             dirty = true;
         }
+    }
+    {
+        var slot = actionSlot(2);
+        defer slot.deinit();
         if (components.iconButton(@src(), icons.tvg.lucide.x, "Remove from Wanted", false)) {
             _ = wanted.remove(r.id);
             dirty = true;
         }
+        if (@import("builtin").is_test and i < test_remove_rects.len) test_remove_rects[i] = slot.data().rectScale().r;
     }
+}
+
+/// Second lines under a Wanted row: the picked release, alternate titles.
+fn renderRowExtras(r: *const wanted.Row, i: usize) void {
     if (r.status == .downloading and r.picked_len > 0) {
         var pk: [96]u8 = undefined;
         var small = dvui.themeGet().font_body;

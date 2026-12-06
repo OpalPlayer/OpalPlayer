@@ -2205,11 +2205,30 @@ fn renderContentGallery(pending: *?ResultAction) void {
     }
 }
 
+/// Singular type label for a summary row's secondary line.
+fn summaryKind(category: search_content.Category) []const u8 {
+    return switch (category) {
+        .movies => "Movie",
+        .shows => "Show",
+        .anime => "Anime",
+        .comics => "Comic",
+        .books => "Book",
+        .music => "Music",
+        .podcasts => "Podcast",
+        .radio => "Radio",
+        .live_tv => "Live TV",
+        .visual_novels => "Visual novel",
+        .videos => "Video",
+        .releases => "Release",
+    };
+}
+
 // Sparse categories retain artwork and a clear action without a full-height shelf.
 fn renderGallerySummary(group: *const search_content.Group, width: f32) void {
     const item = &view_cache.rows.?[group.representative];
     const key: usize = @truncate(group.identity);
-    const size = if (galleryShape(group.category) == .portrait) gallery_layout.Size{ .w = 52, .h = 78 } else gallery_layout.Size{ .w = 64, .h = 64 };
+    // One thumbnail width for every category so the titles share a left edge.
+    const size = gallery_layout.summaryThumb(galleryShape(group.category));
     var row = dvui.box(@src(), .{ .dir = .horizontal }, .{
         .id_extra = key,
         .expand = .horizontal,
@@ -2230,7 +2249,11 @@ fn renderGallerySummary(group: *const search_content.Group, width: f32) void {
         .color_text = .{ .color = theme.colors.text_primary },
         .expand = .horizontal,
     });
-    if (item.author_len > 0) searchRowLine(key +% 2, safeUtf8(item.author[0..item.author_len]), font.withSize(theme.font_size.small), text_width, theme.colors.text_secondary);
+    {
+        var meta_buf: [256]u8 = undefined;
+        const meta = gallery_layout.summaryMeta(&meta_buf, item.year, summaryKind(group.category), item.rating, safeUtf8(item.author[0..item.author_len]));
+        if (meta.len > 0) searchRowLine(key +% 2, safeUtf8(meta), dvui.themeGet().font_body.withSize(theme.font_size.small), text_width, theme.colors.text_secondary);
+    }
     copy.deinit();
     if (components.actionButton(@src(), "Details", .secondary, key +% 3)) {
         gallery_selection = group.identity;

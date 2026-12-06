@@ -119,16 +119,19 @@ pub var search_buf: [256]u8 = std.mem.zeroes([256]u8);
 // Source-catalog filter state (the "so many sources" upgrade). Grouped by
 // category with a name/kind search + installed-only toggle — see plugins_pure.
 var src_filter_buf: [64]u8 = std.mem.zeroes([64]u8);
-var src_installed_only: bool = false;
+const SourceState = enum { installed, available, all };
+var src_state: SourceState = .all;
 var src_category: ?@import("plugins_pure.zig").Category = null;
 var source_fixture = false;
 var source_name_rects: [source_repo.MAX]dvui.Rect.Physical = undefined;
 var source_meta_rects: [source_repo.MAX]dvui.Rect.Physical = undefined;
+var source_action_rects: [source_repo.MAX]dvui.Rect.Physical = undefined;
+var source_card_rects: [source_repo.MAX]dvui.Rect.Physical = undefined;
 var source_rect_count: usize = 0;
 /// Direct access from a content page must clear old search/installed filters.
 pub fn openSources(category: @import("plugins_pure.zig").Category) void {
     src_category = category;
-    src_installed_only = false;
+    src_state = .all;
     @memset(&src_filter_buf, 0);
     state.app.plugin_tab = .sources;
     state.navigateToTabNow(.Plugins);
@@ -138,7 +141,7 @@ pub fn setSourceFixtureForTest(enabled: bool) void {
     if (!@import("builtin").is_test) @compileError("test only");
     source_fixture = enabled;
     src_category = null;
-    src_installed_only = false;
+    src_state = .all;
     @memset(&src_filter_buf, 0);
 }
 pub fn verifySourceLayoutForTest() !void {
@@ -147,6 +150,18 @@ pub fn verifySourceLayoutForTest() !void {
     for (source_name_rects[0..source_rect_count], source_meta_rects[0..source_rect_count]) |name, meta| {
         try std.testing.expect(name.h > 0 and meta.h > 0);
         try std.testing.expect(name.y + name.h <= meta.y + 1);
+    }
+    // Fixed action slot: every primary action (Install / Remove) has the same
+    // width and the same inset from its card's right edge, and sits fully
+    // inside the card. The old layout let a long name plus a Configure gear
+    // squeeze Jackett's Install button down to a clipped ".".
+    const first_action = source_action_rects[0];
+    const first_card = source_card_rects[0];
+    const inset = (first_card.x + first_card.w) - (first_action.x + first_action.w);
+    for (source_action_rects[0..source_rect_count], source_card_rects[0..source_rect_count]) |action, card| {
+        try std.testing.expect(action.w > 0 and @abs(action.w - first_action.w) < 1);
+        try std.testing.expect(@abs((card.x + card.w) - (action.x + action.w) - inset) < 1);
+        try std.testing.expect(action.x >= card.x and action.x + action.w <= card.x + card.w);
     }
 }
 var source_catalog: [source_repo.MAX]source_repo.Plugin = undefined;
@@ -1512,56 +1527,65 @@ fn renderSourcePlugins() void {
     if (@import("builtin").is_test) source_rect_count = 0;
 
     const operation = pr.installStatus();
+    const busy = operation.stage == .fetching or operation.stage == .writing;
+    const filters = @import("../ui/browse_filters.zig");
+    // Row 1: page navigation, search, catalog actions (right-aligned).
     {
-        const filters = @import("../ui/browse_filters.zig");
         var toolbar = filters.begin(@src());
         defer toolbar.deinit();
         @import("../ui/shell.zig").pluginTabControls();
-        var te = dvui.textEntry(@src(), .{ .text = .{ .buffer = &src_filter_buf }, .placeholder = "Find a source…" }, .{
-            .min_size_content = .{ .w = 155, .h = 18 },
-            .max_size_content = .{ .w = 155, .h = std.math.floatMax(f32) },
-            .padding = dvui.Rect.all(4),
-            .font = dvui.themeGet().font_body.withSize(13),
-            .color_fill = .{ .color = theme.colors.bg_elevated },
-            .color_text = .{ .color = theme.colors.text_primary },
-            .corners = theme.dims.rad_sm,
-            .gravity_y = 0.5,
-        });
-        te.deinit();
-        var installed_buf: [48]u8 = undefined;
-        if (filters.item(@src(), .{ .id = 9055, .label = std.fmt.bufPrint(&installed_buf, "Installed ({d})", .{installed_count}) catch "Installed", .icon = icons.tvg.lucide.@"circle-check", .presentation = .icon, .active = src_installed_only })) src_installed_only = !src_installed_only;
-        if (filters.item(@src(), .{ .id = 83000, .label = "All", .presentation = .label, .active = src_category == null })) src_category = null;
-        for (pp.ordered_categories) |category| {
-            var present = false;
-            for (source_catalog[0..source_count]) |*plugin| if (pp.categoryOf(plugin.kindSlice()) == category) {
-                present = true;
-                break;
-            };
-            const glyph = switch (category) {
-                .torrent => icons.tvg.lucide.magnet,
-                .stremio => icons.tvg.lucide.play,
-                .anime => icons.tvg.lucide.tv,
-                .comics => icons.tvg.lucide.@"book-open",
-                .novels => icons.tvg.lucide.book,
-                .metadata => icons.tvg.lucide.database,
-                .other => icons.tvg.lucide.puzzle,
-            };
-            if (present and filters.item(@src(), .{ .id = 83001 + @as(usize, @backingInt(category)), .label = category.label(), .icon = glyph, .active = src_category == category })) src_category = category;
-        }
+        filters.divider(@src(), 83090);
+        _ = components.toolbarSearch(@src(), &src_filter_buf, "Find a source…", 220);
+
+        var trailing = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_x = 1.0, .gravity_y = 0.5 });
+        defer trailing.deinit();
         const catalog_state = pr.status.load(.acquire);
         if (catalog_state == .fetching) dvui.spinner(@src(), .{ .min_size_content = theme.iconSize(.sm), .gravity_y = 0.5 });
-        if (components.iconButton(@src(), icons.tvg.lucide.@"refresh-cw", if (catalog_state == .err) "Refresh failed · saved catalog shown · retry" else "Refresh catalog", false)) _ = pr.refresh();
         if (catalog_state == .err and components.iconButton(@src(), icons.tvg.lucide.@"circle-alert", "Refresh failed · view logs", false)) state.navigateToTab(.Logs);
         if (operation.stage != .idle) {
             var status_buf: [180]u8 = undefined;
             const message = std.fmt.bufPrint(&status_buf, "{s}: {s} · view logs", .{ operation.idSlice(), @tagName(operation.stage) }) catch "Source operation · view logs";
             if (components.iconButton(@src(), if (operation.stage == .failed) icons.tvg.lucide.@"circle-alert" else icons.tvg.lucide.@"circle-check", message, operation.stage == .installed)) state.navigateToTab(.Logs);
         }
+        if (components.iconButton(@src(), icons.tvg.lucide.@"refresh-cw", if (catalog_state == .err) "Refresh failed · saved catalog shown · retry" else "Refresh catalog", false)) _ = pr.refresh();
         if (components.iconButton(@src(), icons.tvg.lucide.settings, "Advanced repositories", Advanced.open)) Advanced.open = !Advanced.open;
     }
     if (source_count == 0) {
         dvui.labelNoFmt(@src(), "No sources available", .{}, .{ .color_text = .{ .color = theme.colors.text_tertiary } });
         return;
+    }
+    // Row 2: install state (segmented, with counts) + labelled category chips.
+    {
+        // Flexbox so chips wrap instead of clipping on narrow windows.
+        var row = dvui.flexbox(@src(), .{ .justify_content = .start }, .{ .expand = .horizontal, .padding = .{ .x = 6, .y = 6, .w = 6, .h = 2 } });
+        defer row.deinit();
+        stateSegment(.{ installed_count, source_count - installed_count, source_count });
+        filters.divider(@src(), 83091);
+
+        var present: [pp.ordered_categories.len]bool = @splat(false);
+        const font = dvui.themeGet().font_body;
+        // Icon + word costs: 6px padding each side, 6px icon gap, 2px margin.
+        var chips_w: f32 = font.textSize("All types").w + 14;
+        for (pp.ordered_categories, 0..) |category, ci| {
+            for (source_catalog[0..source_count]) |*plugin| if (pp.categoryOf(plugin.kindSlice()) == category) {
+                present[ci] = true;
+                break;
+            };
+            if (present[ci]) chips_w += font.textSize(categoryShort(category)).w + theme.iconSize(.sm).w + 20;
+        }
+        // Labels when they fit; icon-only (with tooltips) on narrow windows.
+        const labelled = row.data().contentRect().w - stateSegmentWidth(font, .{ installed_count, source_count - installed_count, source_count }) - 20 >= chips_w;
+        if (filters.item(@src(), .{ .id = 83000, .label = "All types", .presentation = .label, .active = src_category == null })) src_category = null;
+        for (pp.ordered_categories, 0..) |category, ci| {
+            if (!present[ci]) continue;
+            if (filters.item(@src(), .{
+                .id = 83001 + @as(usize, @backingInt(category)),
+                .label = if (labelled) categoryShort(category) else category.label(),
+                .icon = categoryGlyph(category),
+                .presentation = if (labelled) .icon_label else .icon,
+                .active = src_category == category,
+            })) src_category = category;
+        }
     }
 
     if (Advanced.open) {
@@ -1583,7 +1607,7 @@ fn renderSourcePlugins() void {
         var cat_matches: usize = 0;
         for (source_catalog[0..source_count], 0..) |*p, i| {
             if (pp.categoryOf(p.kindSlice()) != cat) continue;
-            if (pp.matches(p.nameSlice(), p.kindSlice(), query, src_installed_only, installed_flags[i])) cat_matches += 1;
+            if (sourceVisible(p, query, installed_flags[i])) cat_matches += 1;
         }
         if (cat_matches == 0) continue;
 
@@ -1599,96 +1623,242 @@ fn renderSourcePlugins() void {
         defer grid.deinit();
         const width = @max(240, grid.data().contentRect().w);
         const columns = @max(1, @min(3, @floor(width / 300)));
-        const card_width = @max(210, width / columns - 30);
+        const card_width = @max(260, width / columns - 30);
         for (source_catalog[0..source_count], 0..) |*p, i| {
             if (pp.categoryOf(p.kindSlice()) != cat) continue;
             const installed = installed_flags[i];
-            if (!pp.matches(p.nameSlice(), p.kindSlice(), query, src_installed_only, installed)) continue;
-            var rowb = dvui.box(@src(), .{ .dir = .horizontal }, .{
-                .id_extra = i + 81000,
-                .min_size_content = .{ .w = card_width, .h = 48 },
-                .max_size_content = .{ .w = card_width, .h = std.math.floatMax(f32) },
-                .padding = dvui.Rect.all(10),
-                .margin = dvui.Rect.all(4),
-                .background = true,
-                .color_fill = .{ .color = theme.colors.bg_surface },
-                .border = dvui.Rect.all(1),
-                .color_border = .{ .color = if (installed) theme.colors.accent.opacity(0.25) else theme.colors.border_subtle },
-                .corners = theme.dims.rad_md,
-            });
-            defer rowb.deinit();
-            const comic_health = @import("comic_source_health.zig");
-            const listing = if (installed) blk: {
-                const framework = comic_health.frameworkFor(p.idSlice()) orelse break :blk null;
-                break :blk comic_health.installedListing(framework);
-            } else null;
-            const glyph = switch (cat) {
-                .torrent => icons.tvg.lucide.magnet,
-                .stremio => icons.tvg.lucide.play,
-                .anime => icons.tvg.lucide.tv,
-                .comics => icons.tvg.lucide.@"book-open",
-                .novels => icons.tvg.lucide.book,
-                .metadata => icons.tvg.lucide.database,
-                .other => icons.tvg.lucide.puzzle,
-            };
-            dvui.icon(@src(), "", if (brands.forName(p.nameSlice())) |brand| brands.icon(brand) else glyph, .{}, .{ .min_size_content = theme.iconSize(.sm), .color_text = .{ .color = if (installed) theme.colors.accent else theme.colors.text_secondary }, .gravity_y = 0.5, .margin = .{ .w = 10 } });
-            const identity_width = card_width - if (listing != null) @as(f32, 136) else 100;
-            var identity = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .gravity_y = 0.5, .max_size_content = .{ .w = identity_width, .h = std.math.floatMax(f32) } });
-            var name_wd: dvui.WidgetData = undefined;
-            dvui.labelNoFmt(@src(), p.nameSlice(), .{}, .{ .data_out = &name_wd, .color_text = .{ .color = theme.colors.text_primary }, .padding = dvui.Rect.all(0), .expand = .horizontal });
-            const health = @import("source_request.zig").snapshot(p.idSlice());
-            const listing_report = if (listing) |*target| comic_health.snapshot(target) else null;
-            const status_label = if (!installed) "Available" else switch (health.state) {
-                .unchecked => "Installed",
-                .fetching => "Checking…",
-                .unavailable => "Unavailable",
-                .cancelled => "Search cancelled",
-                .available => if (health.cached) "Ready · cached" else if (health.fallback) "Ready · backup" else "Ready",
-            };
-            var meta_buf: [96]u8 = undefined;
-            const meta = if (p.version_len > 0) std.fmt.bufPrint(&meta_buf, "{s} · v{s}", .{ status_label, p.version[0..p.version_len] }) catch status_label else status_label;
-            var meta_wd: dvui.WidgetData = undefined;
-            dvui.labelNoFmt(@src(), meta, .{}, .{ .data_out = &meta_wd, .color_text = .{ .color = if (installed and health.state == .unavailable) theme.colors.warning else theme.colors.text_tertiary }, .padding = .{ .y = 5 }, .font = dvui.themeGet().font_body.withSize(11), .expand = .horizontal });
-            if (listing_report) |report| {
-                var message_buf: [96]u8 = undefined;
-                var message = dvui.textLayout(@src(), .{}, .{
-                    .expand = .horizontal,
-                    .font = dvui.themeGet().font_body.withSize(11),
-                    .color_text = .{ .color = theme.colors.text_secondary },
-                });
-                message.addText(report.label(&message_buf), .{});
-                message.deinit();
-            }
-            if (@import("builtin").is_test and source_rect_count < source_name_rects.len) {
-                source_name_rects[source_rect_count] = name_wd.borderRectScale().r;
-                source_meta_rects[source_rect_count] = meta_wd.borderRectScale().r;
-                source_rect_count += 1;
-            }
-            identity.deinit();
-            if (listing) |target| {
-                const checking = listing_report != null and listing_report.? == .checking;
-                if (components.iconButtonEx(@src(), icons.tvg.lucide.activity, "Check source health", false, !checking)) {
-                    comic_health.start(target);
-                    state.wakeUi();
-                }
-            }
-            if (std.mem.eql(u8, p.idSlice(), "jackett")) {
-                if (components.iconButton(@src(), icons.tvg.lucide.settings, "Set up Jackett", false)) @import("jackett_server.zig").openConnection();
-            }
-            if (!(operation.stage == .fetching or operation.stage == .writing)) {
-                const clicked = if (installed)
-                    components.iconButton(@src(), icons.tvg.lucide.@"trash-2", "Uninstall source", false)
-                else
-                    components.actionButton(@src(), "Install", .secondary, i + 81400);
-                if (clicked) _ = pr.apply(if (installed) .uninstall else .install, p.idSlice());
-            }
+            if (!sourceVisible(p, query, installed)) continue;
+            renderSourceCard(p, i, cat, installed, card_width, busy, operation.idSlice());
             shown_total += 1;
         }
     }
 
     // A non-empty catalog filtered down to nothing → tell the user why.
     if (shown_total == 0) {
-        _ = dvui.label(@src(), "No sources match the filter.", .{}, .{ .color_text = .{ .color = theme.colors.text_tertiary }, .margin = .{ .x = 0, .y = 6, .w = 0, .h = 0 } });
+        const why = if (src_state == .installed and installed_count == 0)
+            "No sources installed yet. Pick one from Available."
+        else if (src_state == .available and installed_count == source_count)
+            "Every source is already installed."
+        else
+            "No sources match the filter.";
+        dvui.labelNoFmt(@src(), why, .{}, .{ .color_text = .{ .color = theme.colors.text_tertiary }, .margin = .{ .x = 4, .y = 6, .w = 0, .h = 0 } });
+    }
+}
+
+fn sourceVisible(p: *const source_repo.Plugin, query: []const u8, installed: bool) bool {
+    const pp = @import("plugins_pure.zig");
+    const state_ok = switch (src_state) {
+        .all => true,
+        .installed => installed,
+        .available => !installed,
+    };
+    return state_ok and pp.matches(p.nameSlice(), p.kindSlice(), query, false, installed);
+}
+
+fn categoryGlyph(category: @import("plugins_pure.zig").Category) []const u8 {
+    return switch (category) {
+        .torrent => icons.tvg.lucide.magnet,
+        .stremio => icons.tvg.lucide.play,
+        .anime => icons.tvg.lucide.tv,
+        .comics => icons.tvg.lucide.@"book-open",
+        .novels => icons.tvg.lucide.book,
+        .metadata => icons.tvg.lucide.database,
+        .other => icons.tvg.lucide.puzzle,
+    };
+}
+
+/// One-word chip captions; the section headers keep the long names.
+fn categoryShort(category: @import("plugins_pure.zig").Category) []const u8 {
+    return switch (category) {
+        .torrent => "Torrent",
+        .stremio => "Stremio",
+        .anime => "Anime",
+        .comics => "Comics",
+        .novels => "Books",
+        .metadata => "Metadata",
+        .other => "Other",
+    };
+}
+
+const state_segments = [_]struct { state: SourceState, label: []const u8 }{
+    .{ .state = .installed, .label = "Installed" },
+    .{ .state = .available, .label = "Available" },
+    .{ .state = .all, .label = "All" },
+};
+
+fn stateSegmentWidth(font: dvui.Font, counts: [3]usize) f32 {
+    var w: f32 = 16;
+    for (state_segments, counts) |seg, n| {
+        var buf: [32]u8 = undefined;
+        w += font.textSize(std.fmt.bufPrint(&buf, "{s} {d}", .{ seg.label, n }) catch seg.label).w + 24;
+    }
+    return w;
+}
+
+/// Installed / Available / All segmented control with live counts.
+fn stateSegment(counts: [3]usize) void {
+    var bar = dvui.box(@src(), .{ .dir = .horizontal }, .{
+        .background = true,
+        .color_fill = .{ .color = theme.colors.bg_surface },
+        .border = dvui.Rect.all(1),
+        .color_border = .{ .color = theme.colors.border_subtle },
+        .corners = theme.dims.rad_md,
+        .padding = dvui.Rect.all(2),
+        .gravity_y = 0.5,
+    });
+    defer bar.deinit();
+    for (state_segments, counts, 0..) |seg, n, i| {
+        const active = src_state == seg.state;
+        var buf: [32]u8 = undefined;
+        const caption = std.fmt.bufPrint(&buf, "{s} {d}", .{ seg.label, n }) catch seg.label;
+        if (dvui.button(@src(), caption, .{}, .{
+            .id_extra = 83100 + i,
+            .background = true,
+            .color_fill = .{ .color = if (active) theme.colors.bg_elevated else theme.transparent },
+            .color_fill_hover = .{ .color = if (active) theme.colors.bg_elevated else theme.colors.bg_hover },
+            .color_text = .{ .color = if (active) theme.colors.text_primary else theme.colors.text_secondary },
+            .border = dvui.Rect.all(0),
+            .corners = theme.dims.rad_sm,
+            .padding = .{ .x = 10, .y = 3, .w = 10, .h = 3 },
+            .margin = .{ .x = 1, .w = 1 },
+            .gravity_y = 0.5,
+        })) src_state = seg.state;
+    }
+}
+
+/// Every card reserves the same right-hand slot: the primary action
+/// (Install / Remove) is always flush right at a fixed width, and an optional
+/// Configure gear sits immediately to its left. The slot is laid out before
+/// the name column so long names can never squeeze a button's label.
+const SOURCE_PRIMARY_W: f32 = 80;
+const SOURCE_CONFIG_W: f32 = 36;
+const SOURCE_SLOT_W: f32 = SOURCE_PRIMARY_W + SOURCE_CONFIG_W + 4;
+
+fn renderSourceCard(p: *const source_repo.Plugin, i: usize, cat: @import("plugins_pure.zig").Category, installed: bool, card_width: f32, busy: bool, busy_id: []const u8) void {
+    const pr = source_repo;
+    var rowb = dvui.box(@src(), .{ .dir = .horizontal }, .{
+        .id_extra = i + 81000,
+        .min_size_content = .{ .w = card_width, .h = 44 },
+        .max_size_content = .{ .w = card_width, .h = std.math.floatMax(f32) },
+        .padding = .{ .x = 10, .y = 8, .w = 8, .h = 8 },
+        .margin = dvui.Rect.all(4),
+        .background = true,
+        .color_fill = .{ .color = theme.colors.bg_surface },
+        .border = dvui.Rect.all(1),
+        .color_border = .{ .color = if (installed) theme.colors.accent.opacity(0.45) else theme.colors.border_subtle },
+        .corners = theme.dims.rad_md,
+    });
+    defer rowb.deinit();
+    const comic_health = @import("comic_source_health.zig");
+    const listing = if (installed) blk: {
+        const framework = comic_health.frameworkFor(p.idSlice()) orelse break :blk null;
+        break :blk comic_health.installedListing(framework);
+    } else null;
+    const listing_report = if (listing) |*target| comic_health.snapshot(target) else null;
+
+    // ── Action slot (packed from the right first) ──
+    var action_wd: dvui.WidgetData = undefined;
+    {
+        var slot = dvui.box(@src(), .{ .dir = .horizontal }, .{
+            .gravity_x = 1.0,
+            .gravity_y = 0.5,
+            .min_size_content = .{ .w = SOURCE_SLOT_W, .h = 0 },
+        });
+        defer slot.deinit();
+        const working = busy and std.mem.eql(u8, busy_id, p.idSlice());
+        const label = if (working) (if (installed) "Removing…" else "Installing…") else if (installed) "Remove" else "Install";
+        const fg = if (busy) theme.colors.text_tertiary else if (installed) theme.colors.text_secondary else theme.colors.accent;
+        const fill = if (installed) theme.transparent else theme.colors.accent_dim;
+        const clicked = dvui.button(@src(), label, .{}, .{
+            .data_out = &action_wd,
+            .gravity_x = 1.0,
+            .gravity_y = 0.5,
+            .min_size_content = .{ .w = SOURCE_PRIMARY_W - 16, .h = 0 },
+            .max_size_content = .{ .w = SOURCE_PRIMARY_W - 16, .h = std.math.floatMax(f32) },
+            .padding = .{ .x = 8, .y = 4, .w = 8, .h = 4 },
+            .margin = .{},
+            .background = true,
+            .color_fill = .{ .color = fill },
+            .color_fill_hover = .{ .color = if (busy) fill else if (installed) theme.colors.danger_bg else theme.colors.accent.opacity(0.35) },
+            .color_fill_press = .{ .color = if (busy) fill else theme.colors.bg_pressed },
+            .color_text = .{ .color = fg },
+            .color_text_hover = .{ .color = if (!busy and installed) theme.colors.danger else fg },
+            .border = dvui.Rect.all(1),
+            .color_border = .{ .color = if (installed) theme.colors.border_subtle else theme.colors.accent.opacity(0.4) },
+            .corners = theme.dims.rad_sm,
+        });
+        components.tipId(@src(), action_wd, if (busy) "Another source operation is running" else if (installed) "Remove this source" else "Install this source", i);
+        if (clicked and !busy) _ = pr.apply(if (installed) .uninstall else .install, p.idSlice());
+        if (std.mem.eql(u8, p.idSlice(), "jackett")) {
+            var cfg = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_x = 1.0, .gravity_y = 0.5, .margin = .{ .w = 4 } });
+            defer cfg.deinit();
+            if (components.iconButton(@src(), icons.tvg.lucide.settings, "Configure Jackett", false)) @import("jackett_server.zig").openConnection();
+        }
+        if (listing) |target| {
+            var cfg = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_x = 1.0, .gravity_y = 0.5, .margin = .{ .w = 4 } });
+            defer cfg.deinit();
+            const checking = listing_report != null and listing_report.? == .checking;
+            if (components.iconButtonEx(@src(), icons.tvg.lucide.activity, "Check source health", false, !checking)) {
+                comic_health.start(target);
+                state.wakeUi();
+            }
+        }
+    }
+
+    // ── Identity: glyph, name, state badge + version ──
+    dvui.icon(@src(), "", if (brands.forName(p.nameSlice())) |brand| brands.icon(brand) else categoryGlyph(cat), .{}, .{ .min_size_content = theme.iconSize(.sm), .color_text = .{ .color = if (installed) theme.colors.accent else theme.colors.text_tertiary }, .gravity_y = 0.5, .margin = .{ .w = 10 } });
+    const identity_w = @max(40, card_width - SOURCE_SLOT_W - 26 - 18);
+    var identity = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .gravity_y = 0.5, .max_size_content = .{ .w = identity_w, .h = std.math.floatMax(f32) } });
+    var name_wd: dvui.WidgetData = undefined;
+    dvui.labelNoFmt(@src(), p.nameSlice(), .{}, .{ .data_out = &name_wd, .color_text = .{ .color = theme.colors.text_primary }, .padding = dvui.Rect.all(0), .expand = .horizontal });
+    const health = @import("source_request.zig").snapshot(p.idSlice());
+    var meta_wd: dvui.WidgetData = undefined;
+    {
+        var meta = dvui.box(@src(), .{ .dir = .horizontal }, .{ .data_out = &meta_wd, .expand = .horizontal, .margin = .{ .y = 4 } });
+        defer meta.deinit();
+        const small = dvui.themeGet().font_body.withSize(11);
+        if (installed) {
+            const badge: struct { text: []const u8, fg: dvui.Color, bg: dvui.Color } = switch (health.state) {
+                .unchecked => .{ .text = "Installed", .fg = theme.colors.accent, .bg = theme.colors.accent_dim },
+                .fetching => .{ .text = "Checking…", .fg = theme.colors.text_secondary, .bg = theme.colors.bg_elevated },
+                .unavailable => .{ .text = "Unavailable", .fg = theme.colors.warning, .bg = theme.colors.warning_bg },
+                .cancelled => .{ .text = "Cancelled", .fg = theme.colors.text_secondary, .bg = theme.colors.bg_elevated },
+                .available => .{ .text = if (health.cached) "Ready · cached" else if (health.fallback) "Ready · backup" else "Ready", .fg = theme.colors.success, .bg = theme.colors.success_bg },
+            };
+            dvui.labelNoFmt(@src(), badge.text, .{}, .{
+                .background = true,
+                .color_fill = .{ .color = badge.bg },
+                .color_text = .{ .color = badge.fg },
+                .corners = dvui.CornerRect.all(999),
+                .padding = .{ .x = 6, .y = 1, .w = 6, .h = 1 },
+                .margin = .{ .w = 6 },
+                .font = small,
+                .gravity_y = 0.5,
+            });
+        }
+        var meta_buf: [64]u8 = undefined;
+        const tail = if (p.version_len > 0)
+            (if (installed) std.fmt.bufPrint(&meta_buf, "v{s}", .{p.version[0..p.version_len]}) catch "" else std.fmt.bufPrint(&meta_buf, "Available · v{s}", .{p.version[0..p.version_len]}) catch "Available")
+        else if (installed) "" else "Available";
+        if (tail.len > 0) dvui.labelNoFmt(@src(), tail, .{}, .{ .color_text = .{ .color = theme.colors.text_tertiary }, .padding = .{ .y = 1 }, .font = small, .gravity_y = 0.5 });
+    }
+    if (listing_report) |report| {
+        var message_buf: [96]u8 = undefined;
+        var message = dvui.textLayout(@src(), .{}, .{
+            .expand = .horizontal,
+            .font = dvui.themeGet().font_body.withSize(11),
+            .color_text = .{ .color = theme.colors.text_secondary },
+        });
+        message.addText(report.label(&message_buf), .{});
+        message.deinit();
+    }
+    identity.deinit();
+    if (@import("builtin").is_test and source_rect_count < source_name_rects.len) {
+        source_name_rects[source_rect_count] = name_wd.borderRectScale().r;
+        source_meta_rects[source_rect_count] = meta_wd.borderRectScale().r;
+        source_action_rects[source_rect_count] = action_wd.borderRectScale().r;
+        source_card_rects[source_rect_count] = rowb.data().borderRectScale().r;
+        source_rect_count += 1;
     }
 }
 
@@ -2582,11 +2752,11 @@ test "Browse regression Add sources opens the requested category without stale f
         state.app.plugin_tab = previous_tab;
         src_category = null;
     }
-    src_installed_only = true;
+    src_state = .installed;
     @memcpy(src_filter_buf[0..5], "anime");
     openSources(.comics);
     try std.testing.expectEqual(@import("plugins_pure.zig").Category.comics, src_category.?);
-    try std.testing.expect(!src_installed_only and src_filter_buf[0] == 0);
+    try std.testing.expect(src_state == .all and src_filter_buf[0] == 0);
     try std.testing.expectEqual(@import("../core/router.zig").Route.plugins, state.app.router.current);
     try std.testing.expectEqual(@import("../core/router.zig").PluginTab.sources, state.app.plugin_tab);
 }

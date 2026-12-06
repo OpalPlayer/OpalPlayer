@@ -173,7 +173,10 @@ fn loadOrCreateKey() bool {
 }
 
 fn persistInstallKey(path: []const u8, key: *const [32]u8) bool {
-    var protected: [256]u8 = undefined;
+    // A DPAPI-sealed 32-byte key is ~361 bytes ("dpapi:v1:" + base64 of a
+    // ~262-byte blob). A 256-byte buffer made seal() fail on every Windows
+    // launch, which silently disabled the cache.
+    var protected: [512]u8 = undefined;
     defer @memset(&protected, 0);
     const stored = secret_store.seal(key, &protected) orelse return false;
     secret_file.write(path, stored) catch return false;

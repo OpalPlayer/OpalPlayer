@@ -510,7 +510,7 @@ pub fn handleTranscode(stream: std.Io.net.Stream, rel: []const u8, start_s: u32)
     if (!haveFfmpeg()) {
         const body = "{\"error\":\"ffmpeg not installed — transcoding unavailable\"}";
         var hdr: [160]u8 = undefined;
-        const h = std.fmt.bufPrint(&hdr, "HTTP/1.1 501 Not Implemented\r\nContent-Type: application/json\r\nContent-Length: {d}\r\n\r\n", .{body.len}) catch return;
+        const h = std.fmt.bufPrint(&hdr, "HTTP/1.1 501 Not Implemented\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {d}\r\n\r\n", .{body.len}) catch return;
         _ = writeAll(stream, h);
         _ = writeAll(stream, body);
         return;

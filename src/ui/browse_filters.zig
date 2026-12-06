@@ -71,8 +71,14 @@ pub fn renderMenu(src: std.builtin.SourceLocation, config: Menu, compact: bool) 
     return selected;
 }
 
-pub fn item(src: std.builtin.SourceLocation, config: Item) bool {
-    if (!config.visible) return false;
+pub fn item(src: std.builtin.SourceLocation, in: Item) bool {
+    if (!in.visible) return false;
+    var config = in;
+    // Icon-only toolbars are unreadable at a glance: the ACTIVE filter always
+    // spells out its name next to its glyph so the current view is legible
+    // without hovering. Inactive peers stay compact (tooltip carries the name).
+    if (config.active and config.enabled and config.icon != null and (config.presentation == .icon or config.presentation == .adaptive))
+        config.presentation = .icon_label;
     var wd: dvui.WidgetData = undefined;
     const opts: dvui.Options = .{
         .id_extra = config.id,

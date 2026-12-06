@@ -186,3 +186,44 @@ test "resultSummary drops the zero release clause (0 other releases regression)"
     try std.testing.expectEqualStrings("1 title · 1 other release", resultSummary(&b, 1, 1, false));
     try std.testing.expectEqualStrings("3 titles · 2 other releases · searching…", resultSummary(&b, 3, 2, true));
 }
+
+/// Thumbnail slot of a sparse-category summary row. Every row reserves the
+/// same width so titles line up whatever the cover shape; square covers
+/// (music, podcasts) are drawn at the slot width instead of a wider tile.
+pub const SUMMARY_THUMB_W: f32 = 52;
+pub fn summaryThumb(shape: Shape) Size {
+    return switch (shape) {
+        .portrait => .{ .w = SUMMARY_THUMB_W, .h = 78 },
+        .square, .landscape => .{ .w = SUMMARY_THUMB_W, .h = SUMMARY_THUMB_W },
+    };
+}
+
+/// Secondary line under a summary row's title: "2022 · Movie · ★ 8.4 · By".
+/// Unknown parts (year 0, rating 0, empty kind/author) are omitted.
+pub fn summaryMeta(out: []u8, year: u16, kind: []const u8, rating: f32, author: []const u8) []const u8 {
+    var w: std.Io.Writer = .fixed(out);
+    var first = true;
+    const sep = " \u{00B7} ";
+    if (year > 0) {
+        w.print("{d}", .{year}) catch return w.buffered();
+        first = false;
+    }
+    if (kind.len > 0) {
+        w.print("{s}{s}", .{ if (first) "" else sep, kind }) catch return w.buffered();
+        first = false;
+    }
+    if (rating > 0 and std.math.isFinite(rating)) {
+        w.print("{s}\u{2605} {d:.1}", .{ if (first) "" else sep, @min(rating, 10) }) catch return w.buffered();
+        first = false;
+    }
+    if (author.len > 0) w.print("{s}{s}", .{ if (first) "" else sep, author }) catch {};
+    return w.buffered();
+}
+
+test "summary rows share one thumbnail width and list only known metadata" {
+    try std.testing.expectEqual(summaryThumb(.portrait).w, summaryThumb(.square).w);
+    var buf: [96]u8 = undefined;
+    try std.testing.expectEqualStrings("2022 \u{00B7} Movie \u{00B7} \u{2605} 8.4", summaryMeta(&buf, 2022, "Movie", 8.44, ""));
+    try std.testing.expectEqualStrings("Music \u{00B7} Artist", summaryMeta(&buf, 0, "Music", 0, "Artist"));
+    try std.testing.expectEqualStrings("", summaryMeta(&buf, 0, "", 0, ""));
+}

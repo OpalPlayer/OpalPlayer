@@ -502,9 +502,118 @@ const app_font_sources = [_]dvui.Font.Source{
 };
 
 /// Keep theme metrics/colors; use the lazy CJK face only for matching titles.
+///
+/// The bundled CJK face is Noto Sans KR, which only carries the Hanja in KS X
+/// 1001: Japanese-only kanji (隠 in 千と千尋の神隠し) and most simplified
+/// Chinese render as tofu. dvui has no per-glyph fallback, so the whole title
+/// picks ONE face: the first of (system Japanese face, bundled KR face,
+/// system Chinese face) that has a glyph for every CJK codepoint in it.
+/// System faces are read from disk lazily on the first CJK title only.
 pub fn mediaTitleFont(text: []const u8, base: dvui.Font) dvui.Font {
     if (!@import("footer_pure.zig").needsCjkFont(text)) return base;
-    return base.withFamily("Noto Sans CJK").withWeight(.normal);
+    const bundled = base.withFamily(bundled_cjk_family).withWeight(.normal);
+    if (comptime !@hasDecl(dvui, "fontCacheGet")) return bundled;
+    if (!hasHangul(text)) {
+        if (systemCjkFont(.jp, base)) |jp| if (fontCovers(jp, text)) return jp;
+    }
+    if (fontCovers(bundled, text)) return bundled;
+    if (systemCjkFont(.sc, base)) |sc| if (fontCovers(sc, text)) return sc;
+    return bundled;
+}
+
+const bundled_cjk_family = "Noto Sans CJK";
+
+const SystemCjk = enum { jp, sc };
+const SystemCjkSlot = struct {
+    family: []const u8,
+    /// Process-lifetime copy of the face file; registered into each dvui
+    /// window's font database on demand (windows do not share databases).
+    bytes: ?[]const u8 = null,
+    tried: bool = false,
+};
+var system_cjk_slots = [_]SystemCjkSlot{
+    .{ .family = "Opal System CJK JP" },
+    .{ .family = "Opal System CJK SC" },
+};
+
+/// Face index 0 of each collection is used (dvui opens .ttc at index 0):
+/// YuGothM.ttc → Yu Gothic Medium, meiryo.ttc → Meiryo, msgothic.ttc → MS
+/// Gothic, NotoSansCJK-Regular.ttc → Noto Sans CJK JP, msyh.ttc → Microsoft
+/// YaHei.
+fn systemCjkPaths(which: SystemCjk) []const []const u8 {
+    const builtin = @import("builtin");
+    return switch (builtin.os.tag) {
+        .windows => switch (which) {
+            .jp => &.{ "C:\\Windows\\Fonts\\YuGothM.ttc", "C:\\Windows\\Fonts\\meiryo.ttc", "C:\\Windows\\Fonts\\msgothic.ttc" },
+            .sc => &.{ "C:\\Windows\\Fonts\\msyh.ttc", "C:\\Windows\\Fonts\\simsun.ttc" },
+        },
+        .macos => switch (which) {
+            .jp => &.{ "/System/Library/Fonts/\u{30d2}\u{30e9}\u{30ae}\u{30ce}\u{89d2}\u{30b4}\u{30b7}\u{30c3}\u{30af} W3.ttc", "/System/Library/Fonts/Hiragino Sans GB.ttc" },
+            .sc => &.{ "/System/Library/Fonts/PingFang.ttc", "/System/Library/Fonts/STHeiti Light.ttc" },
+        },
+        else => switch (which) {
+            .jp => &.{
+                "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+                "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+                "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
+                "/usr/share/fonts/OTF/NotoSansCJK-Regular.ttc",
+            },
+            .sc => &.{ "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc", "/usr/share/fonts/wenquanyi/wqy-microhei/wqy-microhei.ttc" },
+        },
+    };
+}
+
+fn systemCjkFont(which: SystemCjk, base: dvui.Font) ?dvui.Font {
+    const slot = &system_cjk_slots[@backingInt(which)];
+    if (!slot.tried) {
+        slot.tried = true;
+        slot.bytes = readSystemCjk(which);
+    }
+    const bytes = slot.bytes orelse return null;
+    const font = base.withFamily(slot.family).withWeight(.normal);
+    if (font.findSource() == null) {
+        dvui.addFont(slot.family, bytes, null) catch {
+            slot.bytes = null; // unreadable face: stop retrying
+            return null;
+        };
+    }
+    return font;
+}
+
+fn readSystemCjk(which: SystemCjk) ?[]const u8 {
+    const io = @import("../core/io_global.zig");
+    for (systemCjkPaths(which)) |path| {
+        const bytes = io.cwdReadFileAlloc(path, std.heap.page_allocator, 64 << 20) catch continue;
+        dvui.log.info("CJK titles: using system font {s}", .{path});
+        return bytes;
+    }
+    return null;
+}
+
+fn hasHangul(text: []const u8) bool {
+    const view = std.unicode.Utf8View.init(text) catch return false;
+    var it = view.iterator();
+    while (it.nextCodepoint()) |cp| {
+        if ((cp >= 0xac00 and cp <= 0xd7af) or (cp >= 0x1100 and cp <= 0x11ff) or (cp >= 0x3130 and cp <= 0x318f)) return true;
+    }
+    return false;
+}
+
+/// True when `font`'s face has a real glyph (not .notdef) for every non-ASCII
+/// codepoint of `text`. ASCII is assumed present in every CJK face.
+fn fontCovers(font: dvui.Font, text: []const u8) bool {
+    const entry = dvui.fontCacheGet(font) catch return false;
+    const view = std.unicode.Utf8View.init(text) catch return false;
+    var it = view.iterator();
+    while (it.nextCodepoint()) |cp| {
+        if (cp < 0x80) continue;
+        const glyph: u32 = if (comptime dvui.useFreeType)
+            @intCast(dvui.c.FT_Get_Char_Index(entry.face, cp))
+        else
+            @intCast(dvui.c.stbtt_FindGlyphIndex(&entry.face, @intCast(cp)));
+        if (glyph == 0) return false;
+    }
+    return true;
 }
 
 // ── Dimensions (legacy dvui.Rect helpers) ──

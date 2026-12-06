@@ -550,6 +550,30 @@ fn renderUnifiedList(render_wanted: *const fn () void) void {
     }
 }
 
+/// Thin, non-interactive progress bar: `color` fills the done fraction over a
+/// bg_elevated track. Row bars stretch under the name (`fixed_w` null); the
+/// per-file bars in the expanded list are a fixed-width inline column.
+fn progressBar(id: usize, fraction: f32, color: dvui.Color, fixed_w: ?f32, h: f32) void {
+    const base: dvui.Options = .{
+        .id_extra = id,
+        .padding = dvui.Rect.all(0),
+        .color_fill = .{ .color = theme.colors.bg_elevated },
+        .corners = dvui.CornerRect.all(2),
+    };
+    const sized: dvui.Options = if (fixed_w) |w| .{
+        .min_size_content = .{ .w = w, .h = h },
+        .max_size_content = .{ .w = w, .h = h },
+        .margin = dvui.Rect.all(0),
+        .gravity_y = 0.5,
+    } else .{
+        .expand = .horizontal,
+        .min_size_content = .{ .w = 10, .h = h },
+        .max_size_content = .{ .w = std.math.floatMax(f32), .h = h },
+        .margin = .{ .x = 0, .y = 3, .w = 0, .h = 0 },
+    };
+    dvui.progress(@src(), .{ .percent = std.math.clamp(fraction, 0.0, 1.0), .color = color }, base.override(sized));
+}
+
 fn statusColor(s: tp.Status) dvui.Color {
     return switch (s) {
         .downloading, .fetching => theme.colors.accent,
@@ -673,16 +697,10 @@ fn renderRow(r: *const tp.Row, i: usize, row_index: usize) bool {
         }
 
         if (active) {
-            var frac = std.math.clamp(r.progress, 0.0, 1.0);
-            _ = dvui.slider(@src(), .{ .fraction = &frac }, .{
-                .id_extra = rid,
-                .expand = .horizontal,
-                .min_size_content = .{ .w = 10, .h = 4 },
-                .color_fill = .{ .color = theme.colors.bg_elevated },
-                .color_text = .{ .color = statusColor(st) },
-                .corners = dvui.CornerRect.all(2),
-                .margin = .{ .x = 0, .y = 3, .w = 0, .h = 0 },
-            });
+            // Read-only bar tinted by status (paused grey, failed red). A
+            // dvui.slider ignores color_text and always fills with the theme
+            // highlight, so every bar used to read as an active download.
+            progressBar(rid, r.progress, statusColor(st), null, 4);
         }
 
         var meta_buf: [96]u8 = undefined;
@@ -1203,16 +1221,7 @@ fn renderHttpRow(s: *const httpdl.engine.Snap, i: usize) void {
             0;
 
         if (active or st == .paused or st == .failed) {
-            var frac = frac_total;
-            _ = dvui.slider(@src(), .{ .fraction = &frac }, .{
-                .id_extra = rid,
-                .expand = .horizontal,
-                .min_size_content = .{ .w = 10, .h = 4 },
-                .color_fill = .{ .color = theme.colors.bg_elevated },
-                .color_text = .{ .color = httpStatusColor(st) },
-                .corners = dvui.CornerRect.all(2),
-                .margin = .{ .x = 0, .y = 3, .w = 0, .h = 0 },
-            });
+            progressBar(rid, frac_total, httpStatusColor(st), null, 4);
 
             // Segment mini-bars: one small fill per connection.
             if (s.seg_count > 1) {
@@ -1423,15 +1432,7 @@ fn renderExpandedFiles(torrent_id: i32) void {
 
         // Progress
         {
-            var pct = @as(f32, @floatCast(f_prog));
-            _ = dvui.slider(@src(), .{ .fraction = &pct }, .{
-                .id_extra = cid + 400,
-                .min_size_content = .{ .w = 80, .h = 5 },
-                .color_fill = .{ .color = theme.colors.bg_elevated },
-                .color_text = .{ .color = theme.colors.accent },
-                .corners = dvui.CornerRect.all(2),
-                .gravity_y = 0.5,
-            });
+            progressBar(cid + 400, @floatCast(f_prog), theme.colors.accent, 80, 5);
         }
 
         // Priority

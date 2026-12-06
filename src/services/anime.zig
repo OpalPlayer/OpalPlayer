@@ -139,11 +139,13 @@ fn usesLists() bool {
 /// User-cyclable card width (compact ↔ large), clamped 110–320 in the +/- wires.
 var card_w_pref: f32 = 150;
 
-/// Grid card footer: two-line title, one airtime/synopsis line, and the
-/// episodes + Synopsis/More row. Measured by media_card from the live fonts;
-/// renderCard's uniform min==max sizing, the skeleton tiles AND the grid's
-/// virtualization row pitch all read it — keep single-sourced.
-const GRID_FOOTER: media_card.Footer = .{ .title_lines = 2, .meta_lines = 1, .action_row = true };
+/// Grid card footer: two-line title, then ONE row carrying the airtime (or
+/// episode count) with the Synopsis/More actions at its end — the same footer
+/// as Movies & TV (tmdb.POSTER_FOOTER) so browse grids share one card height.
+/// Measured by media_card from the live fonts; renderCard's uniform min==max
+/// sizing, the skeleton tiles AND the grid's virtualization row pitch all read
+/// it — keep single-sourced.
+const GRID_FOOTER: media_card.Footer = .{ .title_lines = 2, .action_row = true };
 /// Continue card: title + "Continue E{n}/{total}" line.
 const CONTINUE_FOOTER: media_card.Footer = .{ .title_lines = 1, .meta_lines = 1 };
 
@@ -3583,7 +3585,7 @@ fn renderModeToolbar() void {
                 .{ .id = @intFromEnum(TrendFilter.airing), .label = "Airing", .icon = icons.tvg.lucide.radio },
                 .{ .id = @intFromEnum(TrendFilter.top), .label = "Top", .icon = icons.tvg.lucide.trophy },
                 .{ .id = @intFromEnum(TrendFilter.bypopularity), .label = "Popular", .icon = icons.tvg.lucide.flame },
-                .{ .id = @intFromEnum(TrendFilter.upcoming), .label = "Upcoming", .icon = icons.tvg.lucide.calendar },
+                .{ .id = @intFromEnum(TrendFilter.upcoming), .label = "Upcoming", .icon = icons.tvg.lucide.hourglass },
                 .{ .id = @intFromEnum(TrendFilter.lists), .label = "Lists", .icon = icons.tvg.lucide.list, .visible = listsBase() != null },
             };
             if (bar.menu(@src(), .{ .items = &filters, .selected = @intFromEnum(trend_filter) })) |id| {
@@ -4123,35 +4125,36 @@ fn renderCard(item: *state.AnimeResult, idx: usize, card_w: f32) void {
     // Title — click to load episodes.
     if (media_card.title(title, GRID_FOOTER.title_lines)) loadEpisodes(idx);
 
-    // One meta line: the airtime badge aligned to this result index when there
-    // is one — Calendar fills it with Jikan's broadcast.string ("Mondays at
-    // 01:00 (JST)"), the Lists plugin with the next episode ("Ep 1170 · Jul
-    // 19"); every other load path zeroes broadcast_lens[], so a non-zero length
-    // always means "this card has a badge". Otherwise a synopsis snippet, and
-    // with neither the episode count moves up so the line is never blank.
-    var ep_buf: [32]u8 = undefined;
-    const eps = std.fmt.bufPrint(&ep_buf, "{d} eps", .{item.episodes}) catch "";
-    var eps_in_meta = false;
-    if (idx < state.app.anime.broadcast_lens.len and state.app.anime.broadcast_lens[idx] > 0) {
-        const bcast = state.app.anime.broadcast[idx][0..state.app.anime.broadcast_lens[idx]];
-        media_card.meta(safeUtf8(bcast), idx + 640, .accent);
-    } else if (item.overview_len > 0) {
-        var snip_buf: [128]u8 = undefined;
-        media_card.meta(safeUtf8Buf(item.overview[0..@min(item.overview_len, snip_buf.len)], &snip_buf), idx + 650, .tertiary);
-    } else {
-        media_card.meta(eps, idx + 640, .secondary);
-        eps_in_meta = true;
-    }
-
-    // Episodes, then the Synopsis toggle and a keyboard-accessible More menu.
+    // One quiet row (same shape as Movies & TV): the airtime when there is
+    // one — Calendar fills it with Jikan's broadcast.string ("Mondays at 01:00
+    // (JST)"), the Lists plugin with the next episode ("Ep 1170 · Jul 19");
+    // every other load path zeroes broadcast_lens[], so a non-zero length
+    // always means "this card has a badge" — otherwise the episode count.
+    // The synopsis lives behind hover / the Synopsis toggle.
     {
         var row = media_card.actionRow();
         defer row.deinit();
-        if (!eps_in_meta) media_card.rowText(eps, card_w - 48, .secondary);
+        if (idx < state.app.anime.broadcast_lens.len and state.app.anime.broadcast_lens[idx] > 0) {
+            const bcast = state.app.anime.broadcast[idx][0..state.app.anime.broadcast_lens[idx]];
+            media_card.rowText(safeUtf8(bcast), card_w - 48, .accent);
+        } else if (item.episodes > 0) {
+            var ep_buf: [32]u8 = undefined;
+            media_card.rowText(std.fmt.bufPrint(&ep_buf, "{d} eps", .{item.episodes}) catch "", card_w - 48, .secondary);
+        }
         media_card.spacer();
+        // Actions are quiet at rest and lit on hover or while one of them
+        // holds keyboard focus (tracked one frame behind) — same contract as
+        // the Movies & TV cards. They always render, so they stay tab stops.
+        const card_id = card.outer.data().id;
+        const lit = item.expanded or card.hovered() or (dvui.dataGet(null, card_id, "focus_within", bool) orelse false);
+        const focus_mark = dvui.lastFocusedIdInFrame();
+        const actions_alpha = dvui.alpha(@import("catalog_card_pure.zig").actionAlpha(lit, false));
         if (item.overview_len > 0 and media_card.iconAction(@src(), icons.tvg.lucide.info, if (item.expanded) "Hide synopsis" else "Synopsis", idx + 650, item.expanded))
             item.expanded = !item.expanded;
         const more = media_card.moreMenu(idx + 3200);
+        // The popup draws at full opacity even after the pointer leaves the card.
+        dvui.alphaSet(actions_alpha);
+        dvui.dataSet(null, card_id, "focus_within", dvui.lastFocusedIdInFrameSince(focus_mark) != null);
         defer more.deinit();
         if (more.anchor) |rect| {
             var floating = dvui.floatingMenu(@src(), .{ .from = rect }, .{

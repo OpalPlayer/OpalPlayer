@@ -104,6 +104,13 @@ test "Native activity offline SDL pixel capture" {
             if (!is_queue) {
                 for (transfers.test_http_action_rects) |rect| try std.testing.expect(rect.w >= 60);
                 for (transfers.test_file_action_rects, 0..) |rect, i| try std.testing.expect(rect.w >= (if (i < 2) @as(f32, 120) else 50));
+                // Wanted rows: the Remove (✕) slot sits at the same x on every
+                // row whether or not that row has search/pause/resume actions.
+                const removes = @import("wanted_ui.zig").test_remove_rects[0..3];
+                for (removes[1..]) |rect| {
+                    try std.testing.expect(rect.w > 0);
+                    try std.testing.expectApproxEqAbs(removes[0].x, rect.x, 0.5);
+                }
             }
             for (1..rects.len) |i| {
                 try std.testing.expect(rects[i].h > 0);

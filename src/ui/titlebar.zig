@@ -23,6 +23,13 @@ const geometry = @import("titlebar_geometry.zig");
 const hit_pure = @import("titlebar_hit_pure.zig");
 
 const is_windows = builtin.os.tag == .windows;
+/// Desktop Linux/BSD: SDL's hit-test maps to _NET_WM_MOVERESIZE (X11) and
+/// xdg_toplevel move/resize (Wayland), so the same borderless bar works there.
+const is_unix_desktop = switch (builtin.os.tag) {
+    .linux => !builtin.abi.isAndroid(),
+    .freebsd, .openbsd, .netbsd => true,
+    else => false,
+};
 
 /// Win32 window-procedure subclass (src/ui/win_titlebar.c). Fixes two things
 /// SDL2 gets wrong for a borderless window and exposes no API for: maximize
@@ -33,7 +40,18 @@ const native = if (is_windows) struct {
     extern fn opal_titlebar_install_native(win: ?*anyopaque) void;
     extern fn opal_titlebar_set_geometry(band: f32, controls: f32) void;
     extern fn opal_titlebar_begin_native_drag(win: ?*anyopaque) c_int;
+    extern fn opal_titlebar_set_max_button(x0: f32, y0: f32, x1: f32, y1: f32) void;
+    extern fn opal_titlebar_max_hover() c_int;
 } else struct {
+    fn opal_titlebar_set_max_button(x0: f32, y0: f32, x1: f32, y1: f32) void {
+        _ = x0;
+        _ = y0;
+        _ = x1;
+        _ = y1;
+    }
+    fn opal_titlebar_max_hover() c_int {
+        return 0;
+    }
     fn opal_titlebar_install_native(win: ?*anyopaque) void {
         _ = win;
     }
@@ -60,6 +78,21 @@ var installed: bool = false;
 var hit_test_installed: bool = false;
 /// Header drag handle for the current frame (empty = none). See setHeaderDragRect.
 var header_drag_rect: hit_pure.FracRect = .{};
+/// Page-shell top row acting as the title bar (empty = none), plus the
+/// interactive widgets inside it that must stay clickable. Rebuilt each frame;
+/// the hit-test reads the last completed frame (same thread, no lock).
+var inline_band: hit_pure.FracRect = .{};
+const MAX_NO_DRAG = 16;
+var no_drag: [MAX_NO_DRAG]hit_pure.FracRect = undefined;
+var no_drag_len: usize = 0;
+/// Hit-test inputs, published at the end of each frame by publishHitRegions
+/// so a half-built frame is never consulted.
+var hit_drag: [2]hit_pure.FracRect = undefined;
+var hit_drag_len: usize = 0;
+/// The window controls get a reserved slot (never dropped by the cap).
+var controls_rect: hit_pure.FracRect = .{};
+var hit_no_drag: [MAX_NO_DRAG + 1]hit_pure.FracRect = undefined;
+var hit_no_drag_len: usize = 0;
 
 // Physical-pixel geometry of the draggable band, refreshed each frame by
 // render() and read by the (event-thread) hit-test callback. The band spans the
@@ -77,10 +110,136 @@ fn playerOverlay() bool {
     return state.app.page_shell_enabled and state.app.router.current == .player;
 }
 
-/// Whether the custom title bar should be active. Windows-only for now; other
-/// platforms keep their native decorations (macOS traffic lights, etc.).
+/// Whether the custom (borderless) title bar is active: Windows and desktop
+/// Linux/BSD. macOS keeps its native traffic lights; with the unified title
+/// bar they float over the left of Opal's top row instead (see inlineBand).
 pub fn active() bool {
-    return is_windows and state.app.custom_titlebar;
+    return (is_windows or is_unix_desktop) and state.app.custom_titlebar;
+}
+
+/// The page shell draws minimize / maximize / close at the end of its single
+/// top row instead of a separate strip above it.
+pub fn inlineControls() bool {
+    return active() and state.app.page_shell_enabled;
+}
+
+/// The page shell's top row is the window's title bar: drag it from any gap,
+/// double-click to maximize, drag to a screen edge to snap. True with the
+/// inline controls, and on macOS with the unified (transparent) title bar.
+pub fn inlineBand() bool {
+    if (!state.app.page_shell_enabled) return false;
+    return inlineControls() or @import("shell.zig").mac_titlebar_inset > 0;
+}
+
+/// Register the top row that acts as the title bar this frame. `r` is a
+/// physical-pixel rect (dvui `borderRectScale().r`).
+pub fn markBand(r: dvui.Rect.Physical) void {
+    const wp = dvui.windowRectPixels();
+    inline_band = hit_pure.fracRect(r.x, r.y, r.w, r.h, wp.w, wp.h);
+}
+
+/// Keep an interactive widget inside the band clickable. Widgets outside the
+/// band are ignored, so shared buttons used elsewhere can't fill the list.
+/// Call after markBand.
+pub fn markNoDrag(r: dvui.Rect.Physical) void {
+    if (no_drag_len >= MAX_NO_DRAG or inline_band.isEmpty()) return;
+    const wp = dvui.windowRectPixels();
+    const f = hit_pure.fracRect(r.x, r.y, r.w, r.h, wp.w, wp.h);
+    if (f.isEmpty() or !overlaps(f, inline_band)) return;
+    no_drag[no_drag_len] = f;
+    no_drag_len += 1;
+}
+
+fn overlaps(a: hit_pure.FracRect, b: hit_pure.FracRect) bool {
+    return a.x0 < b.x1 and b.x0 < a.x1 and a.y0 < b.y1 and b.y0 < a.y1;
+}
+
+/// Publish this frame's drag geometry to the hit-test, so a half-built frame
+/// is never consulted. The page shell calls it when its frame is complete (an
+/// idle app may not draw again for a while, and the row's layout may have just
+/// changed); ensureEnabled calls it again before clearing for the next frame.
+pub fn publishHitRegions() void {
+    hit_drag_len = 0;
+    if (!header_drag_rect.isEmpty()) {
+        hit_drag[hit_drag_len] = header_drag_rect;
+        hit_drag_len += 1;
+    }
+    if (!inline_band.isEmpty()) {
+        hit_drag[hit_drag_len] = inline_band;
+        hit_drag_len += 1;
+    }
+    hit_no_drag_len = 0;
+    if (!controls_rect.isEmpty()) {
+        hit_no_drag[0] = controls_rect;
+        hit_no_drag_len = 1;
+    }
+    @memcpy(hit_no_drag[hit_no_drag_len..][0..no_drag_len], no_drag[0..no_drag_len]);
+    hit_no_drag_len += no_drag_len;
+    if (inlineControls()) {
+        // The Win32 caption fallback knows only a full-width band; the
+        // SDL hit-test above owns the merged row, so switch the fallback off.
+        native.opal_titlebar_set_geometry(0, 1);
+        // Immersive playback hid the row: nothing in it to click or snap.
+        if (inline_band.isEmpty()) native.opal_titlebar_set_max_button(0, 0, 0, 0);
+    }
+}
+
+/// Minimize / maximize-restore / close at the end of the page shell's top
+/// row. `overlay` = drawn over video (transparent fill). Buttons fill the
+/// row's height and sit flush with the window's right edge, like native ones.
+/// macOS draws nothing here: its traffic lights stay native (left).
+pub fn renderInlineControls(overlay: bool) void {
+    if (!inlineControls()) return;
+    const win = sdl_window;
+    var group = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .vertical, .gravity_x = 1.0 });
+    defer group.deinit();
+    {
+        const r = group.data().borderRectScale().r;
+        const wp = dvui.windowRectPixels();
+        controls_rect = hit_pure.fracRect(r.x, r.y, r.w, r.h, wp.w, wp.h);
+    }
+
+    if (inlineButton(9711, icons.tvg.lucide.minus, false, overlay, false, null)) {
+        if (win != null) c.sdl.SDL_MinimizeWindow(win);
+    }
+    const maximized = win != null and (c.sdl.SDL_GetWindowFlags(win) & c.sdl.SDL_WINDOW_MAXIMIZED) != 0;
+    var max_rect: dvui.Rect.Physical = undefined;
+    // Windows 11 shows Snap Layouts when the OS sees HTMAXBUTTON under the
+    // pointer; the window procedure then owns hover and click for this button.
+    const native_hover = native.opal_titlebar_max_hover() != 0;
+    if (inlineButton(9712, if (maximized) icons.tvg.lucide.copy else icons.tvg.lucide.square, false, overlay, native_hover, &max_rect)) {
+        if (win != null) {
+            if (maximized) c.sdl.SDL_RestoreWindow(win) else c.sdl.SDL_MaximizeWindow(win);
+        }
+    }
+    const wp = dvui.windowRectPixels();
+    const mf = hit_pure.fracRect(max_rect.x, max_rect.y, max_rect.w, max_rect.h, wp.w, wp.h);
+    native.opal_titlebar_set_max_button(mf.x0, mf.y0, mf.x1, mf.y1);
+    if (inlineButton(9713, icons.tvg.lucide.x, true, overlay, false, null)) {
+        close_requested = true;
+    }
+}
+
+fn inlineButton(id: u32, icon_data: []const u8, danger: bool, overlay: bool, force_hover: bool, rect_out: ?*dvui.Rect.Physical) bool {
+    const cc = @import("color_compat.zig");
+    const hover_fill = if (danger) theme.colors.danger else theme.colors.bg_hover;
+    var data: dvui.WidgetData = undefined;
+    const clicked = dvui.buttonIcon(@src(), "", icon_data, .{}, .{}, .{
+        .id_extra = id,
+        .data_out = &data,
+        .expand = .vertical,
+        .color_fill = cc.wrap(if (force_hover) hover_fill else theme.transparent),
+        .color_fill_hover = cc.wrap(hover_fill),
+        .color_text = cc.wrap(if (overlay) theme.colors.text_primary else theme.colors.text_secondary),
+        .border = dvui.Rect.all(0),
+        .corners = dvui.CornerRect.all(0),
+        .margin = dvui.Rect.all(0),
+        .padding = .{ .x = 16, .y = 0, .w = 16, .h = 0 },
+        .min_size_content = .{ .w = 12, .h = 12 },
+        .max_size_content = .{ .w = 12, .h = 12 },
+    });
+    if (rect_out) |out| out.* = data.borderRectScale().r;
+    return clicked;
 }
 
 pub fn windowTitle(out: *[300]u8, player: ?*@import("../player/player.zig").MediaPlayer, loading_screen_visible: bool) [:0]const u8 {
@@ -109,16 +268,17 @@ fn hitTest(win: ?*c.sdl.SDL_Window, area: [*c]const c.sdl.SDL_Point, data: ?*any
     // Resize borders only exist on the borderless custom title bar, and not
     // while maximized (no edges to grab).
     const maximized = win != null and (c.sdl.SDL_GetWindowFlags(win) & c.sdl.SDL_WINDOW_MAXIMIZED) != 0;
-    const drag_rects: []const hit_pure.FracRect = if (header_drag_rect.isEmpty()) &.{} else (&header_drag_rect)[0..1];
     const hit = hit_pure.classify(.{
         .x = area.*.x,
         .y = area.*.y,
         .window_w = ww,
         .window_h = wh,
         .resize_border = if (custom and !maximized) 6 else 0,
-        .band_fraction = if (custom) band_frac else 0,
-        .controls_fraction = if (custom and controls_active) controls_frac else null,
-        .drag_rects = drag_rects,
+        // Inline mode: the shell's row (drag_rects) is the band instead.
+        .band_fraction = if (custom and !inlineControls()) band_frac else 0,
+        .controls_fraction = if (custom and controls_active and !inlineControls()) controls_frac else null,
+        .drag_rects = hit_drag[0..hit_drag_len],
+        .no_drag_rects = hit_no_drag[0..hit_no_drag_len],
     });
     return switch (hit) {
         .normal => c.sdl.SDL_HITTEST_NORMAL,
@@ -140,7 +300,11 @@ fn hitTest(win: ?*c.sdl.SDL_Window, area: [*c]const c.sdl.SDL_Point, data: ?*any
 /// header (immersive playback, page shell) stops dragging. `win` is dvui's
 /// underlying SDL_Window.
 pub fn ensureEnabled(win: ?*c.sdl.SDL_Window) void {
+    publishHitRegions();
     header_drag_rect = .{};
+    inline_band = .{};
+    controls_rect = .{};
+    no_drag_len = 0;
     if (comptime !hit_pure.platformSupported(builtin.os.tag, builtin.abi)) return;
     if (win == null) return;
     sdl_window = win;
@@ -191,8 +355,10 @@ fn ctlButton(id: u32, icon_data: []const u8, danger: bool) bool {
 /// chrome). No-op when the custom title bar isn't active.
 pub fn render() void {
     // Comptime gate: the window-control body uses SDL2-only window calls.
-    if (comptime !is_windows) return;
+    if (comptime !(is_windows or is_unix_desktop)) return;
     if (!active()) return;
+    // The page shell carries the controls in its own top row.
+    if (inlineControls()) return;
     const win = sdl_window;
 
     // Overlay lets us pin the brand hard-left and the window controls hard-right
