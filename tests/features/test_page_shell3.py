@@ -248,7 +248,7 @@ def test_player_dropups():
                                           and 'i18n.t(.player_exit_fullscreen)' in ft
                                           and '"Fullscreen (F F)"' in _src("src/core/locales/en.zig")
                                           and '"Exit fullscreen (Esc or F F)"' in _src("src/core/locales/en.zig")),
-        "fullscreen no longer seeks": '"seek ' not in _between(ft, "// Fullscreen toggle.", "if (has_playlist)"),
+        "fullscreen no longer seeks": '"seek ' not in _between(ft, "// Fullscreen toggle.", "// Audio."),
         # The old Esc label promised an action Esc does not perform.
         "close tooltip truthful": '"Close player (Esc)"' not in ft,
         # Hidden fullscreen top chrome must not retain an invisible click target.

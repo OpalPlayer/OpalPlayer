@@ -936,6 +936,13 @@ fn mobileSeekInput(fraction: *f32) bool {
     return changed;
 }
 
+/// Natural widths of the full player's transport and utility groups from the
+/// previous layout pass (dvui sizes non-expanding boxes from last frame).
+const FullBarZones = struct {
+    var center_w: f32 = 0;
+    var right_w: f32 = 0;
+};
+
 fn renderScrubber(
     active_p: *player.MediaPlayer,
     percent_pos: f64,
@@ -1105,7 +1112,7 @@ fn renderScrubber(
     // 1. Base track — thin visual line centered in the tall band.
     fillRounded(
         footer_pure.fillBar(track_rect.x, track_rect.y, track_rect.w, track_rect.h, th_px, 1.0),
-        theme.playerGlass(210),
+        theme.colors.text_primary.opacity(0.22),
         th_px * 0.5,
     );
 
@@ -1890,6 +1897,116 @@ pub fn renderLiquidGlassOverlay() void {
         var wd: dvui.WidgetData = undefined;
         const has_playlist = playback.playlist_count > 1 and fit.skip_buttons;
 
+        // Three zones like the docked now-playing bar: title on the left,
+        // transport centred in the window, utilities on the right. The side
+        // zones share one width (the right group's natural width from the
+        // last layout pass) so the transport stays centred; when the bar is
+        // too narrow for that, the title zone gives up its width first.
+        const avail_w = ctrl_row.data().contentRect().w;
+        const side_pref = @max(FullBarZones.right_w, 140);
+        const balanced = 2 * side_pref + FullBarZones.center_w <= avail_w;
+        const right_zone_w = if (balanced) side_pref else FullBarZones.right_w;
+        const left_zone_w = if (balanced) side_pref else @max(0, avail_w - FullBarZones.center_w - FullBarZones.right_w);
+        var left_zone = dvui.box(@src(), .{ .dir = .horizontal }, .{
+            .gravity_y = 0.5,
+            .min_size_content = .{ .w = left_zone_w, .h = 0 },
+            .max_size_content = .{ .w = left_zone_w, .h = footer_pure.CONTROL_CONTENT_HEIGHT },
+        });
+        // Native macOS titlebar owns the filename. Retain only useful busy
+        // status here; other desktops keep a measured title in this same strip.
+        if (show_media_title or footer_pure.transportBusy(transport)) {
+            // Expand into spare width without caching the label's old width as
+            // a minimum: shrinking the window must leave the right controls room.
+            var title_host = dvui.box(@src(), .{}, .{
+                .expand = .horizontal,
+                .gravity_y = 0.5,
+                .max_size_content = .{ .w = 0, .h = footer_pure.CONTROL_CONTENT_HEIGHT },
+            });
+            const title_width = title_host.data().contentRect().w;
+            const raw_title = if (!show_media_title or (bar_pt < 540 and footer_pure.transportBusy(transport)))
+                footer_pure.transportLabel(transport)
+            else if (active_p.current_torrent_id >= 0)
+                StatusCache.name[0..StatusCache.name_len]
+            else if (active_p.np_title_len > 0)
+                active_p.np_title[0..@min(active_p.np_title_len, active_p.np_title.len)]
+            else if (active_p.loading_title_len > 0)
+                active_p.loading_title[0..@min(active_p.loading_title_len, active_p.loading_title.len)]
+            else
+                footer_pure.mediaFilename(active_p.current_url[0..active_p.current_url_len]);
+            var title_copy: [512]u8 = undefined;
+            const safe_title = @import("../core/text.zig").safeUtf8Buf(raw_title, &title_copy);
+            var clipped: [515]u8 = undefined;
+            const font = theme.mediaTitleFont(safe_title, dvui.themeGet().font_body);
+            var title_end: usize = safe_title.len;
+            if (font.textSizeEx(safe_title, .{}).w > title_width) {
+                const ellipsis_width = font.textSizeEx("…", .{}).w;
+                _ = font.textSizeEx(safe_title, .{ .max_width = @max(0, title_width - ellipsis_width), .end_idx = &title_end });
+            }
+            const label = footer_pure.compactTitle(&clipped, safe_title, if (title_width < font.textSizeEx("…", .{}).w) 0 else title_end);
+            var title_wd: dvui.WidgetData = undefined;
+            _ = dvui.label(@src(), "{s}", .{label}, .{
+                .data_out = &title_wd,
+                .font = font,
+                .color_text = @import("color_compat.zig").wrap(player_text_muted),
+                .gravity_y = 0.5,
+                .gravity_x = 0,
+            });
+            components.tip(@src(), title_wd, safe_title);
+            title_host.deinit();
+        } else {
+            var space = dvui.box(@src(), .{}, .{ .expand = .horizontal });
+            space.deinit();
+        }
+        // ── Status badges — times moved to the scrub row (IINA layout:
+        // elapsed left of the seek line, total/remaining right of it). ──
+        // Purely informational text (playlist position, speed, A-B loop), so
+        // it sheds before any control you can press.
+        if (fit.status_badges and bar_pt >= 1400) {
+            var time_box = dvui.box(@src(), .{ .dir = .horizontal }, .{
+                .gravity_y = 0.5,
+                .margin = .{ .x = theme.spacing.sm, .y = 0, .w = theme.spacing.sm, .h = 0 },
+            });
+
+            // Playlist position / Speed / Loop badges.
+            if (has_playlist) {
+                var pl_buf: [16]u8 = undefined;
+                if (@import("opal-fmt").bufPrintZ(&pl_buf, " \xC2\xB7 {d}/{d}", .{ playback.playlist_pos + 1, playback.playlist_count })) |pl_str| {
+                    _ = dvui.label(@src(), "{s}", .{pl_str}, .{
+                        .color_text = @import("color_compat.zig").wrap(player_text_muted),
+                        .gravity_y = 0.5,
+                    });
+                } else |_| {}
+            }
+            if (@abs(playback.speed - 1.0) > 0.01) {
+                var spd_buf: [16]u8 = undefined;
+                if (@import("opal-fmt").bufPrintZ(&spd_buf, " \xC2\xB7 {d:.1}\xC3\x97", .{playback.speed})) |sp| {
+                    _ = dvui.label(@src(), "{s}", .{sp}, .{
+                        .color_text = @import("color_compat.zig").wrap(player_text_muted),
+                        .gravity_y = 0.5,
+                    });
+                } else |_| {}
+            }
+            if (active_p.loop_a >= 0) {
+                const loop_lbl = if (active_p.loop_b >= 0) " \xC2\xB7 A-B" else " \xC2\xB7 A..";
+                _ = dvui.label(@src(), "{s}", .{loop_lbl}, .{
+                    .color_text = @import("color_compat.zig").wrap(player_text_muted),
+                    .gravity_y = 0.5,
+                });
+            }
+
+            time_box.deinit();
+        }
+
+        left_zone.deinit();
+
+        var center_zone = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .gravity_y = 0.5 });
+        {
+            var lead = dvui.box(@src(), .{}, .{ .expand = .horizontal });
+            lead.deinit();
+        }
+        var transport_group = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_y = 0.5 });
+        if (dvui.minSizeGet(transport_group.data().id)) |size| FullBarZones.center_w = size.w;
+
         // ── Previous episode ──
         //
         // Only for a tracked TV episode (state.playing_episode). A movie or a
@@ -2038,140 +2155,28 @@ pub fn renderLiquidGlassOverlay() void {
             _ = @import("babel_ui.zig").recapButton();
         }
 
-        // Picture preset — cycles Auto → Standard → HDR → Cinema → TV Show →
-        // Vivid. On the transport bar rather than buried in Settings because it
-        // is a per-viewing choice (a film at night wants different handling from
-        // an episode at noon), and because `Auto` needs to be visible: it is the
-        // only affordance that tells the user HDR material was detected and
-        // corrected. The label doubles as the readout.
-        if (fit.skip_buttons) {
-            const av_pure = @import("../player/av_pure.zig");
-            const cur = av_pure.picturePresetFromInt(state.app.picture_preset);
-            // Show what Auto actually resolved to, not just "Auto" — otherwise
-            // there is no way to tell whether the HDR correction is active.
-            //
-            // The Auto branch reads an mpv property, and `auto` is the default,
-            // so this used to cost a blocking mpv_get_property_string (plus a
-            // libmpv-internal malloc/free) on every rendered frame, contending
-            // with the demux and render threads for the same handle. The answer
-            // only moves when the file or the grade does, so it gets the same
-            // 500 ms, ctx-keyed gate as the four sibling chips. Returned values
-            // are string literals, so caching the slice is lifetime-safe.
-            const Cache = struct {
-                var key: usize = 0;
-                var last_ms: i64 = 0;
-                var text: []const u8 = "Auto";
-            };
-            const key = @intFromPtr(active_p.mpv_ctx);
-            const now = @import("../core/io_global.zig").milliTimestamp();
-            var label: []const u8 = undefined;
-            if (cur != .auto) {
-                label = av_pure.pictureLabel(cur);
-            } else if (Cache.key == key and now - Cache.last_ms < 500) {
-                label = Cache.text;
-            } else {
-                var gbuf: [32]u8 = undefined;
-                const g = player.colorGammaOf(active_p, &gbuf);
-                label = if (av_pure.isHdrVideo(g, "")) "Auto \u{00B7} HDR" else "Auto";
-                Cache.key = key;
-                Cache.last_ms = now;
-                Cache.text = label;
-            }
-            if (pickerIconChip(
-                @src(),
-                710,
-                icons.tvg.lucide.sparkles,
-                label,
-                cur != .auto,
-                "Picture preset — Auto detects HDR and corrects it for this display",
-                .none,
-            )) {
-                const next: u8 = (@backingInt(cur) + 1) % 6;
-                state.app.picture_preset = next;
-                // Apply to every open player, not just the active one — the
-                // preset is a global viewing preference, and a second window
-                // left on the old grade would look like a bug.
-                for (state.app.players.items) |p| player.applyPicturePreset(p);
-                state.markConfigDirty();
-                dvui.refresh(null, @src(), null);
-            }
+        transport_group.deinit();
+        {
+            var trail = dvui.box(@src(), .{}, .{ .expand = .horizontal });
+            trail.deinit();
         }
+        center_zone.deinit();
 
-        // Fullscreen toggle. (This button used to seek +10s; seeking forward is
-        // still on the right-arrow key, which is where it always was.)
-        if (bar_pt >= 540) {
-            const is_fs = state.app.fullscreen_player_idx != null;
-            if (playerButtonIcon(@src(), "fullscreen", if (is_fs) icons.tvg.lucide.@"minimize-2" else icons.tvg.lucide.@"maximize-2", .{}, .{}, .{
-                .data_out = &wd,
-                .color_fill = @import("color_compat.zig").wrap(playerControlFill(false)),
-                .color_fill_hover = @import("color_compat.zig").wrap(playerControlHover()),
-                .color_fill_press = @import("color_compat.zig").wrap(playerControlFill(true)),
-                .color_text = @import("color_compat.zig").wrap(if (is_fs) theme.colors.accent else player_text),
-                .border = dvui.Rect.all(0),
-                .corners = dvui.CornerRect.all(theme.radius.sm),
-                .gravity_y = 0.5,
-                .padding = .{ .x = 6, .y = 6, .w = 6, .h = 6 },
-                .min_size_content = .{ .w = 20, .h = 20 },
-                .max_size_content = .{ .w = 20, .h = 20 },
-            })) {
-                // Same toggle the 'f' key drives (input.zig) — one fullscreen path,
-                // not two. The active-player index is only stored when there IS an
-                // active player, per the guard convention.
-                if (state.app.fullscreen_player_idx == null) {
-                    if (state.app.active_player_idx < state.app.players.items.len) {
-                        state.app.fullscreen_player_idx = state.app.active_player_idx;
-                    }
-                } else {
-                    state.app.fullscreen_player_idx = null;
-                }
-                dvui.refresh(null, @src(), null);
-            }
-            components.tip(@src(), wd, if (is_fs) i18n.t(.player_exit_fullscreen) else i18n.t(.player_fullscreen));
+        var right_zone = dvui.box(@src(), .{ .dir = .horizontal }, .{
+            .gravity_y = 0.5,
+            .min_size_content = .{ .w = right_zone_w, .h = 0 },
+            .max_size_content = .{ .w = right_zone_w, .h = footer_pure.CONTROL_CONTENT_HEIGHT },
+        });
+        {
+            var lead = dvui.box(@src(), .{}, .{ .expand = .horizontal });
+            lead.deinit();
         }
+        var right_group = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_y = 0.5, .gravity_x = 1 });
+        if (dvui.minSizeGet(right_group.data().id)) |size| FullBarZones.right_w = size.w;
 
         // The manual "Skip intro / Skip credits / Next episode" button lives
         // over the video (ui/skip_overlay.zig) so it stays visible while this
         // bar auto-hides; the overflow menu below keeps a chip for it.
-
-        // ── Status badges — times moved to the scrub row (IINA layout:
-        // elapsed left of the seek line, total/remaining right of it). ──
-        // Purely informational text (playlist position, speed, A-B loop), so
-        // it sheds before any control you can press.
-        if (fit.status_badges and bar_pt >= 1400) {
-            var time_box = dvui.box(@src(), .{ .dir = .horizontal }, .{
-                .gravity_y = 0.5,
-                .margin = .{ .x = theme.spacing.sm, .y = 0, .w = theme.spacing.sm, .h = 0 },
-            });
-
-            // Playlist position / Speed / Loop badges.
-            if (has_playlist) {
-                var pl_buf: [16]u8 = undefined;
-                if (@import("opal-fmt").bufPrintZ(&pl_buf, " \xC2\xB7 {d}/{d}", .{ playback.playlist_pos + 1, playback.playlist_count })) |pl_str| {
-                    _ = dvui.label(@src(), "{s}", .{pl_str}, .{
-                        .color_text = @import("color_compat.zig").wrap(player_text_muted),
-                        .gravity_y = 0.5,
-                    });
-                } else |_| {}
-            }
-            if (@abs(playback.speed - 1.0) > 0.01) {
-                var spd_buf: [16]u8 = undefined;
-                if (@import("opal-fmt").bufPrintZ(&spd_buf, " \xC2\xB7 {d:.1}\xC3\x97", .{playback.speed})) |sp| {
-                    _ = dvui.label(@src(), "{s}", .{sp}, .{
-                        .color_text = @import("color_compat.zig").wrap(player_text_muted),
-                        .gravity_y = 0.5,
-                    });
-                } else |_| {}
-            }
-            if (active_p.loop_a >= 0) {
-                const loop_lbl = if (active_p.loop_b >= 0) " \xC2\xB7 A-B" else " \xC2\xB7 A..";
-                _ = dvui.label(@src(), "{s}", .{loop_lbl}, .{
-                    .color_text = @import("color_compat.zig").wrap(player_text_muted),
-                    .gravity_y = 0.5,
-                });
-            }
-
-            time_box.deinit();
-        }
 
         // ── Volume: mute toggle + barely-there track, visually grouped ──
         // The glyph tracks the LEVEL, not just the mute flag: volume 0, a
@@ -2268,51 +2273,97 @@ pub fn renderLiquidGlassOverlay() void {
             }
         } // fit.volume_slider
 
-        // Native macOS titlebar owns the filename. Retain only useful busy
-        // status here; other desktops keep a measured title in this same strip.
-        if (show_media_title or footer_pure.transportBusy(transport)) {
-            // Expand into spare width without caching the label's old width as
-            // a minimum: shrinking the window must leave the right controls room.
-            var title_host = dvui.box(@src(), .{}, .{
-                .expand = .horizontal,
-                .gravity_y = 0.5,
-                .max_size_content = .{ .w = 0, .h = footer_pure.CONTROL_CONTENT_HEIGHT },
-            });
-            const title_width = title_host.data().contentRect().w;
-            const raw_title = if (!show_media_title or (bar_pt < 540 and footer_pure.transportBusy(transport)))
-                footer_pure.transportLabel(transport)
-            else if (active_p.current_torrent_id >= 0)
-                StatusCache.name[0..StatusCache.name_len]
-            else if (active_p.np_title_len > 0)
-                active_p.np_title[0..@min(active_p.np_title_len, active_p.np_title.len)]
-            else if (active_p.loading_title_len > 0)
-                active_p.loading_title[0..@min(active_p.loading_title_len, active_p.loading_title.len)]
-            else
-                footer_pure.mediaFilename(active_p.current_url[0..active_p.current_url_len]);
-            var title_copy: [512]u8 = undefined;
-            const safe_title = @import("../core/text.zig").safeUtf8Buf(raw_title, &title_copy);
-            var clipped: [515]u8 = undefined;
-            const font = theme.mediaTitleFont(safe_title, dvui.themeGet().font_body);
-            var title_end: usize = safe_title.len;
-            if (font.textSizeEx(safe_title, .{}).w > title_width) {
-                const ellipsis_width = font.textSizeEx("…", .{}).w;
-                _ = font.textSizeEx(safe_title, .{ .max_width = @max(0, title_width - ellipsis_width), .end_idx = &title_end });
+        // Picture preset — cycles Auto → Standard → HDR → Cinema → TV Show →
+        // Vivid. On the transport bar rather than buried in Settings because it
+        // is a per-viewing choice (a film at night wants different handling from
+        // an episode at noon), and because `Auto` needs to be visible: it is the
+        // only affordance that tells the user HDR material was detected and
+        // corrected. The label doubles as the readout.
+        if (fit.skip_buttons) {
+            const av_pure = @import("../player/av_pure.zig");
+            const cur = av_pure.picturePresetFromInt(state.app.picture_preset);
+            // Show what Auto actually resolved to, not just "Auto" — otherwise
+            // there is no way to tell whether the HDR correction is active.
+            //
+            // The Auto branch reads an mpv property, and `auto` is the default,
+            // so this used to cost a blocking mpv_get_property_string (plus a
+            // libmpv-internal malloc/free) on every rendered frame, contending
+            // with the demux and render threads for the same handle. The answer
+            // only moves when the file or the grade does, so it gets the same
+            // 500 ms, ctx-keyed gate as the four sibling chips. Returned values
+            // are string literals, so caching the slice is lifetime-safe.
+            const Cache = struct {
+                var key: usize = 0;
+                var last_ms: i64 = 0;
+                var text: []const u8 = "Auto";
+            };
+            const key = @intFromPtr(active_p.mpv_ctx);
+            const now = @import("../core/io_global.zig").milliTimestamp();
+            var label: []const u8 = undefined;
+            if (cur != .auto) {
+                label = av_pure.pictureLabel(cur);
+            } else if (Cache.key == key and now - Cache.last_ms < 500) {
+                label = Cache.text;
+            } else {
+                var gbuf: [32]u8 = undefined;
+                const g = player.colorGammaOf(active_p, &gbuf);
+                label = if (av_pure.isHdrVideo(g, "")) "Auto \u{00B7} HDR" else "Auto";
+                Cache.key = key;
+                Cache.last_ms = now;
+                Cache.text = label;
             }
-            const label = footer_pure.compactTitle(&clipped, safe_title, if (title_width < font.textSizeEx("…", .{}).w) 0 else title_end);
-            var title_wd: dvui.WidgetData = undefined;
-            _ = dvui.label(@src(), "{s}", .{label}, .{
-                .data_out = &title_wd,
-                .font = font,
-                .color_text = @import("color_compat.zig").wrap(player_text_muted),
-                .gravity_y = 0.5,
-                .gravity_x = 0.5,
-            });
-            components.tip(@src(), title_wd, safe_title);
-            title_host.deinit();
-        } else {
-            var space = dvui.box(@src(), .{}, .{ .expand = .horizontal });
-            space.deinit();
+            if (pickerIconChip(
+                @src(),
+                710,
+                icons.tvg.lucide.sparkles,
+                label,
+                cur != .auto,
+                "Picture preset — Auto detects HDR and corrects it for this display",
+                .none,
+            )) {
+                const next: u8 = (@backingInt(cur) + 1) % 6;
+                state.app.picture_preset = next;
+                // Apply to every open player, not just the active one — the
+                // preset is a global viewing preference, and a second window
+                // left on the old grade would look like a bug.
+                for (state.app.players.items) |p| player.applyPicturePreset(p);
+                state.markConfigDirty();
+                dvui.refresh(null, @src(), null);
+            }
         }
+
+        // Fullscreen toggle. (This button used to seek +10s; seeking forward is
+        // still on the right-arrow key, which is where it always was.)
+        if (bar_pt >= 540) {
+            const is_fs = state.app.fullscreen_player_idx != null;
+            if (playerButtonIcon(@src(), "fullscreen", if (is_fs) icons.tvg.lucide.@"minimize-2" else icons.tvg.lucide.@"maximize-2", .{}, .{}, .{
+                .data_out = &wd,
+                .color_fill = @import("color_compat.zig").wrap(playerControlFill(false)),
+                .color_fill_hover = @import("color_compat.zig").wrap(playerControlHover()),
+                .color_fill_press = @import("color_compat.zig").wrap(playerControlFill(true)),
+                .color_text = @import("color_compat.zig").wrap(if (is_fs) theme.colors.accent else player_text),
+                .border = dvui.Rect.all(0),
+                .corners = dvui.CornerRect.all(theme.radius.sm),
+                .gravity_y = 0.5,
+                .padding = .{ .x = 6, .y = 6, .w = 6, .h = 6 },
+                .min_size_content = .{ .w = 20, .h = 20 },
+                .max_size_content = .{ .w = 20, .h = 20 },
+            })) {
+                // Same toggle the 'f' key drives (input.zig) — one fullscreen path,
+                // not two. The active-player index is only stored when there IS an
+                // active player, per the guard convention.
+                if (state.app.fullscreen_player_idx == null) {
+                    if (state.app.active_player_idx < state.app.players.items.len) {
+                        state.app.fullscreen_player_idx = state.app.active_player_idx;
+                    }
+                } else {
+                    state.app.fullscreen_player_idx = null;
+                }
+                dvui.refresh(null, @src(), null);
+            }
+            components.tip(@src(), wd, if (is_fs) i18n.t(.player_exit_fullscreen) else i18n.t(.player_fullscreen));
+        }
+
         // Audio.
         {
             var aud_buf: [32]u8 = undefined;
@@ -2370,6 +2421,8 @@ pub fn renderLiquidGlassOverlay() void {
         // Capture the actual rendered rect for next frame's hover test.
         close_button_rect = wd.borderRectScale().r;
         components.tip(@src(), wd, i18n.t(.player_close));
+        right_group.deinit();
+        right_zone.deinit();
     }
 
     // Secondary controls and transfer actions live above the single strip.
