@@ -85,7 +85,7 @@ test "Native browser protections module" {
     if (!@import("build_options").headless and builtin.os.tag == .macos) _ = @import("ui/browser_privacy_native_test.zig");
 }
 test "Native embedded browser and macOS desktop wallpaper" {
-    if (!@import("build_options").headless and builtin.os.tag == .macos) _ = @import("ui/native_browser_test.zig");
+    if (!@import("build_options").headless and (builtin.os.tag == .macos or (builtin.os.tag == .linux and !builtin.abi.isAndroid()))) _ = @import("ui/native_browser_test.zig");
 }
 test "Native browser hub offline SDL pixel capture" {
     if (!@import("build_options").headless) _ = @import("ui/browser_hub_native_test.zig");

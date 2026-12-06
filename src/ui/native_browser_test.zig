@@ -1,5 +1,7 @@
-//! Real WebKit and Cocoa desktop surfaces in an isolated hidden SDL window.
+//! Real WebKit (WKWebView on macOS, WebKitGTK on Linux) and desktop surfaces
+//! in an isolated hidden SDL window.
 const std = @import("std");
+const macos = @import("builtin").os.tag == .macos;
 const dvui = @import("dvui");
 const io = @import("../core/io_global.zig");
 const alloc = @import("../core/alloc.zig").allocator;
@@ -162,6 +164,7 @@ test "Native embedded browser keyboard types each character once and returns foc
     try std.testing.expect(original_userdata == restored_userdata);
 }
 test "Native embedded browser keyboard menu actions wake without mirrored SDL keys" {
+    if (comptime !macos) return error.SkipZigTest; // AppKit menu; Linux shortcuts are the page's GTK key handler
     try @import("../macos/app_menu.zig").verifyWakeForTest();
 }
 test "Native embedded browser opens directly with sharing above the page in a modal" {
@@ -344,6 +347,7 @@ test "Native embedded browser security starts and stops the real Tor daemon with
     try std.testing.expectEqual(@as(c_int, 0), privacy.api.opal_security_tor_pid());
 }
 test "Native embedded browser keyboard command tab shortcuts are owned by the macOS menu" {
+    if (comptime !macos) return error.SkipZigTest;
     const browser = @import("../services/browser.zig");
     browser.resetTabsForTest();
     defer browser.resetTabsForTest();
@@ -889,6 +893,7 @@ test "Native embedded browser tabs retain documents independent history and exte
     try pageTitle("First B");
 }
 test "Native embedded browser companion wallpaper is below icons and never takes focus" {
+    if (comptime !macos) return error.SkipZigTest; // AVPlayer desktop wallpaper is macOS-only
     const workers = @import("../core/workers.zig");
     workers.init();
     defer workers.finishShutdown();

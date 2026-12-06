@@ -277,6 +277,15 @@ fn buildSupported(b: *std.Build) void {
         // Non-macOS: link system SDL2. On macOS, dvui's bundled SDL2 is used
         // (avoids duplicate-class ObjC warnings when both static + dyn SDL2 load).
         exe.root_module.linkSystemLibrary("SDL2", .{});
+        if (target.result.os.tag == .linux) {
+            // Embedded browser: WebKitGTK/GTK3/Xlib are dlopen'd at run time
+            // (src/linux/webkitgtk.h), so there is no build or link dependency
+            // and Opal still starts where WebKitGTK is not installed.
+            exe.root_module.addCSourceFiles(.{
+                .files = &.{ "src/linux/webkitgtk.c", "src/linux/native_browser.c", "src/linux/browser_security.c" },
+                .flags = &.{ "-O2", "-std=gnu11", "-Wall", "-Wno-unused-function" },
+            });
+        }
     }
 
     if (headless) {
@@ -412,7 +421,7 @@ fn buildSupported(b: *std.Build) void {
     b.step("test-native-browser-privacy", "Verify actual WebKit extensions and browser protections").dependOn(&run_privacy_tests.step);
     const native_browser_tests = addBoundTest(b, .{ .root_module = exe.root_module, .filters = &.{"Native embedded browser"} });
     const run_native_browser_tests = b.addRunArtifact(native_browser_tests);
-    b.step("test-native-browser", "Verify embedded WebKit and desktop wallpaper on macOS").dependOn(&run_native_browser_tests.step);
+    b.step("test-native-browser", "Verify embedded WebKit (macOS, and WebKitGTK under X11 on Linux) and the macOS desktop wallpaper").dependOn(&run_native_browser_tests.step);
     const browser_perf_tests = addBoundTest(b, .{ .root_module = exe.root_module, .filters = &.{ "Native embedded browser and macOS desktop wallpaper", "Native embedded browser performance" } });
     const run_browser_perf_tests = b.addRunArtifact(browser_perf_tests);
     b.step("test-native-browser-performance", "Exercise browser performance without screenshots").dependOn(&run_browser_perf_tests.step);

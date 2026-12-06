@@ -147,6 +147,83 @@ Offline native fixtures exercise actual canvas APIs, extension content-script
 injection, network blocking and an owned HTTP proxy. An additional locally
 supplied official package fixture verifies uBlock Lite's real EasyList blocking.
 
+## Linux native browser (December 2026)
+
+Section 4.1 below rejected WebKitGTK on Linux as fragile. The product decision
+changed to native-browser parity on every desktop, so desktop Linux now embeds
+WebKitGTK behind the same C ABI as the macOS `WKWebView` browser
+(`src/linux/native_browser.c`, `src/linux/browser_security.c`, loader in
+`src/linux/webkitgtk.{h,c}`). The Zig side (`services/native_browser.zig`,
+tabs, toolbar, start page, protections UI) is shared unchanged.
+
+Design, and how it answers the earlier objections:
+
+- **Embedding.** Each browser owns one GTK3 `GTK_WINDOW_POPUP` (override-redirect,
+  so no window manager touches it) holding a `GtkStack` of `WebKitWebView`s, one
+  per tab. It is realized and `XReparentWindow`ed into the SDL window's X11 window,
+  then moved/resized to the presented rectangle. GTK must therefore use X11:
+  Opal calls `gdk_set_allowed_backends("x11")`, which on a Wayland session uses
+  XWayland, and `gtk_disable_setlocale()` so libmpv keeps the C numeric locale.
+- **Main loop.** GTK is driven from Opal's frame: every `present` iterates the
+  default `GMainContext` without blocking. Between frames a watcher thread polls
+  the descriptors and timeout GLib reports (`g_main_context_prepare/query`) and
+  wakes the UI when GLib has due work, capped near 120 Hz. It never dispatches
+  GLib work itself, so all GTK/WebKit calls stay on the UI thread. Cost: an
+  animating page causes Opal frames at that rate while the browser exists.
+- **Occlusion.** The window always keeps the full page rectangle (the viewport
+  never reflows). The sidebar cover and Opal popups are cut out with XShape
+  (bounding and input shapes, through `gtk_widget_{,input_}shape_combine_region`),
+  so the SDL pixels show and receive clicks there. Holes are rectangular, not
+  rounded as on macOS.
+- **Keyboard focus.** X delivers keys to the focused window. A click in the page
+  gives the GTK window input focus; a click anywhere SDL sees, Ctrl+L/F/K, hiding
+  the page, or switching tabs returns focus to SDL's window. While the page has
+  focus Opal stops SDL text input and drops SDL keyboard events (same filter as
+  macOS). Ctrl+T/W/L/F/K/R/[/], Ctrl+(Shift+)Tab and Alt+Left/Right are handled
+  by a `key-press-event` handler on each view and reported with the macOS flag bits.
+- **Run-time loading.** `libwebkit2gtk-4.1.so.0` (falling back to the GTK3
+  `-4.0` ABI) is `dlopen`ed on first use with a hand-written prototype table;
+  GTK, GLib, JavaScriptCore, libsoup and Xlib symbols resolve through its
+  dependency tree. Nothing is linked, no `-dev` package is needed to build, and
+  Opal starts normally without WebKitGTK; the browser page then shows a toast
+  naming the missing package. The cost is no compile-time checking of those
+  prototypes against WebKitGTK's headers.
+
+**Wayland.** A native Wayland surface cannot host another client's window, and
+SDL2 offers no subsurface for a foreign renderer. When SDL runs on its Wayland
+backend (for example `sdl2-compat`, which prefers Wayland), the browser reports
+unavailable and the toast says to start Opal with `SDL_VIDEODRIVER=x11`. Plain
+SDL2 already prefers X11 (XWayland) on Wayland sessions, so most users get the
+browser without doing anything; under XWayland it inherits XWayland's scaling.
+The offscreen-snapshot alternative was not built: it is the bridge's polling
+design with a different engine.
+
+Parity with macOS:
+
+| Feature | Linux (WebKitGTK) |
+| --- | --- |
+| Tabs (32, live documents, history, shared cookies), `window.open` to new tab | Same |
+| Navigate/back/forward/reload, zoom, find (case-insensitive, wraps), reader text | Same; find reports found/not found |
+| Private mode | `webkit_web_context_new_ephemeral()` |
+| Downloads | `download-started`, `GtkFileChooserNative`; asynchronous on WebKitGTK 2.40+, modal before |
+| JS alert/confirm/prompt | WebKitGTK's built-in dialogs |
+| Theme | `webkit_web_view_set_background_color`; `prefers-color-scheme` from GTK's `gtk-application-prefer-dark-theme` |
+| HTTPS-only, route gating, waiting requests | `decide-policy`; WebKitGTK does not say whether a navigation is the main frame, so a blocked subframe also shows the error |
+| Ad/tracker blocking, local-address proxy guard | `WebKitUserContentFilterStore` compiles the same Safari content-blocker JSON as macOS |
+| Measurements, tracking-cookie cleanup | Same script in an isolated `opal` world; cookies are listed per open page URI |
+| HTTP/HTTPS/SOCKS5 profiles, Tor, verified pool | `webkit_website_data_manager_set_network_proxy_settings`; Tor spawned via `g_spawn_async_with_pipes`; pool probes are real HTTPS requests through each proxy (GIO `GSocketClient`, `GSimpleProxyResolver`) |
+| Web extensions, uBlock Origin Lite | **Not available.** WebKitGTK has no Safari/Chromium WebExtension API; `opal_extensions_supported()` returns 0 and the Extensions tab says so |
+| Browser media/comic handoff (`browser_integration`) | **Not available** (it runs inside a web extension on macOS) |
+
+Packaging: deb recommends `libwebkit2gtk-4.1-0`, the Ubuntu 20.04 compatibility
+deb recommends `libwebkit2gtk-4.1-0 | libwebkit2gtk-4.0-37`, the Arch package
+depends on `webkit2gtk-4.1`, the AUR packages list it in `optdepends`. The
+AppImage and classic snap use the host's WebKitGTK (not bundled: WebKitGTK
+starts helper processes from paths compiled into the library). CI's
+`native-linux` job installs `libwebkit2gtk-4.1-0` and `tor`, and `test-native-ui`
+now runs the shared `src/ui/native_browser_test.zig` under Xvfb; the macOS-only
+menu, wallpaper and AppKit tests skip on Linux.
+
 ## 1. Summary
 
 Opal's in-app Web page is a remote desktop: a Python Playwright bridge screenshots a headless browser as JPEG and Opal paints the pictures and synthesizes input back. Every realistic engine-embedding option either does not work on Linux/Wayland (native web views), is a large per-OS project that still ends in a pixel buffer (CEF off-screen rendering), or is not ready (Servo, Ladybird). None of them gives Opal the thing it is missing: the user's real browser, with their logins, cookies, extensions and DRM.
@@ -236,7 +313,7 @@ Measured where noted; everything else is from source.
 
 WebKitGTK 2.52.6 headers (verified) expose `webkit_web_view_get_snapshot` and a GtkOffscreenWindow exists in GTK3, so a snapshot-polling "offscreen" design is possible, but that is the current design with a different engine and slower snapshots.
 
-Three engines (WKWebView, WebView2, WebKitGTK) mean three behaviours, three cookie stores, three DRM stories, three automation APIs, and a hole on Wayland. **Rejected.**
+Three engines (WKWebView, WebView2, WebKitGTK) mean three behaviours, three cookie stores, three DRM stories, three automation APIs, and a hole on Wayland. **Rejected.** (Historical: this was later reversed for native-browser parity. Linux now reparents WebKitGTK into SDL's X11 window and pumps GLib from Opal's frame; native Wayland SDL remains unsupported. See "Linux native browser" at the top.)
 
 ### 4.2 (b) CEF with off-screen rendering (OSR)
 

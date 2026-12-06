@@ -140,7 +140,7 @@ pub fn render(part: @import("../services/native_browser.zig").Chrome) void {
 }
 fn extensions() void {
     if (!privacy.extensionsAvailable()) {
-        note(@src(), "Browser extensions require macOS 15.4 or later. Canvas and proxy controls are available in their tabs.");
+        note(@src(), if (@import("builtin").os.tag == .linux) "Browser extensions are not available with WebKitGTK. Ad and tracker blocking, canvas and proxy controls are available in their tabs." else "Browser extensions require macOS 15.4 or later. Canvas and proxy controls are available in their tabs.");
         return;
     }
     if (!privacy.prefs.ubol_installed) {

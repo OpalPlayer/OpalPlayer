@@ -62,6 +62,10 @@ overrides:
       - ffmpeg
       # torrent search runs `python3 engines/nova2.py`
       - python3
+    # The embedded browser dlopens WebKitGTK; without it only the browser page
+    # reports unavailable, so it is recommended rather than required.
+    recommends:
+      - libwebkit2gtk-4.1-0
   archlinux:
     depends:
       - mpv
@@ -71,3 +75,4 @@ overrides:
       - curl
       - ffmpeg
       - python
+      - webkit2gtk-4.1
