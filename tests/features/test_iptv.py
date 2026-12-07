@@ -539,7 +539,7 @@ def test_live_tv_zapping():
         "session follows the live load": "p.playback_origin == .live" in svc,
         # Keys only on the player page, ahead of chapters/cells/speed.
         "keys gated to player": "router.current == .player" in svc,
-        "input hook": 'live_tv_session.zig").handleKey(key, mod)' in inp
+        "input hook": 'live_tv_session.zig").handleKey(live_key, mod.shift())' in inp
             and inp.index('live_tv_session.zig").handleKey') < inp.index(".one, .two, .three"),
         # Player chrome.
         "banner drawn on player page": 'live_tv_osd.zig").render()' in shell,

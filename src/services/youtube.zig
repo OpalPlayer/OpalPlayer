@@ -2123,6 +2123,37 @@ const CardAction = enum { play, queue, channel, copy_title, copy_url };
 // starts a muted, card-sized preview a few seconds in. Leaving the card,
 // scrolling, or leaving the page stops it. One preview at a time.
 const inline_preview = @import("inline_preview.zig");
+var inline_preview_texture: ?dvui.Texture = null;
+var inline_preview_uploaded = false;
+
+/// Upload and draw the hover preview's latest frame. Nothing is drawn until
+/// the first frame, so the thumbnail underneath stays visible while it starts.
+fn drawInlinePreview(src: std.builtin.SourceLocation, id: usize, width: f32, height: f32) void {
+    if (comptime @import("build_options").headless) return;
+    if (width <= 0 or height <= 0) return;
+    if (!inline_preview.hasFrame()) inline_preview_uploaded = false;
+    if (inline_preview.decodeFrame()) if (inline_preview.framePixels()) |buf| {
+        const sdl = @import("../core/c.zig").sdl;
+        const fw = inline_preview.frame_width;
+        const fh = inline_preview.frame_height;
+        if (inline_preview_texture == null) {
+            const sdl_renderer: *sdl.SDL_Renderer = @ptrCast(@alignCast(dvui.currentWindow().backend.impl.renderer));
+            if (sdl.SDL_CreateTexture(sdl_renderer, sdl.SDL_PIXELFORMAT_RGBX32, sdl.SDL_TEXTUREACCESS_STREAMING, fw, fh)) |tex| {
+                _ = sdl.SDL_SetTextureBlendMode(tex, sdl.SDL_BLENDMODE_NONE);
+                _ = sdl.SDL_SetTextureScaleMode(tex, if (@import("../core/platform_pure.zig").sdl3) sdl.SDL_SCALEMODE_LINEAR else sdl.SDL_ScaleModeLinear);
+                inline_preview_texture = .{ .ptr = tex, .width = fw, .height = fh, .format = .rgbx_32, .interpolation = .linear, .wrap_u = .clamp, .wrap_v = .clamp };
+            }
+        }
+        if (inline_preview_texture) |tex| {
+            const ptr: *sdl.SDL_Texture = @ptrCast(@alignCast(tex.ptr));
+            inline_preview_uploaded = @import("../core/sdl_result_pure.zig").succeeded(sdl.SDL_UpdateTexture(ptr, null, buf.ptr, fw * 4));
+        }
+    };
+    if (inline_preview_uploaded) if (inline_preview_texture) |tex| {
+        _ = dvui.image(src, .{ .source = .{ .texture = tex } }, .{ .id_extra = id, .min_size_content = .{ .w = width, .h = height }, .max_size_content = .{ .w = width, .h = height }, .expand = .both });
+    };
+    if (inline_preview.wantsFrames()) components.animatedRefresh(33_000);
+}
 const yt_player = @import("youtube_player.zig");
 const range_proxy = @import("../player/youtube_range_proxy.zig");
 
@@ -2333,7 +2364,7 @@ fn renderCard(item: *const state.YtItem, idx: usize, the_card_w: f32, ymd: []con
     }
     // Hover preview over the artwork (below the duration badge). Draws nothing
     // until its first decoded frame, so the thumbnail never flashes.
-    if (previewingItem(item)) inline_preview.render(@src(), idx + 160, the_card_w, media_card.coverHeight(the_card_w, .wide));
+    if (previewingItem(item)) drawInlinePreview(@src(), idx + 160, the_card_w, media_card.coverHeight(the_card_w, .wide));
     if (item.duration > 0) {
         var dur_buf: [24]u8 = undefined;
         const dur_str = yt_pure.formatDuration(item.duration, &dur_buf);

@@ -167,7 +167,7 @@ pub fn processGlobalInputs() void {
             // (previous channel), L (go live), Tab (banner). Claimed only while
             // a Live TV channel is on screen, so chapters, cell selection and
             // speed reset keep their keys everywhere else.
-            if (@import("../services/live_tv_session.zig").handleKey(key, mod)) {
+            if (!mod.control() and !mod.alt() and !mod.command()) if (liveTvKey(key)) |live_key| if (@import("../services/live_tv_session.zig").handleKey(live_key, mod.shift())) {
                 e.handled = true;
                 dvui.refresh(null, @src(), null);
                 continue;
@@ -667,4 +667,26 @@ pub fn processGlobalInputs() void {
             }
         }
     }
+}
+
+fn liveTvKey(key: dvui.enums.Key) ?@import("../services/live_tv_session.zig").Key {
+    return switch (key) {
+        .zero, .kp_0 => .{ .digit = 0 },
+        .one, .kp_1 => .{ .digit = 1 },
+        .two, .kp_2 => .{ .digit = 2 },
+        .three, .kp_3 => .{ .digit = 3 },
+        .four, .kp_4 => .{ .digit = 4 },
+        .five, .kp_5 => .{ .digit = 5 },
+        .six, .kp_6 => .{ .digit = 6 },
+        .seven, .kp_7 => .{ .digit = 7 },
+        .eight, .kp_8 => .{ .digit = 8 },
+        .nine, .kp_9 => .{ .digit = 9 },
+        .page_up => .page_up,
+        .page_down => .page_down,
+        .enter, .kp_enter => .enter,
+        .backspace => .backspace,
+        .l => .l,
+        .tab => .tab,
+        else => null,
+    };
 }
