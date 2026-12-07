@@ -17,7 +17,7 @@ export const SITE_PAGES: SitePage[] = [
     path: "/",
     title: "Opal Media Player — Search, Stream & Play Everything",
     description:
-      "Opal is a free, open-source media player for movies, TV, anime, live TV, YouTube, torrents, manga, Jellyfin and Plex—with local AI and no telemetry.",
+      "Free, open-source media player: a Stremio and Kodi alternative and Plex, Jellyfin and Emby client for movies, TV, anime, live TV, torrents and manga.",
   },
   {
     path: "/features/",
@@ -87,9 +87,9 @@ export const SITE_PAGES: SitePage[] = [
   },
   {
     path: "/faq/",
-    title: "Opal Media Player FAQ — Torrents, Plex, Jellyfin & More",
+    title: "Opal FAQ — Stremio, Kodi, Plex, Jellyfin & Emby Questions",
     description:
-      "Answers about Opal's torrent streaming, Jellyfin and Plex support, local AI, browser extension, privacy, supported platforms and installation.",
+      "Is Opal a Stremio or Kodi alternative? Does it work with Plex, Jellyfin and Emby? Answers on torrents, music, local AI, privacy and platforms.",
   },
   {
     path: "/privacy/",

@@ -9,9 +9,16 @@ const questions = [
   ["Is Opal legal?", "The app is: it's a GPL-3.0 player that, like a browser, ships with no content. Streaming copyrighted material without permission may be illegal where you live — you are responsible for the sources you add and how you use them."],
   ["Can Opal stream a torrent before it finishes?", "Yes. Playback starts while the needed pieces download, so a magnet behaves like playable media rather than a download job."],
   ["Do I need a Plex or Jellyfin server?", "No, both are optional. If you already run one, Opal signs in and folds that library into its search and playback."],
+  ["Does Opal work with Emby?", "Yes. Add an Emby server through the Jellyfin connection — Opal speaks the shared API and uses Emby's /emby path. Libraries direct-play, with server transcoding as a fallback."],
+  ["Is Opal a Stremio alternative?", "Yes. Opal installs Stremio add-ons and can use a Real-Debrid or AllDebrid key, and it adds live TV, manga, YouTube and a local AI on top. It does not import your Stremio account or library."],
+  ["Is Opal a Kodi alternative?", "For most people, yes. Search, torrent streaming, live TV, manga and subtitles are built in instead of assembled from add-ons. Kodi still wins on TV boxes and remote-control setups, since Opal has no TV app yet."],
+  ["Is Opal a media server like Plex or Jellyfin?", "Not a full one yet. A headless Docker build serves a web UI to your network, but there are no TV apps, so keep your Plex or Jellyfin server and connect Opal to it."],
+  ["Is Opal a Netflix or Crunchyroll alternative?", "Not for their catalogs — Netflix and Crunchyroll content and accounts aren't available in Opal. It's an alternative way to watch what you already have access to: your files, servers, torrents, IPTV, YouTube and the anime sources you choose to enable."],
+  ["Does Opal play music?", "Yes — local files, Subsonic/Navidrome, Jellyfin and Plex music libraries, internet radio, podcasts, and optional sources such as Audius and Internet Archive, with synced lyrics from LRCLIB. It is not a Spotify client."],
+  ["Is there a TV, Android or iOS app?", "Android and iOS builds are in preview. There are no Android TV, Apple TV or smart-TV apps yet; casting to Chromecast and DLNA devices is built in but still being verified on real hardware."],
   ["Does the AI send my history to the cloud?", "The copilot runs locally, and session and watch history live in a SQLite database on your machine. Third-party services you connect still receive the requests their features need."],
   ["Does Opal work offline?", "For anything on your disk, yes — local files play with subtitles, resume and history intact. Network sources like torrents, IPTV, YouTube, Jellyfin and Plex need a connection."],
-  ["Which operating systems are supported?", "Linux, macOS and Windows builds are published for every release. Windows is currently alpha, and unsigned builds can trigger OS security warnings."],
+  ["Which operating systems are supported?", "Linux, macOS and Windows builds are published for every release, with iOS and Android in preview. Windows is currently alpha, and unsigned builds can trigger OS security warnings."],
   ["How do I update Opal?", "Re-run the install one-liner — it detects your platform, verifies checksums and doubles as the updater. Every build is also on the GitHub releases page."],
   ["What does the Opal Connect extension do?", "It links Chrome, Edge or Firefox to the desktop app: send the tab's media, add compatible sites as sources, search, and control playback from a side panel."],
   ["Is Opal free and open source?", "Yes — GPL-3.0, with the full source and release history on GitHub. No account, no subscription, no telemetry."],
@@ -32,7 +39,7 @@ const faqSchema = {
   description={page.description}
   eyebrow="FAQ"
   heading="Questions about Opal, answered"
-  lead="Torrents, servers, local AI, platforms and privacy — the short answers."
+  lead="Stremio and Kodi, Plex, Jellyfin and Emby, torrents, local AI, platforms and privacy — the short answers."
   jsonLd={[breadcrumbSchema("FAQ", page.path), faqSchema]}
 >
   <section class="page-section">
