@@ -38,6 +38,7 @@ fn buildSupported(b: *std.Build) void {
     // Expose the headless flag to the app as a `build_options` import.
     const build_options = b.addOptions();
     build_options.addOption(bool, "headless", headless);
+    build_options.addOption(bool, "dev_plugins", b.option(bool, "dev-plugins", "Seed bundled source plugins for a standalone development build") orelse false);
     // -Dfixture-seams: honour OPAL_ALLOW_LOOPBACK_DOWNLOAD outside Debug, for
     // CI's ReleaseSafe hermetic fixture binary. Release artifacts leave it off.
     build_options.addOption(bool, "fixture_seams", b.option(bool, "fixture-seams", "Honour test-only loopback fixture env vars in non-Debug builds (CI only)") orelse false);
@@ -834,6 +835,8 @@ fn buildSupported(b: *std.Build) void {
 
     const run_cmd = b.addRunArtifact(exe);
     run_cmd.step.dependOn(b.getInstallStep());
+    if (!headless and b.graph.environ_map.get("OPAL_DEV_PLUGINS") == null)
+        run_cmd.setEnvironmentVariable("OPAL_DEV_PLUGINS", "1");
     // opal.exe imports libmpv-2.dll / libsqlite3-0.dll, and torrent_wrapper.dll
     // pulls in libtorrent, boost, openssl and libstdc++ — all MSYS2 DLLs. A GUI
     // (subsystem:windows) exe that can't resolve them dies in a modal loader

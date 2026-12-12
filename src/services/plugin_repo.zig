@@ -2,7 +2,7 @@
 //! the `OpalPlayer/plugins` repo and Installs/Uninstalls *endpoints* for Opal's built-in
 //! connectors. Installing writes `~/.config/opal/plugins/sources/<id>.json`
 //! (read by core/source_config); the app holds the connector CODE, the plugin
-//! supplies only the URL/creds. Nothing is active until the user installs it.
+//! supplies only the URL/creds. Developer launches can seed bundled definitions.
 //!
 //! Distinct from services/plugins.zig (which runs external executable plugins).
 
@@ -26,6 +26,7 @@ const secret_store = @import("../core/secret_store.zig");
 pub const MAX = 256;
 
 pub const Plugin = struct {
+    bundled: bool = false,
     id: [32]u8 = std.mem.zeroes([32]u8),
     id_len: usize = 0,
     name: [48]u8 = std.mem.zeroes([48]u8),
@@ -160,10 +161,10 @@ pub const InstallPlan = struct {
     pub fn start(self: *const InstallPlan) ApplyResult {
         catalog_mutex.lock();
         defer catalog_mutex.unlock();
-        return self.startLocked();
+        return self.startLocked(false);
     }
 
-    fn startLocked(self: *const InstallPlan) ApplyResult {
+    fn startLocked(self: *const InstallPlan, dev_defaults: bool) ApplyResult {
         if (self.count == 0) return .unchanged;
         if (install_busy) return .busy;
         const items = alloc.dupe(Plugin, self.items[0..self.count]) catch return .failed;
@@ -171,7 +172,7 @@ pub const InstallPlan = struct {
         install_busy = true;
         batch_serial += 1;
         install_snapshot = .{ .stage = .writing, .total = items.len, .batch_id = batch_serial };
-        @import("../core/workers.zig").spawn(installAllWorker, .{ items, batch_serial }) catch {
+        @import("../core/workers.zig").spawn(installAllWorker, .{ items, batch_serial, dev_defaults }) catch {
             alloc.free(items);
             install_busy = false;
             install_snapshot = previous;
@@ -193,7 +194,7 @@ pub fn retryFailed(batch_id: u64) ApplyResult {
     defer catalog_mutex.unlock();
     if (install_busy) return .busy;
     if (batch_id == 0 or install_snapshot.batch_id != batch_id or install_snapshot.failed == 0) return .unchanged;
-    return failed_plan.startLocked();
+    return failed_plan.startLocked(false);
 }
 
 fn publishBatch(progress: InstallSnapshot) bool {
@@ -210,7 +211,50 @@ fn fetchDefinition(file: []const u8, buf: []u8) ?[]const u8 {
     return buf[0..n];
 }
 
-fn installAllWorker(items: []Plugin, batch_id: u64) void {
+pub fn devDefaultsEnabled(dev_build: bool, override: ?[]const u8) bool {
+    if (override) |value| return std.mem.eql(u8, value, "1");
+    return dev_build;
+}
+
+fn devIndexPath(buf: []u8) []const u8 {
+    var dir: [600]u8 = undefined;
+    return std.fmt.bufPrint(buf, "{s}/.dev-defaults", .{source_config.sourcesDir(&dir)}) catch "";
+}
+
+fn alreadySeeded(previous: []const u8, id: []const u8) bool {
+    var lines = std.mem.tokenizeAny(u8, previous, "\r\n");
+    while (lines.next()) |line| if (std.mem.eql(u8, id, line)) return true;
+    return false;
+}
+
+/// Offer each bundled ID once per configuration. A user's later uninstall
+/// survives a restart, while new entries in the shipped catalog are picked up.
+/// Only inline source data participates, never executable or remote add-ons.
+pub fn installDevDefaults() void {
+    var path: [700]u8 = undefined;
+    const previous = io.cwdReadFileAlloc(devIndexPath(&path), alloc, MAX * 33) catch |err| switch (err) {
+        error.FileNotFound => null,
+        else => {
+            logs.pushLog("warn", "sources", "Unable to read development source defaults", false);
+            return;
+        },
+    };
+    defer if (previous) |bytes| alloc.free(bytes);
+    const plan = alloc.create(InstallPlan) catch return;
+    defer alloc.destroy(plan);
+    plan.count = 0;
+    catalog_mutex.lock();
+    defer catalog_mutex.unlock();
+    for (plugins[0..plugin_count]) |*item| {
+        if (!item.bundled or item.endpoints_len == 0) continue;
+        if (alreadySeeded(previous orelse "", item.idSlice())) continue;
+        plan.include(item, false);
+    }
+    if (plan.count > 0 and plan.startLocked(true) != .accepted)
+        logs.pushLog("warn", "sources", "Development source installation could not start", false);
+}
+
+fn installAllWorker(items: []Plugin, batch_id: u64, dev_defaults: bool) void {
     defer alloc.free(items);
     var progress = InstallSnapshot{ .stage = .writing, .total = items.len, .batch_id = batch_id };
     var buf: [16384]u8 = undefined;
@@ -249,6 +293,24 @@ fn installAllWorker(items: []Plugin, batch_id: u64) void {
         @import("podcasts.zig").invalidateSourceFeeds();
     }
     progress.finish();
+    if (dev_defaults and progress.stage == .installed) {
+        var path: [700]u8 = undefined;
+        var index: [MAX * 33]u8 = undefined;
+        var written: usize = 0;
+        catalog_mutex.lock();
+        for (plugins[0..plugin_count]) |*item| {
+            if (!item.bundled or item.endpoints_len == 0) continue;
+            const id = item.idSlice();
+            @memcpy(index[written..][0..id.len], id);
+            written += id.len;
+            index[written] = '\n';
+            written += 1;
+        }
+        catalog_mutex.unlock();
+        if (written != 0) @import("../core/secret_file.zig").write(devIndexPath(&path), index[0..written]) catch {
+            logs.pushLog("warn", "sources", "Could not remember development source defaults", false);
+        };
+    }
     catalog_mutex.lock();
     install_snapshot = progress;
     install_busy = false;
@@ -445,7 +507,7 @@ fn readLocalManifest(append_only: bool) void {
         "data/plugins-manifest.json";
     const body = io.cwdReadFileAlloc(path, alloc, 262144) catch return;
     defer alloc.free(body);
-    parseManifest(body, append_only);
+    parseCatalog(body, append_only, true);
 }
 
 pub fn refresh() ApplyResult {
@@ -510,6 +572,10 @@ fn copyId(dst: []u8, dst_len: *usize, v: ?std.json.Value) bool {
 }
 
 fn parseManifest(body: []const u8, append_only: bool) void {
+    parseCatalog(body, append_only, false);
+}
+
+fn parseCatalog(body: []const u8, append_only: bool, bundled: bool) void {
     var parsed = std.json.parseFromSlice(std.json.Value, alloc, body, .{}) catch {
         fail("not JSON (check repo/token)");
         return;
@@ -534,7 +600,7 @@ fn parseManifest(body: []const u8, append_only: bool) void {
     if (!append_only) plugin_count = 0;
     for (arr_v.array.items) |p| {
         if (plugin_count >= MAX or p != .object) continue;
-        var pl = Plugin{};
+        var pl = Plugin{ .bundled = bundled };
         // IDs become file names and remote command targets. Reject malformed
         // or overlong values instead of truncating them into a different ID.
         if (!copyId(&pl.id, &pl.id_len, p.object.get("id"))) continue;
@@ -1061,4 +1127,13 @@ test "Native global modals offline SDL pixel capture: starter installation recov
     try testing.expectEqual(@as(usize, 0), repeated.installed);
     try testing.expectEqual(success.installed, repeated.already_installed);
     try testing.expect(!std.mem.eql(u8, failure.message(), repeated.message()));
+}
+
+test "development defaults are explicit and remember exact source IDs" {
+    try std.testing.expect(!devDefaultsEnabled(false, null));
+    try std.testing.expect(devDefaultsEnabled(true, null));
+    try std.testing.expect(devDefaultsEnabled(false, "1"));
+    try std.testing.expect(!devDefaultsEnabled(true, "0"));
+    try std.testing.expect(alreadySeeded("animehub\r\nradio-main\n", "radio-main"));
+    try std.testing.expect(!alreadySeeded("animehub\nradio-main\n", "radio"));
 }

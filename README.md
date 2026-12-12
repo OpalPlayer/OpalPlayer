@@ -248,6 +248,14 @@ cd OpalPlayer
 zig build run
 ```
 
+Desktop development launches with `zig build run` or `./dev.sh` install the
+bundled source plugins in the active configuration. Each new source is added
+once, so removing it later sticks. This does not install executable add-ons.
+Set `OPAL_DEV_PLUGINS=0` to skip automatic installation. Use
+`zig build -Ddev-plugins=true` for a standalone development binary with the
+same default. Normal packaged builds keep manual installation. Use a separate
+development configuration if you also run a release against the same account.
+
 <details>
 <summary><b>Linux and development</b></summary>
 

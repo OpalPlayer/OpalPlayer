@@ -101,6 +101,7 @@ trap cleanup INT TERM
 
 # Marks every app launched from here as a dev reload (see header).
 export OPAL_DEV_RELOAD=1
+export OPAL_DEV_PLUGINS="${OPAL_DEV_PLUGINS:-1}"
 
 # ── Build ──────────────────────────────────────────────────────
 # A real Zig compile error ("file.zig:L:C: error:") is the user's to fix — a

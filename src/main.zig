@@ -586,6 +586,12 @@ pub fn coreInit() !void {
                 // served under a 200) were still live add-ons in existing
                 // profiles after both were dropped from the shipped list.
                 _ = pr.retireDeadSources();
+                if (!mobile and !state.app.is_headless and !builtin.is_test) {
+                    const opts = @import("build_options");
+                    const dev_build = @hasDecl(opts, "dev_plugins") and opts.dev_plugins;
+                    if (pr.devDefaultsEnabled(dev_build, @import("core/io_global.zig").getenv("OPAL_DEV_PLUGINS")))
+                        pr.installDevDefaults();
+                }
             }
             @import("services/trakt.zig").init(); // load saved Trakt credentials/token
             @import("services/anilist.zig").init(); // load encrypted AniList token + retry queued progress
