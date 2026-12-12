@@ -581,20 +581,73 @@ pub fn pumpFrame(p: *player.MediaPlayer, viewport_px: dvui.Rect.Physical, frame_
     return new_frame;
 }
 
+pub fn renderStreamLookup(armed: bool, season: i32, episode: i32) void {
+    const wrap = @import("color_compat.zig").wrap;
+    var viewport = dvui.box(@src(), .{ .dir = .vertical }, .{
+        .expand = .both,
+        .background = true,
+        .color_fill = wrap(theme.colors.bg_app),
+        .padding = dvui.Rect.all(0),
+    });
+    defer viewport.deinit();
+
+    const compact = viewport.data().rect.h < 300 or viewport.data().rect.w < 360;
+    var status = dvui.box(@src(), .{ .dir = .vertical }, .{
+        .gravity_x = 0.5,
+        .gravity_y = 0.5,
+        .padding = dvui.Rect.all(theme.spacing.sm),
+    });
+    defer status.deinit();
+
+    {
+        const size: f32 = if (compact) 44 else 64;
+        var indicator = dvui.overlay(@src(), .{
+            .gravity_x = 0.5,
+            .min_size_content = .{ .w = size, .h = size },
+            .background = true,
+            .color_fill = wrap(theme.colors.bg_selected),
+            .corners = dvui.CornerRect.all(size / 2),
+            .margin = .{ .h = if (compact) theme.spacing.sm else theme.spacing.lg },
+        });
+        defer indicator.deinit();
+        dvui.spinner(@src(), .{
+            .expand = .both,
+            .padding = dvui.Rect.all(0),
+            .color_text = wrap(theme.colors.accent),
+        });
+        const glyph: f32 = if (compact) 16 else 22;
+        dvui.icon(@src(), "playback", icons.tvg.lucide.play, .{}, .{
+            .gravity_x = 0.5,
+            .gravity_y = 0.5,
+            .min_size_content = .{ .w = glyph, .h = glyph },
+            .color_text = wrap(theme.colors.accent),
+        });
+    }
+    if (armed and !compact) {
+        _ = dvui.label(@src(), "Season {d}  ·  Episode {d}", .{ season, episode }, .{
+            .gravity_x = 0.5,
+            .font = dvui.themeGet().font_heading.withSize(theme.font_size.small),
+            .color_text = wrap(theme.colors.accent),
+        });
+    }
+    _ = dvui.label(@src(), "Finding a stream", .{}, .{
+        .gravity_x = 0.5,
+        .font = dvui.themeGet().font_heading.withSize(if (compact) 18 else 24).withWeight(.bold),
+        .color_text = wrap(theme.colors.text_primary),
+    });
+    if (viewport.data().rect.h >= 200) {
+        _ = dvui.label(@src(), "Playback will start automatically.", .{}, .{
+            .gravity_x = 0.5,
+            .font = dvui.themeGet().font_body.withSize(if (compact) theme.font_size.small else theme.font_size.body),
+            .color_text = wrap(theme.colors.text_secondary),
+        });
+    }
+}
+
 pub fn renderGrid() !void {
     if (@import("../services/tmdb.zig").episode_play_pending.load(.acquire)) {
-        var waiting = dvui.box(@src(), .{ .dir = .vertical }, .{
-            .expand = .both,
-            .padding = dvui.Rect.all(theme.spacing.md),
-        });
-        defer waiting.deinit();
-        dvui.spinner(@src(), .{ .color_text = @import("color_compat.zig").wrap(theme.colors.accent) });
-        _ = dvui.label(@src(), "Finding stream…", .{}, .{
-            .color_text = @import("color_compat.zig").wrap(theme.colors.text_primary),
-        });
-        _ = dvui.label(@src(), "Playback starts when a matching stream is ready.", .{}, .{
-            .color_text = @import("color_compat.zig").wrap(theme.colors.text_secondary),
-        });
+        const watch = &state.app.pending_watch;
+        renderStreamLookup(watch.armed, watch.season, watch.episode);
         // Bounded, not per-frame: an unbounded refresh here pinned the whole app
         // at max frame rate for the entire duration of a stream lookup. The
         // timer alone drives the next frame; a dvui.refresh beside it undid the

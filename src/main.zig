@@ -36,6 +36,18 @@ test "TV detail module" {
     _ = @import("services/tmdb.zig");
 }
 
+test "Native TV episodes stream lookup" {
+    if (@import("build_options").headless) return error.SkipZigTest;
+    const capture = @import("ui/native_capture.zig").capture;
+    const fixture = struct {
+        fn draw() !void {
+            @import("ui/grid.zig").renderStreamLookup(true, 2, 6);
+        }
+    };
+    try capture(1280, 720, "stream-lookup", null, fixture.draw, null);
+    try capture(320, 480, "stream-lookup-small", null, fixture.draw, null);
+}
+
 test "Native TV episodes module" {
     if (!@import("build_options").headless) _ = @import("services/tmdb.zig");
 }
