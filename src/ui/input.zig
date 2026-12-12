@@ -167,10 +167,14 @@ pub fn processGlobalInputs() void {
             // (previous channel), L (go live), Tab (banner). Claimed only while
             // a Live TV channel is on screen, so chapters, cell selection and
             // speed reset keep their keys everywhere else.
-            if (!mod.control() and !mod.alt() and !mod.command()) if (liveTvKey(key)) |live_key| if (@import("../services/live_tv_session.zig").handleKey(live_key, mod.shift())) {
-                e.handled = true;
-                dvui.refresh(null, @src(), null);
-                continue;
+            if (!mod.control() and !mod.alt() and !mod.command()) {
+                if (liveTvKey(key)) |live_key| {
+                    if (@import("../services/live_tv_session.zig").handleKey(live_key, mod.shift())) {
+                        e.handled = true;
+                        dvui.refresh(null, @src(), null);
+                        continue;
+                    }
+                }
             }
 
             // Shift+I = keyboard-shortcuts cheat sheet. Must live OUTSIDE the
