@@ -159,7 +159,17 @@ pub fn processGlobalInputs() void {
             }
 
             // ── If a text entry is focused, suppress single-key shortcuts ──
-            if (dvui.focusedWidgetId() != null or state.app.command_palette_open or state.app.cheatsheet_open or wallpapers.capturesKeyboard()) {
+            // Let the same shortcut dismiss the sheet even when its close
+            // button owns focus, without passing the key to the player.
+            const sheet_key = key == .i and mod.shift() and !mod.control() and !mod.command() and !mod.alt();
+            const blocked = dvui.focusedWidgetId() != null or state.app.command_palette_open or wallpapers.capturesKeyboard();
+            if (sheet_key and (state.app.cheatsheet_open or !blocked)) {
+                state.app.cheatsheet_open = !state.app.cheatsheet_open;
+                e.handled = true;
+                dvui.refresh(null, @src(), null);
+                continue;
+            }
+            if (blocked or state.app.cheatsheet_open) {
                 continue;
             }
 
@@ -175,16 +185,6 @@ pub fn processGlobalInputs() void {
                         continue;
                     }
                 }
-            }
-
-            // Shift+I = keyboard-shortcuts cheat sheet. Must live OUTSIDE the
-            // no-modifier switch below — the old placement (`if (mod.shift())`
-            // inside a `!mod.shift()` guard) was dead code, leaving the cheat
-            // sheet unreachable in the default page-shell UI.
-            if (key == .i and mod.shift() and !mod.control() and !mod.alt()) {
-                state.app.cheatsheet_open = !state.app.cheatsheet_open;
-                dvui.refresh(null, @src(), null);
-                continue;
             }
 
             // D = Toggle drawer (legacy layout). In the default page shell the

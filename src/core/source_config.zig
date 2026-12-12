@@ -250,7 +250,21 @@ pub fn reload() void {
 /// source"): the site the user is browsing becomes a real, searchable source in
 /// one click — matching Opal's source-neutral, source_config-driven design.
 pub fn install(id: []const u8, json_fields: []const u8) bool {
+    if (!writeSource(id, json_fields, false)) return false;
+    reload();
+    return true;
+}
+
+/// Bulk installs only create missing files. The exclusive create protects
+/// changes made since the catalog snapshot. Reload once after the batch.
+pub fn installWithoutReload(id: []const u8, json_fields: []const u8) bool {
+    return writeSource(id, json_fields, true);
+}
+
+fn writeSource(id: []const u8, json_fields: []const u8, comptime exclusive: bool) bool {
     if (!pure.validId(id)) return false;
+    const secret_file = @import("secret_file.zig");
+    const persist = if (exclusive) secret_file.createNew else secret_file.write;
     var dir_buf: [600]u8 = undefined;
     const dir_path = sourcesDir(&dir_buf);
     io.cwdMakePath(dir_path) catch {};
@@ -259,13 +273,12 @@ pub fn install(id: []const u8, json_fields: []const u8) bool {
     const fp = std.fmt.bufPrint(&fp_buf, "{s}/{s}.json", .{ dir_path, id }) catch return false;
     switch (protectJsonSecrets(json_fields)) {
         .invalid => return false,
-        .unchanged => @import("secret_file.zig").write(fp, json_fields) catch return false,
+        .unchanged => persist(fp, json_fields) catch return false,
         .protected => |protected| {
             defer alloc.free(protected);
-            @import("secret_file.zig").write(fp, protected) catch return false;
+            persist(fp, protected) catch return false;
         },
     }
-    reload();
     return true;
 }
 

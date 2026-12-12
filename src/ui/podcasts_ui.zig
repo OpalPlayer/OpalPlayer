@@ -308,19 +308,27 @@ fn renderEpisodes(view: *const Snapshot) void {
         renderShowHero(view, compact, episodeProgress(view, 0, &lookup_budget));
 
         if (view.episode_count < view.episode_total) {
+            // The episode pane can be narrow even in a wide window with a sidebar.
+            const narrow = head.data().contentRect().w < 620;
+            const inset: f32 = if (narrow) theme.spacing.md else theme.spacing.xl;
+            const range = .{ view.episode_offset + 1, view.episode_offset + view.episode_count, view.episode_total };
+            if (narrow) _ = dvui.label(@src(), "{d}–{d} of {d}", range, .{
+                .color_text = cc.wrap(theme.colors.text_secondary),
+                .padding = .{ .x = inset, .h = theme.spacing.xs },
+            });
             var paging = dvui.box(@src(), .{ .dir = .horizontal }, .{
                 .expand = .horizontal,
-                .padding = .{ .x = theme.spacing.xl, .y = 0, .w = theme.spacing.xl, .h = theme.spacing.sm },
+                .padding = .{ .x = inset, .y = 0, .w = inset, .h = theme.spacing.sm },
             });
             defer paging.deinit();
-            if (view.episode_offset > 0 and components.actionButton(@src(), "Previous episodes", .secondary, 52101))
+            if (view.episode_offset > 0 and components.actionButton(@src(), if (narrow) "Previous" else "Previous episodes", .secondary, 52101))
                 podcasts.changeEpisodePage(view.generation, false);
-            _ = dvui.label(@src(), "{d}–{d} of {d} published episodes", .{ view.episode_offset + 1, view.episode_offset + view.episode_count, view.episode_total }, .{
+            if (!narrow) _ = dvui.label(@src(), "{d}–{d} of {d} published episodes", range, .{
                 .color_text = cc.wrap(theme.colors.text_secondary),
                 .gravity_y = 0.5,
                 .margin = .{ .x = 0, .y = 0, .w = theme.spacing.sm, .h = 0 },
             });
-            if (view.episode_offset + view.episode_count < view.episode_total and components.actionButton(@src(), "Next episodes", .secondary, 52102))
+            if (view.episode_offset + view.episode_count < view.episode_total and components.actionButton(@src(), if (narrow) "Next" else "Next episodes", .secondary, 52102))
                 podcasts.changeEpisodePage(view.generation, true);
         }
         if (view.episodes_failed) _ = dvui.label(@src(), "Showing saved episodes. Reconnecting…", .{}, .{

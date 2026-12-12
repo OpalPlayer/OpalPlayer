@@ -52,7 +52,9 @@ pub fn recents(rows: []const state.BrowserLink) void {
         tile.deinit();
         const title = if (link.text_len > 0) link.text[0..link.text_len] else host;
         var caption = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
-        dvui.labelNoFmt(@src(), title, .{}, .{ .expand = .horizontal, .max_size_content = dvui.Options.MaxSize.width(70), .gravity_y = 0.5, .color_text = .{ .color = theme.colors.text_primary }, .font = dvui.themeGet().font_body.withSize(theme.font_size.small) });
+        const caption_font = dvui.themeGet().font_body.withSize(theme.font_size.small);
+        var short_title: [512]u8 = undefined;
+        dvui.labelNoFmt(@src(), c.elideMiddle(title, caption_font, 70, &short_title), .{}, .{ .expand = .horizontal, .max_size_content = dvui.Options.MaxSize.width(70), .gravity_y = 0.5, .color_text = .{ .color = theme.colors.text_primary }, .font = caption_font });
         const new_tab = c.iconButton(@src(), icons.@"arrow-up-right", "Open in new tab", false);
         caption.deinit();
         card.deinit();

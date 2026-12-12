@@ -279,3 +279,12 @@ pub fn renderLiveTvTab() void {
         }
     }
 }
+
+pub const shortcuts = [_][2][]const u8{
+    .{ "Tab", "Toggle channel details" },
+    .{ "PgUp / PgDn", "Next / previous channel" },
+    .{ "0–9", "Enter channel number" },
+    .{ "Enter", "Tune immediately" },
+    .{ "Backspace", "Clear digits or return to last channel" },
+    .{ "L", "Go live" },
+};

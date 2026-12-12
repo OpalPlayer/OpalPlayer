@@ -380,7 +380,10 @@ fn renderControlBar() void {
             .{ .id = @intFromEnum(tp.Filter.on_disk), .label = "On disk", .icon = icons.tvg.lucide.folder },
             .{ .id = @intFromEnum(tp.Filter.history), .label = "History", .icon = icons.tvg.lucide.history },
         };
-        if (row.menu(@src(), .{ .items = &chips, .selected = @intFromEnum(filter) })) |id| filter = @enumFromInt(id);
+        if (row.menu(@src(), .{ .items = &chips, .selected = @intFromEnum(filter) })) |id| {
+            if (id != @intFromEnum(filter)) transfers_scroll.viewport.y = 0;
+            filter = @enumFromInt(id);
+        }
     }
 
     // ── Paste-a-URL download: the HTTP downloader otherwise only has the
@@ -396,6 +399,9 @@ fn renderControlBar() void {
                 if (gallerydl.enabled() and gdl_pure.shouldUseGalleryDl(clip)) {
                     _ = gallerydl.fetch(clip);
                 } else if (httpdl.startUrl(clip)) {
+                    // HTTP rows are at the top and hidden in the other filters.
+                    if (filter != .all and filter != .downloading) filter = .downloading;
+                    transfers_scroll.viewport.y = 0;
                     state.showToast("Download started from clipboard URL");
                 } else {
                     state.showToastTyped("Couldn't start that download", .err);

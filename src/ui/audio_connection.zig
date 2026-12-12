@@ -193,7 +193,7 @@ fn renderPrompt() void {
         .x = win.r.x + win.r.w - theme.spacing.xl * s,
         .y = win.r.y + win.r.h - bottom_pt * s,
     };
-    const width = @min(@as(f32, 360), win.r.w / s - 2 * theme.spacing.xl);
+    const width = std.math.clamp(win.r.w / s - 2 * theme.spacing.xl, 0, 360);
     var fw: dvui.FloatingWidget = undefined;
     fw.init(@src(), .{ .from = anchor, .from_gravity_x = 0.0, .from_gravity_y = 0.0 }, .{
         .min_size_content = .{ .w = width },
@@ -253,21 +253,28 @@ fn renderPrompt() void {
         {
             var text_col = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .gravity_y = 0.5 });
             defer text_col.deinit();
-            _ = dvui.label(@src(), "Audio device connected", .{}, .{
-                .font = dvui.themeGet().font_body.withSize(theme.font_size.body).withWeight(.bold),
+            const text_w = @max(0, width - 96);
+            const heading = dvui.themeGet().font_body.withSize(theme.font_size.body).withWeight(.bold);
+            const title: []const u8 = if (heading.textSizeEx("Audio device connected", .{}).w <= text_w) "Audio device connected" else "New audio device";
+            _ = dvui.label(@src(), "{s}", .{title}, .{
+                .font = heading,
                 .color_text = @import("color_compat.zig").wrap(theme.colors.text_primary),
             });
             // Fit text to the column (badge, close button and padding ~120):
             // a label's min width is its full text, which would push the close
             // button out of the card.
-            const text_w = width - 96;
             const small = dvui.themeGet().font_body.withSize(theme.font_size.small);
             var nb: [160]u8 = undefined;
             var fit_buf: [160]u8 = undefined;
-            _ = dvui.label(@src(), "{s}", .{fitText(small, @import("../core/text.zig").safeUtf8Buf(device.label(), &nb), text_w, &fit_buf)}, .{
+            const device_name = @import("../core/text.zig").safeUtf8Buf(device.label(), &nb);
+            const short_name = fitText(small, device_name, text_w, &fit_buf);
+            var device_wd: dvui.WidgetData = undefined;
+            _ = dvui.label(@src(), "{s}", .{short_name}, .{
+                .data_out = &device_wd,
                 .font = small,
                 .color_text = @import("color_compat.zig").wrap(theme.colors.text_secondary),
             });
+            if (!std.mem.eql(u8, short_name, device_name)) components.tip(@src(), device_wd, device_name);
             var hint_buf: [96]u8 = undefined;
             _ = dvui.label(@src(), "{s}", .{fitText(small, "Paused. Switch to listen here.", text_w, &hint_buf)}, .{
                 .font = small,

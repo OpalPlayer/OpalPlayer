@@ -727,14 +727,17 @@ fn renderHistoryContent() void {
 
         // Title (extract basename for nicer display)
         var display_name = name;
-        if (std.mem.lastIndexOfScalar(u8, name, '/')) |slash| {
+        if (std.mem.lastIndexOfAny(u8, name, "/\\")) |slash| {
             if (slash + 1 < name.len) display_name = name[slash + 1 ..];
         }
-        dvui.labelNoFmt(@src(), @import("../core/text.zig").safeUtf8(display_name), .{}, .{
+        const title_width = @max(32, scroll.data().contentRect().w - 140);
+        var title_buf: [1024]u8 = undefined;
+        const title = components.elideMiddle(@import("../core/text.zig").safeUtf8(display_name), dvui.themeGet().font_body, title_width, &title_buf);
+        dvui.labelNoFmt(@src(), title, .{}, .{
             .id_extra = i + 6000,
             .color_text = @import("color_compat.zig").wrap(theme.colors.text_primary),
             .expand = .horizontal,
-            .max_size_content = dvui.Options.MaxSize.width(@max(80, scroll.data().contentRect().w - 140)),
+            .max_size_content = dvui.Options.MaxSize.width(title_width),
             .gravity_y = 0.5,
         });
 

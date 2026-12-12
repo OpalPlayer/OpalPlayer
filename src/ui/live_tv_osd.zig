@@ -8,9 +8,8 @@
 //!   │         NEXT 21:30  Newsnight                            │
 //!   └──────────────────────────────────────────────────────────┘
 //!
-//! The banner appears on every tune / zap / Tab and fades after
-//! live_tv_session_pure.BANNER_MS; it also stays up while the player controls
-//! are showing, and while typed channel digits are pending.
+//! Tab toggles channel details. Tuning and moving the pointer keep the video
+//! clear. Numeric entry gets a small readout until it commits.
 
 const std = @import("std");
 const dvui = @import("dvui");
@@ -78,7 +77,7 @@ pub fn render() void {
 
     const p = state.app.players.items[state.app.active_player_idx];
     const controls = state.app.show_cell_overlay;
-    const banner_alpha: f32 = if (controls) 1 else session.bannerAlpha(now_ms);
+    const banner_alpha = session.bannerAlpha(now_ms);
 
     var anchor = dvui.overlay(@src(), .{ .expand = .both });
     defer anchor.deinit();
@@ -100,7 +99,22 @@ pub fn render() void {
     }
 
     if (session.lag.isBehind() and (controls or banner_alpha > 0 or p.cached_paused)) renderGoLive();
-    if (banner_alpha <= 0) return;
+    if (banner_alpha <= 0) {
+        const digits = session.digitEntry();
+        if (digits.pending()) {
+            var buf: [spure.MAX_DIGITS]u8 = undefined;
+            _ = dvui.label(@src(), "{s}", .{digits.display(&buf)}, .{
+                .margin = .{ .x = theme.spacing.lg, .y = 64, .w = 0, .h = 0 },
+                .padding = .{ .x = theme.spacing.md, .y = theme.spacing.sm, .w = theme.spacing.md, .h = theme.spacing.sm },
+                .background = true,
+                .color_fill = .{ .color = theme.colors.bg_glass },
+                .color_text = .{ .color = theme.colors.accent },
+                .corners = dvui.CornerRect.all(theme.radius.sm),
+                .font = dvui.themeGet().font_heading,
+            });
+        }
+        return;
+    }
 
     const prev_alpha = dvui.alpha(banner_alpha);
     defer dvui.alphaSet(prev_alpha);

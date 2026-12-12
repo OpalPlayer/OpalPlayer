@@ -143,10 +143,17 @@ pub fn render() void {
         _ = dvui.label(@src(), "Search Opal", .{}, .{ .data_out = &title_data, .color_text = colors.wrap(theme.colors.text_primary) });
         if (@import("builtin").is_test) title_rect = title_data.borderRectScale().r;
         var hint_data: dvui.WidgetData = undefined;
-        _ = dvui.label(@src(), "Arrow keys to move · Enter to open · Esc to close", .{}, .{
+        const hint_font = dvui.themeGet().font_body.withSize(theme.font_size.small);
+        const full_hint = "Arrow keys to move · Enter to open · Esc to close";
+        const available = words.data().contentRect().w;
+        const hint: []const u8 = if (hint_font.textSizeEx(full_hint, .{}).w + theme.spacing.sm <= available)
+            full_hint
+        else
+            "↑↓ Move · Enter · Esc";
+        _ = dvui.label(@src(), "{s}", .{hint}, .{
             .data_out = &hint_data,
             .color_text = colors.wrap(theme.colors.text_secondary),
-            .font = dvui.themeGet().font_body.withSize(theme.font_size.small),
+            .font = hint_font,
         });
         if (@import("builtin").is_test) hint_rect = hint_data.borderRectScale().r;
         words.deinit();

@@ -13,7 +13,7 @@ pub const Dir = enum { prev, next };
 pub const DIGIT_COMMIT_MS: i64 = 1500;
 /// Most digits a channel number can have (the zap list is capped at 1200).
 pub const MAX_DIGITS: usize = 4;
-/// How long the channel banner stays up after a zap / Tab, fade included.
+/// How long the channel details stay up after Tab, fade included.
 pub const BANNER_MS: i64 = 3500;
 /// Fade-out tail at the end of BANNER_MS.
 pub const BANNER_FADE_MS: i64 = 600;
@@ -94,7 +94,7 @@ pub const DigitEntry = struct {
         self.len = 0;
     }
 
-    /// "14_" style text for the banner while digits are pending.
+    /// "14_" style text for the compact channel number while typing.
     pub fn display(self: *const DigitEntry, buf: []u8) []const u8 {
         var n: usize = 0;
         for (self.digits[0..self.len]) |d| {
@@ -294,5 +294,3 @@ test "banner fades at the end of its window" {
     try std.testing.expect(mid > 0.45 and mid < 0.55);
     try std.testing.expectEqual(@as(f32, 0), bannerAlpha(1000, 1000 + BANNER_MS));
 }
-
-

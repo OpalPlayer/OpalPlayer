@@ -45,14 +45,17 @@ pub fn renderSnapshot(value: updater.Snapshot) Action {
     bounds = popup.data().borderRectScale().r;
     var header = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .margin = .{ .h = 10 } });
     dvui.icon(@src(), "Update", if (value.is_ready) icons.@"circle-check" else icons.download, .{}, .{ .min_size_content = .{ .w = 20, .h = 20 }, .gravity_y = 0.5, .color_text = .{ .color = theme.colors.accent }, .margin = .{ .w = 8 } });
-    dvui.labelNoFmt(@src(), if (value.is_checking) "Checking for updates" else if (!value.has_update) "Could not check for updates" else if (value.is_ready) "Ready to restart" else if (value.is_downloading) "Downloading update" else "Update available", .{}, .{ .font = dvui.themeGet().font_heading, .expand = .horizontal, .color_text = .{ .color = theme.colors.text_primary }, .gravity_y = 0.5 });
+    const heading: []const u8 = if (value.is_checking) "Checking for updates" else if (!value.has_update) "Could not check for updates" else if (value.is_ready) "Ready to restart" else if (value.is_downloading) "Downloading update" else "Update available";
+    const compact: []const u8 = if (value.is_checking) "Checking…" else if (!value.has_update) "Check failed" else if (value.is_ready) "Ready" else if (value.is_downloading) "Downloading…" else "Update";
+    const font = dvui.themeGet().font_heading;
+    // Reserve space for the icon and dismiss button, even with larger fonts.
+    dvui.labelNoFmt(@src(), if (font.textSize(heading).w + 72 <= header.data().contentRect().w) heading else compact, .{}, .{ .font = font, .expand = .horizontal, .color_text = .{ .color = theme.colors.text_primary }, .gravity_y = 0.5 });
     if (c.iconButton(@src(), icons.x, "Remind me later", false)) result = .later;
     header.deinit();
     var version: [128]u8 = undefined;
     if (value.has_update) {
         var version_row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
         c.bodyText(@src(), std.fmt.bufPrint(&version, "Opal v{s}  ·  Current v{s}", .{ value.latestTag(), updater.APP_VERSION }) catch "Opal update", theme.colors.text_secondary);
-        _ = dvui.spacer(@src(), .{ .expand = .horizontal });
         if (c.iconButton(@src(), icons.@"book-open", "What's new", false)) result = .notes;
         version_row.deinit();
     }

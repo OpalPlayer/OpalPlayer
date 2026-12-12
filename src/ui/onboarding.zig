@@ -55,11 +55,9 @@ pub fn render() void {
     defer scroll.deinit();
     components.bodyText(@src(), "Play a file on this device or explore movies and TV.", theme.colors.text_secondary);
     _ = dvui.spacer(@src(), .{ .min_size_content = .{ .h = theme.spacing.md } });
-    // One action row, primary last (rightmost) — the dialog convention.
-    var actions = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
+    // Keep the primary action reachable when a narrow pane needs two rows.
+    var actions = dvui.flexbox(@src(), .{ .justify_content = .center }, .{ .expand = .horizontal });
     defer actions.deinit();
-    var gap = dvui.box(@src(), .{}, .{ .expand = .horizontal });
-    gap.deinit();
     if (components.actionButton(@src(), "Browse movies & TV", .secondary, 2)) {
         state.app.browse_source = .TMDB;
         state.app.router.navigate(.browse);

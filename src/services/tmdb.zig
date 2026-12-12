@@ -2819,9 +2819,7 @@ pub fn playEpisodeOf(
     const q = @import("tmdb_pure.zig").episodeQuery(raw_name, season, episode, &qbuf);
 
     // Smart play in a worker (copy the query BY VALUE per thread conventions).
-    // Drives the Resume / Play-latest buttons' "Finding…" state. The toast
-    // expires after 3.5s but the resolve can run ~15s, so the button is the
-    // only feedback that survives the whole wait.
+    // The player and Resume / Play-latest buttons show progress until resolution.
     episode_play_pending.store(true, .release);
     // The click is handled AFTER this frame's button already drew itself idle,
     // so without an explicit repaint the busy state would not appear until the
@@ -2830,7 +2828,6 @@ pub fn playEpisodeOf(
     @memcpy(episode_query[0..q.len], q);
     episode_query_len = q.len;
     spawnEpisodeResolve(generation);
-    state.showToast("Finding the best stream…");
 }
 
 /// Worker: resolve every source for `query`, auto-play the first CONFIDENT

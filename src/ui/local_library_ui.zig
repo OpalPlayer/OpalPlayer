@@ -214,7 +214,7 @@ pub fn render() void {
         }
     }
 
-    var controls = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
+    var controls = dvui.box(@src(), .{ .dir = if (stacked) .vertical else .horizontal }, .{ .expand = .horizontal });
     var search = dvui.textEntry(@src(), .{
         .text = .{ .buffer = &query_buf },
         .placeholder = "Search indexed files…",
@@ -227,7 +227,10 @@ pub fn render() void {
     search.deinit();
     // On/off → themed compact toggle (CLAUDE.md), not a label-swapping button.
     {
-        var toggle = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_y = 0.5, .margin = .{ .x = theme.spacing.sm, .y = 0, .w = 0, .h = 0 } });
+        var toggle = dvui.box(@src(), .{ .dir = .horizontal }, .{
+            .gravity_y = 0.5,
+            .margin = if (stacked) .{ .y = theme.spacing.sm } else .{ .x = theme.spacing.sm },
+        });
         defer toggle.deinit();
         components.compactToggle(@src(), "Likely duplicates", &duplicates_only);
     }

@@ -1708,6 +1708,8 @@ pub fn renderLiquidGlassOverlay() void {
 
     const active_p = state.app.players.items[state.app.active_player_idx];
     if (active_p.provider != .mpv) return;
+    // A failed episode has recovery actions in the player, no seekable audio.
+    if (active_p.playback_origin == .podcast and active_p.load_error_len > 0 and !pickerOpen()) return;
     const show_media_title = !active_p.is_loading and footer_pure.showMediaTitleInControls(@import("builtin").os.tag == .macos);
 
     // Hide transport/badges when no media: no texture, no torrent, no URL loaded.

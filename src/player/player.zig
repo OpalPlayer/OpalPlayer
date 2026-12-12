@@ -2208,7 +2208,9 @@ pub const MediaPlayer = struct {
 
     pub fn alternateLabel(self: *const MediaPlayer) []const u8 {
         if (!self.hasAlternateSource()) return "";
-        return if (self.playback_origin == .podcast and std.mem.startsWith(u8, self.fallback_url[0..self.fallback_url_len], "https://archive.org/download/"))
+        const url = self.fallback_url[0..self.fallback_url_len];
+        return if (self.playback_origin == .podcast and (std.mem.startsWith(u8, url, "https://archive.org/download/") or
+            std.mem.startsWith(u8, url, "https://web.archive.org/web/")))
             "Play archived recording"
         else
             "Try alternate source";
