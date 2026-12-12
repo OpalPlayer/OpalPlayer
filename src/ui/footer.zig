@@ -1789,26 +1789,7 @@ pub fn renderLiquidGlassOverlay() void {
         .{ .offset = 0.76, .color = theme.playerGlass(224) },
         .{ .offset = 1, .color = theme.playerGlass(242) },
     };
-    // Interpolate vertex alpha directly. A texture-backed gradient can
-    // disappear over SDL video surfaces. This strip needs no texture or heap.
-    const bounds = panel.data().contentRectScale().r;
-    if (bounds.w > 0 and bounds.h > 0) {
-        var vertices: [stops.len * 2]dvui.Vertex = undefined;
-        var indices: [(stops.len - 1) * 6]dvui.Vertex.Index = undefined;
-        for (stops, 0..) |stop, i| {
-            const y = bounds.y + bounds.h * stop.offset;
-            const col = dvui.Color.PMA.fromColor(stop.color.opacity(dvui.currentWindow().alpha));
-            vertices[i * 2] = .{ .pos = .{ .x = bounds.x, .y = y }, .col = col };
-            vertices[i * 2 + 1] = .{ .pos = .{ .x = bounds.x + bounds.w, .y = y }, .col = col };
-            if (i > 0) {
-                const a: dvui.Vertex.Index = @intCast((i - 1) * 2);
-                indices[(i - 1) * 6 ..][0..6].* = .{ a, a + 2, a + 1, a + 1, a + 2, a + 3 };
-            }
-        }
-        dvui.renderTriangles(.{ .vertexes = &vertices, .indices = &indices, .bounds = bounds }, null) catch {
-            bounds.fill(.all(0), .{ .color = .{ .color = theme.playerGlass(196) } });
-        };
-    }
+    paintPlayerFade(panel.data().contentRectScale().r, stops);
     var panel_content = dvui.box(@src(), .{ .dir = .vertical }, .{
         .expand = .horizontal,
         .gravity_y = 1.0,
@@ -2512,6 +2493,13 @@ pub fn renderLiquidGlassOverlay() void {
         defer options_scroll.deinit();
         // Content size from the previous layout pass; next frame fits to it.
         more_menu_content_h = options_scroll.si.virtual_size.h;
+        if (!compact and is_paused and active_p.texture != null and state.app.router.current == .player) {
+            if (pickerMenuChip(@src(), 732, icons.tvg.lucide.@"eye-off", "Hide controls", false, "Move the pointer or press a key to show controls again", .none)) {
+                closePickers();
+                state.app.frame_focus = true;
+                dvui.refresh(null, @src(), null);
+            }
+        }
         const tv_lib = @import("../services/tv_library.zig");
         if (tv_lib.playingEpisode()) {
             if (pickerMenuChip(@src(), 717, icons.tvg.lucide.@"chevron-first", "Previous episode", tv_lib.neighborEpisode(-1) != null, "Previous episode", .none)) {
@@ -3354,6 +3342,14 @@ pub fn renderResumePrompt() void {
 pub var toast_rect_for_test: dvui.Rect = .{};
 pub fn renderToast() void {
     if (state.app.toast_len == 0) return;
+    // Discard routine feedback while inspecting a frame, so it cannot pop
+    // back up when the viewer moves the pointer. Keep actionable failures.
+    if (state.app.router.current == .player and state.app.frame_focus and
+        (state.app.toast_type == .info or state.app.toast_type == .success))
+    {
+        state.app.toast_len = 0;
+        return;
+    }
     const now = @import("../core/io_global.zig").milliTimestamp();
     if (now >= state.app.toast_expire) {
         state.app.toast_len = 0;
@@ -3420,6 +3416,45 @@ fn renderToastBody() void {
         .err => icons.tvg.lucide.x,
     };
 
+    if (state.app.router.current == .player) {
+        // Keep the top navigation and subtitle band clear. A fixed inset
+        // avoids walking down the picture as the player gets taller.
+        const available = dvui.parentGet().data().contentRect().w;
+        const inset: f32 = if (state.app.fullscreen_player_idx != null or state.app.frame_focus) 16 else 54;
+        var snapshot: [128]u8 = undefined;
+        const message = @import("../core/text.zig").safeUtf8Buf(state.app.toast_buf[0..state.app.toast_len], &snapshot);
+        const font = theme.mediaTitleFont(message, dvui.themeGet().font_body.withSize(theme.font_size.small));
+        const width = @max(1, @min(420, available - 68, @ceil(font.textSizeEx(message, .{}).w) + 2));
+        var pill = dvui.box(@src(), .{ .dir = .horizontal }, .{
+            .gravity_x = 0.5,
+            .margin = .{ .y = inset },
+            .padding = .{ .x = 10, .y = 7, .w = 10, .h = 7 },
+            .background = true,
+            .corners = dvui.CornerRect.all(theme.radius.md),
+            .color_fill = @import("color_compat.zig").wrap(theme.playerGlass(222)),
+        });
+        defer pill.deinit();
+        _ = dvui.icon(@src(), "feedback", toast_icon, .{}, .{
+            .color_text = @import("color_compat.zig").wrap(toast_color),
+            .min_size_content = .{ .w = 14, .h = 14 },
+            .gravity_y = 0.5,
+            .margin = .{ .w = 6 },
+        });
+        var copy = dvui.textLayout(@src(), .{ .break_lines = true }, .{
+            .min_size_content = .{ .w = width, .h = 0 },
+            .max_size_content = .{ .w = width, .h = std.math.floatMax(f32) },
+            .gravity_y = 0.5,
+            .font = font,
+            .color_text = @import("color_compat.zig").wrap(player_text),
+            .padding = .{},
+            .margin = .{},
+            .background = false,
+        });
+        copy.addText(message, .{});
+        copy.deinit();
+        return;
+    }
+
     // Toast container — top-center, flat elevated surface + one soft shadow.
     // No colored border; the type is conveyed by the icon hue alone.
     var toast_box = dvui.box(@src(), .{ .dir = .horizontal }, .{
@@ -3459,7 +3494,7 @@ fn renderToastBody() void {
 /// Toggle with Ctrl+I (already wired in input.zig as media_info_open toggle —
 /// this overlay uses a separate `stats_overlay_open` flag).
 pub fn renderStatsOverlay() void {
-    if (!state.app.stats_overlay_open) return;
+    if (!state.app.stats_overlay_open or state.app.frame_focus) return;
     if (state.app.active_player_idx >= state.app.players.items.len) return;
     const p = state.app.players.items[state.app.active_player_idx];
     if (p.provider != .mpv) return;
@@ -3584,4 +3619,27 @@ fn renderStatRow(label: []const u8, value: []const u8, id_extra: usize) void {
         .id_extra = id_extra + 200,
         .color_text = @import("color_compat.zig").wrap(theme.colors.text_primary),
     });
+}
+
+/// Share the same texture-free fade across the two edges of the player.
+pub fn paintPlayerFade(bounds: dvui.Rect.Physical, stops: [5]dvui.Gradient.Stop) void {
+    // Interpolate vertex alpha directly. A texture-backed gradient can
+    // disappear over SDL video surfaces. This strip needs no texture or heap.
+    if (bounds.w > 0 and bounds.h > 0) {
+        var vertices: [stops.len * 2]dvui.Vertex = undefined;
+        var indices: [(stops.len - 1) * 6]dvui.Vertex.Index = undefined;
+        for (stops, 0..) |stop, i| {
+            const y = bounds.y + bounds.h * stop.offset;
+            const col = dvui.Color.PMA.fromColor(stop.color.opacity(dvui.currentWindow().alpha));
+            vertices[i * 2] = .{ .pos = .{ .x = bounds.x, .y = y }, .col = col };
+            vertices[i * 2 + 1] = .{ .pos = .{ .x = bounds.x + bounds.w, .y = y }, .col = col };
+            if (i > 0) {
+                const a: dvui.Vertex.Index = @intCast((i - 1) * 2);
+                indices[(i - 1) * 6 ..][0..6].* = .{ a, a + 2, a + 1, a + 1, a + 2, a + 3 };
+            }
+        }
+        dvui.renderTriangles(.{ .vertexes = &vertices, .indices = &indices, .bounds = bounds }, null) catch {
+            bounds.fill(.all(0), .{ .color = .{ .color = theme.playerGlass(196) } });
+        };
+    }
 }

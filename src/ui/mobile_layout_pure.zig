@@ -58,6 +58,38 @@ pub const THUMB_DIA: f32 = 16;
 /// fade, and the fade length.
 pub const CHROME_HIDE_MS: i64 = 2500;
 pub const CHROME_FADE_MS: i64 = 220;
+
+/// Measure travel from the last accepted position so a slow, deliberate
+/// movement still reveals controls. Repeated coordinates and tiny tremors
+/// should not continually restart the idle clock.
+pub const ChromePointer = struct {
+    x: f32 = 0,
+    y: f32 = 0,
+    initialized: bool = false,
+
+    pub fn activity(self: *ChromePointer, x: f32, y: f32, deliberate: bool) bool {
+        if (!std.math.isFinite(x) or !std.math.isFinite(y)) return deliberate;
+        const dx = x - self.x;
+        const dy = y - self.y;
+        if (!deliberate and self.initialized and dx * dx + dy * dy < 9) return false;
+        self.* = .{ .x = x, .y = y, .initialized = true };
+        return true;
+    }
+};
+
+test "pointer jitter stays quiet while slow movement and stationary clicks wake chrome" {
+    var p = ChromePointer{};
+    try std.testing.expect(p.activity(300, 150, false));
+    try std.testing.expect(!p.activity(300, 150, false));
+    try std.testing.expect(!p.activity(299, 151, false));
+    try std.testing.expect(!p.activity(301, 150, false));
+    try std.testing.expect(!p.activity(302, 150, false));
+    try std.testing.expect(p.activity(303, 150, false));
+    try std.testing.expect(p.activity(303, 150, true));
+    try std.testing.expect(!p.activity(std.math.nan(f32), 0, false));
+    try std.testing.expect(!p.activity(304, 150, false));
+}
+
 /// Chrome opacity 0..1: held (paused / popover open) or fresh activity = 1,
 /// then a linear fade, then 0. Zero exactly when `chromeVisible` is false.
 pub fn chromeOpacity(idle_ms: i64, held: bool, threshold_ms: i64, fade_ms: i64) f32 {

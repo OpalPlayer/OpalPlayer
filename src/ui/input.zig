@@ -66,6 +66,8 @@ pub fn processGlobalInputs() void {
                 } else if (state.app.cheatsheet_open) {
                     state.app.cheatsheet_open = false;
                     e.handled = true;
+                } else if (state.app.router.current == .settings and @import("locale_picker.zig").dismiss()) {
+                    e.handled = true;
                 } else if (dvui.focusedWidgetId() != null) {
                     dvui.focusWidget(null, null, null);
                 } else if (footer.pickerOpen()) {

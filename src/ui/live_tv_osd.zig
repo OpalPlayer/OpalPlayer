@@ -69,6 +69,7 @@ fn logoTexture(ch: *const ipure.IptvChannel) ?dvui.Texture {
 
 /// Player-page overlay entry point (shell.zig, next to the stats overlay).
 pub fn render() void {
+    if (state.app.frame_focus) return;
     if (!session.active()) return;
     const ch = session.playingChannel() orelse return;
     const now_ms = io.milliTimestamp();

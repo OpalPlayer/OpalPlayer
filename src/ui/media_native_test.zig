@@ -48,7 +48,7 @@ test "Native media offline SDL fixture: wallpaper preview reuses its decoder acr
 }
 var fixture_player: ?*player.MediaPlayer = null;
 var draw_count: usize = 0;
-var mode: enum { dock, player, more, playlist, torrent, torrent_loading, file_loading, torrent_playing, torrent_playing_unified, youtube, youtube_bar, podcast_missing, podcast_retry, dead_torrent, live_tv, live_tv_clear, now_playing } = .dock;
+var mode: enum { dock, player, more, playlist, torrent, torrent_loading, file_loading, torrent_playing, torrent_playing_unified, youtube, youtube_bar, paused_frame, hidden_controls, podcast_missing, podcast_retry, dead_torrent, live_tv, live_tv_clear, now_playing } = .dock;
 
 fn torrentPlayingFixture() bool {
     return mode == .torrent_playing or mode == .torrent_playing_unified;
@@ -56,7 +56,7 @@ fn torrentPlayingFixture() bool {
 
 /// Fixtures that draw the full shell over a (black) video texture.
 fn videoFixture() bool {
-    return torrentPlayingFixture() or mode == .live_tv or mode == .live_tv_clear or mode == .now_playing;
+    return mode == .paused_frame or mode == .hidden_controls or torrentPlayingFixture() or mode == .live_tv or mode == .live_tv_clear or mode == .now_playing;
 }
 
 fn field(buffer: []u8, len: *usize, value: []const u8) void {
@@ -271,7 +271,13 @@ fn setup() !void {
     state.app.ui_scale = 1;
     @import("shell.zig").mac_titlebar_inset = if (mode == .torrent_playing_unified) 78 else 0;
     state.app.active_player_idx = 0;
-    state.app.show_cell_overlay = !loading_fixture;
+    state.app.frame_focus = mode == .hidden_controls;
+    state.app.show_cell_overlay = !loading_fixture and !state.app.frame_focus;
+    if (mode == .paused_frame or mode == .hidden_controls) {
+        p.cached_vid_no = false;
+        p.cached_playlist_count = 1;
+        field(&p.np_title, &p.np_title_len, "Tidal Light");
+    }
     if (mode == .now_playing) {
         // Playing video, viewed from Home: the title-bar pill + hover card.
         p.cached_vid_no = false;
@@ -285,6 +291,7 @@ fn setup() !void {
 }
 
 fn cleanup() void {
+    state.app.frame_focus = false;
     footer.closePickers();
     footer.setTorrentFixtureForTest(null);
     @import("shell.zig").mac_titlebar_inset = 0;
@@ -308,7 +315,7 @@ fn draw() !void {
     draw_count += 1;
     if (videoFixture()) {
         const p = fixture_player.?;
-        if (p.texture == null and mode == .now_playing) {
+        if (p.texture == null and (mode == .now_playing or mode == .paused_frame or mode == .hidden_controls)) {
             // A visible gradient "frame" so the card's preview is checkable.
             var px: [16 * 9]dvui.Color.PMA = undefined;
             for (&px, 0..) |*q, k| q.* = .{ .r = @intCast(40 + (k % 16) * 10), .g = 60, .b = @intCast(120 + (k / 16) * 12), .a = 255 };
@@ -322,7 +329,12 @@ fn draw() !void {
     if (mode == .torrent_loading or mode == .file_loading or videoFixture()) {
         @import("components.zig").beginFrame();
         if (mode == .now_playing) @import("now_playing.zig").openCardForTest();
-        return @import("shell.zig").render();
+        try @import("shell.zig").render();
+        if (mode == .hidden_controls and draw_count >= 8) {
+            try std.testing.expectEqual(@as(f32, 0), footer.chromeOpacityNow());
+            try std.testing.expect(!@import("shell.zig").mouseInPlayerTopChrome(.{ .x = 30, .y = 16 }));
+        }
+        return;
     }
     if (mode == .podcast_missing or mode == .podcast_retry) {
         @import("components.zig").beginFrame();
@@ -381,7 +393,7 @@ test "Native media offline SDL fixture" {
         return;
     }
     for ([_][2]u32{ .{ 1360, 850 }, .{ 640, 800 } }) |size| {
-        for ([_]@TypeOf(mode){ .dock, .player, .more, .playlist, .torrent, .torrent_loading, .file_loading, .torrent_playing, .torrent_playing_unified, .youtube, .youtube_bar, .podcast_missing, .podcast_retry, .live_tv, .live_tv_clear, .now_playing }) |view| {
+        for ([_]@TypeOf(mode){ .dock, .player, .more, .playlist, .torrent, .torrent_loading, .file_loading, .torrent_playing, .torrent_playing_unified, .youtube, .youtube_bar, .paused_frame, .hidden_controls, .podcast_missing, .podcast_retry, .live_tv, .live_tv_clear, .now_playing }) |view| {
             if (clock.getenv("OPAL_MEDIA_CASE")) |only| {
                 var cases = std.mem.splitScalar(u8, only, ',');
                 var selected = false;

@@ -63,6 +63,7 @@ fn setup() !void {
     state.app.browse_source = current.tab;
     if (current.nav_api) state.navigateToTabNow(current.tab);
     state.app.settings_tab = current.settings;
+    @import("locale_picker.zig").setOpenForTest(std.mem.eql(u8, current.name, "settings-languages"));
     state.app.plugin_tab = current.plugin;
     @import("../services/plugins.zig").setSourceFixtureForTest(current.route == .plugins and current.plugin == .sources);
     @import("../services/comics.zig").setAllSourcesFixtureForTest(current.comic_sources);
@@ -328,6 +329,13 @@ fn draw() !void {
         if (std.mem.startsWith(u8, current.name, "wallpaper-gallery")) {
             const wallpaper = @import("../services/wallpapers.zig");
             wallpaper.openGalleryForTest(2);
+            if (std.mem.eql(u8, current.name, "wallpaper-gallery-focus")) {
+                try std.testing.expect(wallpaper.galleryKey(.f));
+                try std.testing.expect(wallpaper.focusedPreview());
+                try std.testing.expect(wallpaper.galleryKey(.escape));
+                try std.testing.expect(!wallpaper.focusedPreview() and wallpaper.capturesKeyboard());
+                try std.testing.expect(wallpaper.galleryKey(.f));
+            }
             if (std.mem.eql(u8, current.name, "wallpaper-gallery-apply")) wallpaper.setApplyFixtureForTest();
             try std.testing.expect(wallpaper.galleryKey(.right));
             try std.testing.expect(wallpaper.galleryKey(.left));
@@ -510,8 +518,10 @@ fn draw() !void {
         try std.testing.expect(toggle.y >= 0 and toggle.y + toggle.h <= rect.y + 1);
         try std.testing.expect(toggle.x + toggle.w <= dvui.windowRectPixels().w);
     }
-    // Reading mode deliberately folds the rail away; layout checks skip it.
-    if (frames >= 4 and current.route != .player and !current.reading_mode) {
+    // The immersive wallpaper viewer intentionally replaces the sidebar.
+    if (std.mem.eql(u8, current.name, "wallpaper-gallery-focus")) {
+        try std.testing.expect(@import("../services/wallpapers.zig").focusedPreview());
+    } else if (frames >= 4 and current.route != .player and !current.reading_mode) {
         const bounds = @import("shell.zig").sidebarBoundsForTest();
         const primary = @import("shell.zig").sidebarPrimaryBoundsForTest();
         const home = primary[0];
@@ -713,6 +723,8 @@ test "Native shell offline route pixel capture" {
         .{ .name = "jackett-connection", .route = .connect },
         .{ .name = "jackett-setup", .route = .connect },
         .{ .name = "wallpaper-gallery", .route = .browse, .tab = .Wallpapers },
+        .{ .name = "settings-languages", .route = .settings },
+        .{ .name = "wallpaper-gallery-focus", .route = .browse, .tab = .Wallpapers },
         .{ .name = "wallpaper-gallery-zoom", .route = .browse, .tab = .Wallpapers },
         .{ .name = "wallpaper-gallery-apply", .route = .browse, .tab = .Wallpapers },
         .{ .name = "wallpaper-gallery-motion", .route = .browse, .tab = .Wallpapers },

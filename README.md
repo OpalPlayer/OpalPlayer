@@ -93,6 +93,21 @@ unavailable. Both prefixes bypass the usual source search.
 
 ### Playback and sources
 
+Choose **Settings → General → Interface language** to preview language names
+and sample labels before switching. **System** follows your device locale.
+Opal includes 22 language packs for shared interface strings. Some screens
+still contain English text. The picker uses [Flagpedia country icons](https://flagpedia.net/download/api)
+stored locally, so opening it works offline.
+
+To inspect a paused video frame on desktop, open **More (⋮) → Hide controls**.
+Move the pointer or press a key to bring the controls back. During playback,
+small pointer movements leave the picture clear and **Tab** reveals the controls.
+Double-click the video to enter or leave fullscreen.
+
+In **Wallpapers**, open an image or motion preview and press **F** to hide
+the surrounding interface. Use **←** and **→** to browse, **S** to save a
+favorite, and **Esc** to return to the toolbar and thumbnails.
+
 Under **Settings → Playback → Skip intros & credits**, choose **Show button**
 or **Auto-skip**. Automatic skipping uses your category choices and requires
 a confident marker. Press **Tab** while watching Live TV to toggle channel details.

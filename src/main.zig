@@ -1685,14 +1685,43 @@ fn appFrame() !dvui.App.Result {
     @import("macos/app_menu.zig").frameTick();
     input.processGlobalInputs();
 
-    // Track mouse motion — feeds the shared chrome idle clock.
+    // Keep hover coordinates precise while filtering tiny pointer tremors
+    // out of the shared chrome clock. Keep a stationary drag visible too.
+    const Chrome = struct {
+        var pointer: @import("ui/mobile_layout_pure.zig").ChromePointer = .{};
+    };
+    const in_player = state.app.router.current == .player;
+    var reveal = in_player and dvui.captureMouseGet(null) != null;
     for (dvui.events()) |*e| {
-        if (e.evt == .mouse and (e.evt.mouse.action == .motion or e.evt.mouse.action == .press or e.evt.mouse.action == .release)) {
-            state.app.last_mouse_x = e.evt.mouse.p.x;
-            state.app.last_mouse_y = e.evt.mouse.p.y;
-            state.app.last_mouse_move_ms = @import("core/io_global.zig").milliTimestamp();
+        if (e.evt == .mouse) {
+            const mouse = e.evt.mouse;
+            switch (mouse.action) {
+                .motion, .press, .release => {
+                    state.app.last_mouse_x = mouse.p.x;
+                    state.app.last_mouse_y = mouse.p.y;
+                    if (Chrome.pointer.activity(mouse.p.x, mouse.p.y, !in_player or mouse.action != .motion)) {
+                        reveal = true;
+                        if (mouse.action != .release) state.app.frame_focus = false;
+                    }
+                },
+                else => {},
+            }
+        } else if (in_player and e.evt == .key and e.evt.key.action == .down) {
+            // Reveal focusable controls before DVUI resolves Tab/Shift+Tab.
+            if (e.evt.key.code == .tab or state.app.frame_focus) reveal = true;
+            state.app.frame_focus = false;
         }
     }
+    if (state.app.frame_focus) {
+        const idx = state.app.active_player_idx;
+        if (!in_player or idx >= state.app.players.items.len or
+            !state.app.players.items[idx].cached_paused or state.app.players.items[idx].texture == null)
+        {
+            state.app.frame_focus = false;
+            reveal = true;
+        }
+    }
+    if (reveal) state.app.last_mouse_move_ms = @import("core/io_global.zig").milliTimestamp();
 
     // Control-overlay visibility follows the same WALL-CLOCK idle threshold as
     // every other chrome layer (chrome_autohide). The old version counted
@@ -1714,7 +1743,7 @@ fn appFrame() !dvui.App.Result {
         if (!hold and state.app.active_player_idx < state.app.players.items.len) {
             hold = state.app.players.items[state.app.active_player_idx].cached_paused;
         }
-        state.app.show_cell_overlay = hold or idle_ms < autohide.DEFAULT_THRESHOLD_MS + autohide.FADE_MS;
+        state.app.show_cell_overlay = !state.app.frame_focus and (hold or idle_ms < autohide.DEFAULT_THRESHOLD_MS + autohide.FADE_MS);
     }
 
     // Seek sync: when active player seeks, sync all others

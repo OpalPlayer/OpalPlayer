@@ -75,6 +75,72 @@ pub const DoubleTap = struct {
     }
 };
 
+/// A fast fullscreen gesture must not interrupt audio or briefly resume a
+/// paused video. A slower second tap still owns the full double-tap window.
+pub const VideoClick = struct {
+    pub const grace_ms = 225;
+    gesture: DoubleTap = .{},
+    serial: u64 = 0,
+    paused: bool = false,
+    applied: bool = false,
+
+    pub fn validate(self: *VideoClick, player: usize, serial: u64) void {
+        if (self.gesture.last_target != player or self.serial != serial) self.* = .{};
+    }
+
+    pub fn arm(self: *VideoClick, serial: u64, paused: bool) void {
+        self.serial = serial;
+        self.paused = paused;
+        self.applied = false;
+    }
+
+    pub fn restorePause(self: VideoClick) ?bool {
+        return if (self.applied) self.paused else null;
+    }
+
+    pub fn due(self: *VideoClick, now_ms: i64, paused: bool) bool {
+        if (self.gesture.last_target == DoubleTap.no_target or self.applied) return false;
+        // A transport button, shortcut or remote took precedence.
+        if (paused != self.paused or now_ms < self.gesture.last_ms) {
+            self.* = .{};
+            return false;
+        }
+        if (now_ms - self.gesture.last_ms < grace_ms) return false;
+        self.applied = true;
+        return true;
+    }
+};
+
+test "fast fullscreen does not change playback and slower pairs restore the initial state" {
+    for ([_]bool{ true, false }) |paused| {
+        var click: VideoClick = .{};
+        try std.testing.expect(!click.gesture.tap(1000, 2, DOUBLE_TAP_MS));
+        click.arm(8, paused);
+        try std.testing.expect(!click.due(1180, paused));
+        try std.testing.expect(click.gesture.tap(1190, 2, DOUBLE_TAP_MS));
+        try std.testing.expect(click.restorePause() == null);
+        try std.testing.expect(!click.due(1500, paused));
+        try std.testing.expect(!click.gesture.tap(2000, 2, DOUBLE_TAP_MS));
+        click.arm(8, paused);
+        try std.testing.expect(click.due(2000 + VideoClick.grace_ms, paused));
+        try std.testing.expect(!click.due(2300, !paused));
+        try std.testing.expect(click.gesture.tap(2400, 2, DOUBLE_TAP_MS));
+        try std.testing.expectEqual(paused, click.restorePause().?);
+    }
+}
+
+test "pending video click cannot toggle replacement media or override a remote pause" {
+    var click: VideoClick = .{};
+    _ = click.gesture.tap(1000, 2, DOUBLE_TAP_MS);
+    click.arm(8, false);
+    click.validate(2, 9);
+    try std.testing.expect(!click.due(1300, false));
+    _ = click.gesture.tap(2000, 2, DOUBLE_TAP_MS);
+    click.arm(9, false);
+    try std.testing.expect(!click.due(2300, true));
+    try std.testing.expect(!click.due(2400, false));
+}
+
 test "two taps inside the window are one gesture" {
     var d = DoubleTap{};
     try std.testing.expect(!d.tap(1000, 0, DOUBLE_TAP_MS));

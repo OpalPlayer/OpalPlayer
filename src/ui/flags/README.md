@@ -1,0 +1,1 @@
+Country icons from [Flagpedia](https://flagpedia.net/download/api), downloaded from https://flagcdn.com/w80/ as PNG files. These are visual cues for the language list. The locale tags remain language-based.
