@@ -76,7 +76,6 @@ unsigned long long opal_browser_tabs_revision(void) { return tabs_revision; }
 unsigned long long opal_browser_test_metadata_reads(void) { return metadata_reads; }
 unsigned long long opal_browser_test_presentation_writes(void) { return presentation_writes; }
 static void changed(unsigned flags) { changes |= flags; if (wake_ui) wake_ui(); }
-static Tab *tab_for_view(void *web) { for (int i = 0; i < tab_count; ++i) if (tabs[i].view == web) return &tabs[i]; return NULL; }
 static Tab *tab_for_id(unsigned id) { for (int i = 0; i < tab_count; ++i) if (tabs[i].id == id) return &tabs[i]; return NULL; }
 // Every handler Opal installs carries this marker, so disposal removes exactly
 // Opal's handlers and never WebKit's own.
@@ -120,7 +119,11 @@ static int browser_event_filter(void *unused, SDL_Event *event) {
 }
 static void install_event_filter(void) {
     if (keyboard_filter_installed) return;
-    SDL_GetEventFilter(&previous_event_filter, &previous_event_userdata);
+    if (!SDL_GetEventFilter(&previous_event_filter, &previous_event_userdata) ||
+        previous_event_filter == browser_event_filter) {
+        previous_event_filter = NULL;
+        previous_event_userdata = NULL;
+    }
     SDL_SetEventFilter(browser_event_filter, NULL);
     keyboard_filter_installed = 1;
 }
@@ -477,6 +480,9 @@ int opal_browser_attach(void *sdl_window, int incognito, void (*wake)(void)) {
         gdk_display = wk.gdk_display_get_default();
         xdisplay = wk.gdk_x11_display_get_xdisplay(gdk_display);
         host_xid = wk.gdk_x11_window_get_xid(gdk_window);
+        // SDL and GTK use separate X clients. Wait for the SDL parent to
+        // exist on the server before reparenting the still-hidden GTK popup.
+        wk.XSync(info.info.x11.display, 0);
         wk.gdk_x11_display_error_trap_push(gdk_display);
         wk.XReparentWindow(xdisplay, host_xid, sdl_xid, 0, 0);
         wk.XSync(xdisplay, 0);
@@ -510,6 +516,25 @@ static void apply_shape(void) {
     wk.gtk_widget_shape_combine_region(host, region);
     wk.gtk_widget_input_shape_combine_region(host, region);
     wk.cairo_region_destroy(region);
+    // GTK can defer the native shape until the next allocation. Apply the
+    // bounding and hit-test regions together on the X11 child this frame.
+    if (xdisplay && wk.XShapeCombineRectangles && frame_w <= 32767 && frame_h <= 32767) {
+        XRectangle page = {(short)cover, 0, (unsigned short)(frame_w - cover), (unsigned short)frame_h};
+        int left = hole.x - frame_x, top = hole.y - frame_y;
+        int right = left + hole.width, bottom = top + hole.height;
+        if (left < cover) left = cover;
+        if (top < 0) top = 0;
+        if (right > frame_w) right = frame_w;
+        if (bottom > frame_h) bottom = frame_h;
+        enum { Bounding = 0, Input = 2, Set = 0, Subtract = 3, UnsortedRects = 0 };
+        for (int kind = Bounding; kind <= Input; kind += 2) {
+            wk.XShapeCombineRectangles(xdisplay, host_xid, kind, 0, 0, &page, cover < frame_w, Set, UnsortedRects);
+            if (right > left && bottom > top) {
+                XRectangle cut = {(short)left, (short)top, (unsigned short)(right-left), (unsigned short)(bottom-top)};
+                wk.XShapeCombineRectangles(xdisplay, host_xid, kind, 0, 0, &cut, 1, Subtract, UnsortedRects);
+            }
+        }
+    }
     if (xdisplay) wk.XFlush(xdisplay);
 }
 void opal_browser_occlude_left(double right) { cover_right = right; }
@@ -531,6 +556,7 @@ void opal_browser_present(double x, double y, double width, double height, doubl
             // the window keeps the full page rect and XShape removes the cover.
             wk.gtk_window_move(host, fx / scale, fy / scale);
             wk.gtk_window_resize(host, fw / scale > 0 ? fw / scale : 1, fh / scale > 0 ? fh / scale : 1);
+            if (fx != frame_x || fy != frame_y) shape_w = -1;
             frame_x = fx; frame_y = fy; frame_w = fw; frame_h = fh; frame_set = 1;
         }
         double covered = cover_right - x;
@@ -576,13 +602,11 @@ static int shape_contains(int kind, int px, int py) {
 // The hole is real only when the X server's bounding shape excludes it.
 int opal_browser_test_popup_hole(void) {
     if (!host || hole.width <= 0 || hole.height <= 0) return 0;
-    int scale = wk.gtk_widget_get_scale_factor(host);
-    return shape_contains(0 /* ShapeBounding */, (hole.x + hole.width / 2 - frame_x) / (scale > 0 ? scale : 1), (hole.y + hole.height / 2 - frame_y) / (scale > 0 ? scale : 1)) == 0;
+    return shape_contains(0 /* ShapeBounding */, hole.x + hole.width / 2 - frame_x, hole.y + hole.height / 2 - frame_y) == 0;
 }
 int opal_browser_test_popup_passthrough(void) {
     if (!host || hole.width <= 0 || hole.height <= 0) return 0;
-    int scale = wk.gtk_widget_get_scale_factor(host);
-    return shape_contains(2 /* ShapeInput */, (hole.x + hole.width / 2 - frame_x) / (scale > 0 ? scale : 1), (hole.y + hole.height / 2 - frame_y) / (scale > 0 ? scale : 1)) == 0;
+    return shape_contains(2 /* ShapeInput */, hole.x + hole.width / 2 - frame_x, hole.y + hole.height / 2 - frame_y) == 0;
 }
 void opal_browser_navigate(const char *url) { if (view && url && *url) wk.webkit_web_view_load_uri(view->view, url); }
 void opal_browser_command(int command) {

@@ -9,9 +9,7 @@
 //! Clicking a card fans the title into the existing multi-source search via
 //! search.submitQuery.
 //!
-//! No business logic lives here — the rail reads recommendations[] /
-//! rec_count as-is and never mutates them. If rec_count == 0 it renders
-//! nothing (caller decides placement).
+//! Draw one immutable snapshot, even if a remote refresh finishes mid-frame.
 //!
 //! Rules: SVG (lucide TVG) icons only — never emojis.
 
@@ -33,12 +31,13 @@ const FOOTER: media_card.Footer = .{ .title_lines = 1, .meta_lines = 2 };
 // One lazy poster slot per rail position. Slots re-key by URL hash, so a
 // regenerated list never shows another title's poster, and a dead poster
 // latches `failed` until its URL changes (no per-frame refetch).
-var rec_covers: [recommendations.recommendations.len]components.CoverSlot = @as([recommendations.recommendations.len]components.CoverSlot, @splat(.{}));
+var rec_covers: [recommendations.capacity]components.CoverSlot = @splat(.{});
 
 /// For-You rail — taste-seeded recommendations as poster cards, sized like
 /// Home's other shelves (`card_w`). Renders nothing when there are none yet.
 pub fn renderForYouRail(card_w: f32) void {
-    const n = recommendations.rec_count;
+    var batch: recommendations.Batch = undefined;
+    const n = recommendations.snapshot(&batch);
     if (n == 0) return;
 
     // ── Section header (mirrors home.zig sectionHeader styling) ──
@@ -78,16 +77,14 @@ pub fn renderForYouRail(card_w: f32) void {
     var row = dvui.box(@src(), .{ .dir = .horizontal }, .{});
     defer row.deinit();
 
-    const count = @min(n, recommendations.recommendations.len);
-    for (0..count) |i| renderCard(&recommendations.recommendations[i], i, card_w);
+    for (batch[0..n], 0..) |*item, i| renderCard(item, i, card_w);
 }
 
 /// One recommendation: poster (or film glyph), score badge, title, and the
 /// verbatim "because" receipt. Cover and title both open a multi-source
 /// search for the title.
 fn renderCard(rec: *const recommendations.Recommendation, i: usize, card_w: f32) void {
-    // Title/reason/poster live in worker-written buffers (recommendations.addRec,
-    // a detached thread) — validate stable stack copies before dvui reads them.
+    // Titles can originate in third-party catalog data.
     var tb: [128]u8 = undefined;
     const title = safeUtf8Buf(rec.title[0..@min(rec.title_len, rec.title.len)], &tb);
     var rb: [256]u8 = undefined;

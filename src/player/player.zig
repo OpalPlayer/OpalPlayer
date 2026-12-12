@@ -501,6 +501,7 @@ pub const MediaPlayer = struct {
     fallback_url_2: [MAX_LOAD_URL]u8 = std.mem.zeroes([MAX_LOAD_URL]u8),
     fallback_url_2_len: usize = 0,
     fallback_recovery: playback_fallback.State = .{},
+    startup_watch: @import("../services/link_health_pure.zig").StartupWatch = .{},
     server_recovery_attempted: bool = false,
     history_identity: [2048]u8 = std.mem.zeroes([2048]u8),
     history_identity_len: usize = 0,
@@ -985,6 +986,7 @@ pub const MediaPlayer = struct {
         @memset(&self.fallback_url_2, 0);
         self.fallback_url_2_len = 0;
         self.fallback_recovery = .{};
+        self.startup_watch = .{};
         self.server_recovery_attempted = false;
         @memset(&self.history_identity, 0);
         self.history_identity_len = 0;
@@ -1835,6 +1837,7 @@ pub const MediaPlayer = struct {
         self.fallback_url_len = 0;
         self.fallback_url_2_len = 0;
         self.fallback_recovery.reset();
+        self.startup_watch = .{};
         self.server_recovery_attempted = false;
         if (request.fallback_url.len <= self.fallback_url.len and
             playback_load.shouldArmFallback(path_span, request.fallback_url, request.mode) and
@@ -2226,6 +2229,7 @@ pub const MediaPlayer = struct {
 
     pub fn tryAlternateSource(self: *MediaPlayer) bool {
         if (self.fallback_url_len == 0 or !self.fallback_recovery.takeOnFailure()) return false;
+        self.startup_watch = .{};
         self.pending_episode_http_status = null;
         self.missing_episode_http_status = null;
         self.load_error_len = 0;
@@ -3481,6 +3485,9 @@ pub fn updateTorrentBackgroundTasks() void {
                 p.cached_video_height = 0;
                 p.cached_sub_text_len = 0;
             } else if (ev.*.event_id == c.mpv.MPV_EVENT_FILE_LOADED) {
+                // A real demux beats a range probe, even before the decoder
+                // starts. Actual decoder failures retain their normal fallback.
+                p.startup_watch = .{};
                 const provider_started = p.provider_start_intent.consume();
                 // Don't inherit the previous file's EOF/keep-open pause. A
                 // restored session re-applies its saved pause in tryResumePosition.
@@ -3950,6 +3957,18 @@ pub fn updateTorrentBackgroundTasks() void {
                     }
                 }
                 logs.pushLog(level, prefix, text, is_err);
+            }
+        }
+
+        // Drain queued FILE_LOADED/END_FILE events first. Only anonymous direct
+        // playback with an armed alternate can opt in at the playDirect seam.
+        if (p.startup_watch.due(p.load_serial, now_ms) and p.allow_source_fallback and
+            p.is_loading and p.hasAlternateSource())
+        {
+            const health = @import("../services/link_health.zig");
+            const primary = health.statusOf("playback", p.current_url[0..p.current_url_len]);
+            if (primary == .dead and health.pure.StartupWatch.shouldAdvance(primary, health.statusOf("playback", p.fallback_url[0..p.fallback_url_len]))) {
+                _ = p.tryAlternateSource();
             }
         }
 

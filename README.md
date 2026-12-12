@@ -83,6 +83,25 @@ Streaming is split across subscriptions, servers and add-on stacks. Opal puts th
 
 [Source coverage](docs/browse-sources.md) · [Roadmap](ROADMAP.md)
 
+### Search your library and dialogue
+
+Use **All content** in the desktop search bar. Type `scene: blue sky` to find
+timestamped matches in indexed subtitles. Choose **Play at** to jump to a
+match. Type `semantic: quiet coastal mysteries` to search indexed titles and
+scenes by meaning. Opal uses keyword matching when local embeddings are
+unavailable. Both prefixes bypass the usual source search.
+
+### Playback and sources
+
+Under **Settings → Playback → Skip intros & credits**, choose **Show button**
+or **Auto-skip**. Automatic skipping uses your category choices and requires
+a confident marker. Press **Tab** while watching Live TV to toggle channel details.
+
+In **Plugins → Sources**, select **Install all plugins** or filter the list and
+choose **Install matching**. Review the count before confirming. **Cancel**
+keeps sources already installed. A request in progress can take a few seconds
+to stop. Use **Retry failed** to retry only the sources that failed.
+
 ## See it
 
 <table>

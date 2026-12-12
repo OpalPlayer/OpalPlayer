@@ -80,7 +80,8 @@ def test_profiles_isolation():
     dbz = _src("src/core/db.zig")
     core_init = _between(main, "pub fn coreInit", "\n}\n")
     checks = {
-        "db path follows the profile dir": "profile_dir_buf[0..profile_dir_len]" in _between(paths, "pub fn zigzagDbFile", "\n}\n"),
+        "db path follows the profile dir": "profile_dir_len + db_suffix.len" in _between(paths, "pub fn zigzagDbFile", "\n}\n")
+            and "catch householdDbFile" not in _between(paths, "pub fn zigzagDbFile", "\n}\n"),
         "default profile keeps today's path": "pub fn householdDbFile(" in paths and "opal/opal.db" in _between(paths, "pub fn householdDbFile", "\n}\n"),
         "profile resolved before the db worker": "profiles.zig\").initActive()" in core_init
             and core_init.index("initActive()") < core_init.index("database.init()"),

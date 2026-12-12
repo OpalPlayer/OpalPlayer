@@ -2,7 +2,6 @@
 """Two isolated Opal processes, real stream modes and child-profile restrictions."""
 import argparse
 from pathlib import Path
-import shutil
 import subprocess
 import time
 import unittest
@@ -29,6 +28,15 @@ class App:
             except (OSError,AssertionError): pass
             time.sleep(.1)
         raise AssertionError(last)
+    def play_local(self, media):
+        # /api/load accepts network sources. A local item must be selected by
+        # its library identity, just as it is from the desktop search results.
+        with h.database(self.app.config_root/'opal/opal.db') as db:
+            doc = db.execute(
+                "INSERT INTO recall_docs(source,source_key,kind,title,body,link) VALUES('local',?,'movie',?,'',?) RETURNING id",
+                (media.name, media.stem, str(media)),
+            ).fetchone()[0]
+        self.req('POST','/api/recall/play',{'doc':str(doc)})
     def stop(self): self.app.stop()
 
 def run(binary,port):
@@ -57,7 +65,7 @@ def run(binary,port):
                 print('Encoder:',a.req('GET','/api/stream'))
             a.req('POST',stream['url'].rsplit('/',1)[0]+'/stop')
             print('PASS: signed',expected,'stream is actually decoded'+(' at 480p' if expected=='transcode' else ''))
-        a.req('POST','/api/load',{'url':str(media)})
+        a.play_local(media)
         a.wait('/api/status',lambda x:x.get('dur',0)>45)
         a.req('POST','/api/seek_pct?v=40')
         a.wait('/api/status',lambda x:19<=x.get('pos',0)<=24)
@@ -69,19 +77,22 @@ def run(binary,port):
         # bring exercises the inverse authenticated request and pause offer.
         refused=b.req('GET','/api/handoff/offer',status=409)
         assert refused['error']=='this source only plays on this machine',refused
-        receiver_media=b.app.root/'receiver.mp4';shutil.copyfile(media,receiver_media)
-        b.req('POST','/api/load',{'url':str(receiver_media)})
-        b.wait('/api/status',lambda x:x.get('dur',0)>45)
-        b.req('POST','/api/seek_pct?v=40')
+        # Give the return trip a distinct duration so a stale status response
+        # from the first stream cannot satisfy either playback assertion.
+        receiver_media=b.app.root/'receiver.mp4'
+        subprocess.run(['ffmpeg','-v','error','-i',str(media),'-t','40','-c','copy',str(receiver_media)],check=True)
+        b.play_local(receiver_media)
+        b.wait('/api/status',lambda x:39<=x.get('dur',0)<=41)
+        b.req('POST','/api/seek_pct?v=50')
         b.wait('/api/status',lambda x:19<=x.get('pos',0)<=24)
         a.req('POST','/api/handoff/bring',{'peer':'http://'+b.host,'token':b.token})
-        a.wait('/api/status',lambda x:x.get('dur',0)>45 and x.get('pos',0)>=19)
-        print('PASS: bring retrieves playback from the receiver on this Mac')
+        a.wait('/api/status',lambda x:39<=x.get('dur',0)<=41 and 19<=x.get('pos',0)<=27)
+        print('PASS: bring retrieves playback from the receiver on this host')
         with h.database(a.app.config_root/'opal/opal.db') as db:
             doc=db.execute("INSERT INTO recall_docs(source,source_key,kind,title,body,link) VALUES('local','moment-fixture','movie','Harbor mystery','brass compass',?) RETURNING id",(str(media),)).fetchone()[0]
             moment=db.execute('INSERT INTO recall_moments(doc_id,start_ms,end_ms,text) VALUES(?,32000,37000,?) RETURNING id',(doc,'They discover the brass compass beside the harbor.')).fetchone()[0]
             db.execute('INSERT INTO recall_moments_fts(rowid,text) VALUES(?,?)',(moment,'They discover the brass compass beside the harbor.'))
-        found=a.req('GET','/api/recall?q=brass%20compass')
+        found=a.req('GET','/api/recall?q=scene%3A%20brass%20compass')
         assert any(row['id']==moment for row in found['moments']),found
         result=a.req('POST','/api/recall/play',{'moment':str(moment)})
         assert result['start_secs']==32,result

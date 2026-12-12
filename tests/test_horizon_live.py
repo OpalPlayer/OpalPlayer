@@ -33,8 +33,23 @@ def run(binary, port):
             conn.execute("INSERT INTO recall_docs(source,source_key,kind,title,body) VALUES('local','fixture','movie','Horizon sample','blue sky fixture')")
             rid = conn.execute("SELECT id FROM recall_docs WHERE source_key='fixture'").fetchone()[0]
             conn.execute('INSERT INTO recall_fts(rowid,title,body) VALUES(?,?,?)', (rid, 'Horizon sample', 'blue sky fixture'))
+            for start in (10000, 12000, 48000):
+                moment = conn.execute(
+                    'INSERT INTO recall_moments(doc_id,start_ms,end_ms,text) VALUES(?,?,?,?)',
+                    (rid, start, start + 5000, 'blue sky fixture'),
+                ).lastrowid
+                conn.execute('INSERT INTO recall_moments_fts(rowid,text) VALUES(?,?)', (moment, 'blue sky fixture'))
         found = good(request('GET', '/api/recall?q=Horizon'))
         assert any(row['title'] == 'Horizon sample' for row in found['docs']), found
+        semantic = good(request('GET', '/api/recall?q=semantic%3A%20blue%20sky'))
+        assert any(row['title'] == 'Horizon sample' for row in semantic['docs']), semantic
+        scene = good(request('GET', '/api/recall?q=scene%3A%20blue%20sky'))
+        assert scene['moment_intent'] and not scene['docs'], scene
+        times = sorted(m['start_secs'] for m in scene['moments'])
+        assert len(times) == 2 and times[0] in (10, 12) and times[1] == 48, scene
+        missing = good(request('GET', '/api/recall?q=something%20like%20zzunknownseed'))
+        assert not missing['docs'], missing
+        print('PASS: semantic keyword fallback, distinct scene timestamps and unknown similarity seed')
         stream = good(request('POST', '/api/stream', {'id':str(mid), 'caps':'h264,aac,mp4,hls'}))
         media_response = request('GET', stream['url'])
         assert media_response.status == 200, media_response.status

@@ -284,30 +284,40 @@ pub fn decide(p: Probe, c: Caps, q: Quality) Plan {
 
 // ── Encoder ───────────────────────────────────────────────────────────────
 
-pub const Encoder = enum { videotoolbox, vaapi, nvenc, libx264 };
+pub const Encoder = enum { videotoolbox, vaapi, nvenc, qsv, amf, libx264 };
+
+pub const windows_encoders = [_]Encoder{ .nvenc, .qsv, .amf };
+
+/// A Windows FFmpeg build may list every GPU backend on a machine with none.
+/// Callers must confirm a real encode before using one.
+pub fn encoderListed(listing: []const u8, enc: Encoder) bool {
+    var lines = std.mem.splitScalar(u8, listing, '\n');
+    while (lines.next()) |line| {
+        var words = std.mem.tokenizeAny(u8, line, " \t\r");
+        const flags = words.next() orelse continue;
+        if (!std.mem.startsWith(u8, flags, "V")) continue;
+        const name = words.next() orelse continue;
+        if (std.mem.eql(u8, name, encoderName(enc))) return true;
+    }
+    return false;
+}
+
+/// Only pause the exact load that the recipient accepted. Another player or
+/// a replacement load may have become active while the peer was connecting.
+pub fn shouldPauseAfterHandoff(offered_serial: ?u64, current_serial: u64) bool {
+    return offered_serial != null and current_serial != 0 and offered_serial.? == current_serial;
+}
 
 pub const VAAPI_DEVICE = "/dev/dri/renderD128";
 
 /// Hardware first when this ffmpeg build lists the encoder AND the device is
 /// present (`ffmpeg -encoders` lists NVENC/VAAPI on machines without the GPU).
 pub fn chooseEncoder(os: std.Target.Os.Tag, encoders_text: []const u8, has_render_node: bool, has_nvidia: bool) Encoder {
-    const has = struct {
-        fn f(text: []const u8, name: []const u8) bool {
-            var lines = std.mem.splitScalar(u8, text, '\n');
-            while (lines.next()) |line| {
-                var words = std.mem.tokenizeAny(u8, line, " \t\r");
-                _ = words.next() orelse continue; // flags column ("V....D")
-                const enc = words.next() orelse continue;
-                if (std.mem.eql(u8, enc, name)) return true;
-            }
-            return false;
-        }
-    }.f;
     switch (os) {
-        .macos => if (has(encoders_text, "h264_videotoolbox")) return .videotoolbox,
+        .macos => if (encoderListed(encoders_text, .videotoolbox)) return .videotoolbox,
         .linux => {
-            if (has_nvidia and has(encoders_text, "h264_nvenc")) return .nvenc;
-            if (has_render_node and has(encoders_text, "h264_vaapi")) return .vaapi;
+            if (has_nvidia and encoderListed(encoders_text, .nvenc)) return .nvenc;
+            if (has_render_node and encoderListed(encoders_text, .vaapi)) return .vaapi;
         },
         else => {},
     }
@@ -319,6 +329,8 @@ pub fn encoderName(e: Encoder) []const u8 {
         .videotoolbox => "h264_videotoolbox",
         .vaapi => "h264_vaapi",
         .nvenc => "h264_nvenc",
+        .qsv => "h264_qsv",
+        .amf => "h264_amf",
         .libx264 => "libx264",
     };
 }
@@ -353,13 +365,21 @@ pub const ArgBuf = struct {
     }
 };
 
+/// Only local files from the library or current player. Drive-relative paths
+/// resolve against a per-drive working directory and cannot be handed off.
+pub fn localAbsolute(path: []const u8) bool {
+    if (path.len == 0 or std.mem.indexOfScalar(u8, path, 0) != null) return false;
+    return path[0] == '/' or (path.len >= 3 and std.ascii.isAlphabetic(path[0]) and
+        path[1] == ':' and (path[2] == '/' or path[2] == '\\'));
+}
+
 /// ffmpeg argv for an HLS (fMP4, event playlist, ~4 s segments) remux or
 /// transcode. Output names are relative: the caller runs ffmpeg with the
 /// session directory as cwd. The input is passed as `file:<abs>` so a path can
 /// never be read as a protocol URL.
 pub fn buildFfmpegArgs(out: *ArgBuf, ffmpeg: []const u8, input_abs: []const u8, plan: Plan, encoder: Encoder, start_secs: u32) ![]const []const u8 {
     if (plan.mode == .direct) return error.DirectNeedsNoFfmpeg;
-    if (input_abs.len == 0 or input_abs[0] != '/') return error.InputNotAbsolute;
+    if (!localAbsolute(input_abs)) return error.InputNotAbsolute;
     out.* = .{};
     try out.add(ffmpeg);
     for ([_][]const u8{ "-hide_banner", "-nostdin", "-loglevel", "error", "-y" }) |a| try out.add(a);
@@ -391,7 +411,7 @@ pub fn buildFfmpegArgs(out: *ArgBuf, ffmpeg: []const u8, input_abs: []const u8, 
                 .libx264 => for ([_][]const u8{ "-preset", "veryfast", "-crf", "23" }) |a| try out.add(a),
                 .videotoolbox => for ([_][]const u8{ "-allow_sw", "1", "-realtime", "1" }) |a| try out.add(a),
                 .nvenc => for ([_][]const u8{ "-preset", "p4" }) |a| try out.add(a),
-                .vaapi => {},
+                .vaapi, .amf, .qsv => {},
             }
             const kbps = if (plan.video_kbps > 0) plan.video_kbps else 4000;
             if (encoder == .libx264) {
@@ -409,6 +429,11 @@ pub fn buildFfmpegArgs(out: *ArgBuf, ffmpeg: []const u8, input_abs: []const u8, 
                     try out.addFmt("scale=-2:{d},format=nv12,hwupload", .{plan.height})
                 else
                     try out.add("format=nv12,hwupload");
+            } else if (encoder == .amf or encoder == .qsv) {
+                if (plan.height > 0)
+                    try out.addFmt("scale=-2:{d},format=nv12", .{plan.height})
+                else
+                    try out.add("format=nv12");
             } else if (plan.height > 0) {
                 try out.addFmt("scale=-2:{d},format=yuv420p", .{plan.height});
             } else {
@@ -445,9 +470,10 @@ pub fn buildFfmpegArgs(out: *ArgBuf, ffmpeg: []const u8, input_abs: []const u8, 
 /// The ffprobe that ships beside `ffmpeg_path` ("/opt/homebrew/bin/ffmpeg" ->
 /// "/opt/homebrew/bin/ffprobe"; bare "ffmpeg" -> "ffprobe").
 pub fn siblingTool(ffmpeg_path: []const u8, tool: []const u8, out: []u8) ?[]const u8 {
-    const slash = std.mem.lastIndexOfScalar(u8, ffmpeg_path, '/');
+    const slash = std.mem.lastIndexOfAny(u8, ffmpeg_path, "/\\");
     const dir = if (slash) |i| ffmpeg_path[0 .. i + 1] else "";
-    return std.fmt.bufPrint(out, "{s}{s}", .{ dir, tool }) catch null;
+    const extension: []const u8 = if (std.ascii.endsWithIgnoreCase(ffmpeg_path, ".exe")) ".exe" else "";
+    return std.fmt.bufPrint(out, "{s}{s}{s}", .{ dir, tool, extension }) catch null;
 }
 
 // ── Stream paths ──────────────────────────────────────────────────────────
@@ -826,6 +852,20 @@ test "stream ladder never upscales and sizes bitrates" {
     try t.expectEqual(Quality.original, parseQuality("auto"));
 }
 
+test "handoff pauses only the accepted load and leaves library sends alone" {
+    try t.expect(shouldPauseAfterHandoff(43, 43));
+    try t.expect(!shouldPauseAfterHandoff(43, 44));
+    try t.expect(!shouldPauseAfterHandoff(null, 43));
+    try t.expect(!shouldPauseAfterHandoff(0, 0));
+}
+
+test "Windows encoder discovery requires exact video encoder names" {
+    const listing = " V....D h264_amf AMD\r\n V..... h264_qsv Intel\r\n V....D h264_nvenc_extra test\r\n A....D h264_nvenc fake";
+    try t.expect(encoderListed(listing, .amf));
+    try t.expect(encoderListed(listing, .qsv));
+    try t.expect(!encoderListed(listing, .nvenc));
+}
+
 test "stream encoder choice prefers present hardware, falls back to libx264" {
     const listing =
         \\ V....D h264_videotoolbox    VideoToolbox H.264 Encoder (codec h264)
@@ -874,6 +914,17 @@ test "stream ffmpeg argv: HLS fMP4 event playlist, copy vs encode" {
     try t.expect(std.mem.startsWith(u8, j3, "ffmpeg -hide_banner -nostdin -loglevel error -y -vaapi_device /dev/dri/renderD128"));
     try t.expect(std.mem.indexOf(u8, j3, "scale=-2:720,format=nv12,hwupload") != null);
 
+    for (windows_encoders) |enc| {
+        var win_buf: ArgBuf = .{};
+        const w = try buildFfmpegArgs(&win_buf, "ffmpeg", "C:\\Media\\a b.mkv", tc, enc, 0);
+        const command = try std.mem.join(t.allocator, " ", w);
+        defer t.allocator.free(command);
+        try t.expect(std.mem.indexOf(u8, command, "file:C:\\Media\\a b.mkv") != null);
+        try t.expect(std.mem.indexOf(u8, command, encoderName(enc)) != null);
+        if (enc != .nvenc) try t.expect(std.mem.indexOf(u8, command, "scale=-2:720,format=nv12") != null);
+    }
+    try t.expect(!localAbsolute("C:relative.mkv"));
+    try t.expect(!localAbsolute("http://server/video"));
     var buf4: ArgBuf = .{};
     try t.expectError(error.InputNotAbsolute, buildFfmpegArgs(&buf4, "ffmpeg", "rel.mkv", tc, .libx264, 0));
     try t.expectError(error.DirectNeedsNoFfmpeg, buildFfmpegArgs(&buf4, "ffmpeg", "/a.mp4", .{ .mode = .direct, .has_video = true, .has_audio = true, .copy_video = true, .copy_audio = true }, .libx264, 0));
@@ -972,6 +1023,7 @@ test "stream helpers: ffprobe sibling, percent, idle" {
     var buf: [64]u8 = undefined;
     try t.expectEqualStrings("/opt/homebrew/bin/ffprobe", siblingTool("/opt/homebrew/bin/ffmpeg", "ffprobe", &buf).?);
     try t.expectEqualStrings("ffprobe", siblingTool("ffmpeg", "ffprobe", &buf).?);
+    try t.expectEqualStrings("C:\\Tools\\ffprobe.exe", siblingTool("C:\\Tools\\ffmpeg.exe", "ffprobe", &buf).?);
     try t.expectApproxEqAbs(@as(f64, 50), percentOf(10, 20), 0.001);
     try t.expectEqual(@as(f64, 0), percentOf(std.math.nan(f64), 20));
     try t.expect(idleExpired(0, 1001, 1000) and !idleExpired(0, 1000, 1000));

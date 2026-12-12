@@ -103,7 +103,7 @@ pub fn render() void {
         // Gated on "Personalized suggestions (local-only)": OFF means no
         // recording and no For You row — don't even generate. (Turning it
         // ON later this session arms the generation then.)
-        if (state.app.taste_enabled and !Once.done and state.app.init_history_loaded) {
+        if (state.app.taste_enabled and !state.app.incognito_mode and !Once.done and state.app.init_history_loaded) {
             Once.done = true;
             recs.generateRecommendations();
         }
@@ -151,7 +151,7 @@ pub fn render() void {
     // + EZTV availability for the shows the user watches.
     const has_upcoming = renderComingUpRail(card_w);
     const has_picks = renderPicksRail(card_w);
-    const has_recommendations = state.app.taste_enabled and @import("../services/recommendations.zig").rec_count > 0;
+    const has_recommendations = @import("../services/recommendations.zig").count() > 0;
     if (has_recommendations) {
         @import("discovery_ui.zig").renderForYouRail(card_w);
     }

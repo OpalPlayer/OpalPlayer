@@ -659,8 +659,11 @@ fn renderHistoryContent() void {
             // Destructive: two-step arm — one stray click used to wipe the
             // entire watch history irreversibly.
             if (components.confirmDangerButton(@src(), "Clear All", 0)) {
-                watch_history.clearAll();
-                state.showToast("Watch history cleared");
+                if (watch_history.clearAll()) {
+                    state.showToast("Watch history cleared");
+                } else |err| {
+                    state.showToastTyped(if (err == error.NoHistory) "No history to clear" else "Could not clear watch history", .err);
+                }
             }
         }
     }
@@ -669,8 +672,11 @@ fn renderHistoryContent() void {
         if (watch_history.backup_available) {
             // A cleared snapshot exists — offer the one-level undo.
             if (components.emptyStateCta(icons.tvg.lucide.history, "No watch history yet", "You cleared it — the last snapshot can be restored.", "Restore cleared history")) {
-                watch_history.restoreBackup();
-                state.showToast("Watch history restored");
+                if (watch_history.restoreBackup()) {
+                    state.showToast("Watch history restored");
+                } else |err| {
+                    state.showToastTyped(if (err == error.NoHistory) "No history to restore" else "Could not restore watch history", .err);
+                }
             }
         } else if (components.emptyStateCta(icons.tvg.lucide.history, "No watch history yet", "Played items will appear here", "Browse")) {
             state.navigateToTab(.TMDB);

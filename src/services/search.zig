@@ -46,6 +46,9 @@ pub var is_searching: std.atomic.Value(bool) = std.atomic.Value(bool).init(false
 pub var search_abort: std.atomic.Value(bool) = std.atomic.Value(bool).init(false);
 pub var search_thread: ?std.Thread = null;
 pub var search_buf = std.mem.zeroes([1024]u8);
+// Keep the submitted phrase stable while the user edits the next query.
+var index_query: [500]u8 = undefined;
+var index_query_len: usize = 0;
 
 // Memory-assisted omnibox queries may invoke an embedding backend. Keep that
 // work off the render thread, publish only the newest generation, and begin the
@@ -939,6 +942,24 @@ fn submitSearch(query_text: []const u8, movie: ?*const state.TmdbItem) void {
     @import("search_preview.zig").stop();
     @import("activity.zig").record(.search, owned[0..n], .{});
     setQueryText(owned[0..n]);
+    if (movie == null and @import("recall_pure.zig").explicitSearch(owned[0..n]) != null) {
+        @import("resolver.zig").cancel();
+        @import("resolver.zig").clearResults();
+        setSearchScope(.all);
+        connected_feed_started = false;
+        filters_open = false;
+        clearViewFilters();
+        if (!@import("build_options").headless) result_scroll.viewport.y = 0;
+        if (n > index_query.len) {
+            @import("recall.zig").clear();
+            state.showToast("Shorten your library search and try again.");
+            return;
+        }
+        @memcpy(index_query[0..n], owned[0..n]);
+        index_query_len = n;
+        @import("recall.zig").submit(index_query[0..n]);
+        return;
+    }
     if (currentScope() == .wallpapers) {
         @import("wallpapers.zig").search(owned[0..n]);
         return;
@@ -963,6 +984,7 @@ pub fn setUniversalQuery(query_text: []const u8) void {
     setQueryText(query_text);
 }
 fn setQueryText(query_text: []const u8) void {
+    index_query_len = 0;
     var owned: [1024]u8 = undefined;
     const n = @min(query_text.len, owned.len - 1);
     @memcpy(owned[0..n], query_text[0..n]);
@@ -984,6 +1006,7 @@ pub fn cancelPendingMemorySearch() void {
 
 /// Unified Clear supersedes both searches and pending memory publication.
 pub fn clearShellSearch() void {
+    index_query_len = 0;
     connected_feed_started = false;
     @import("search_preview.zig").stop();
     cancelPendingMemorySearch();
@@ -1281,6 +1304,12 @@ pub fn renderSearchContent(comptime hasContentLibrary: fn () bool, comptime Movi
         if (enter or clicked) submitSearchInput(submitted[0..len]);
         renderShellSearchControls(false);
     }
+    if (index_query_len != 0) {
+        var results = dvui.scrollArea(@src(), .{}, .{ .expand = .both, .background = false });
+        defer results.deinit();
+        @import("../ui/recall_results.zig").render(index_query[0..index_query_len]);
+        return .results;
+    }
     refreshSearchView();
     const browsing_libraries = view_cache.query_len == 0 and currentScope() == .all;
     const needs_library = browsing_libraries and !hasContentLibrary();
@@ -1304,6 +1333,10 @@ pub fn renderSearchContent(comptime hasContentLibrary: fn () bool, comptime Movi
 /// Search contributes controls to the existing single shell row, never a second
 /// query field. Dense mode uses bounded icons; popup choices remain named.
 pub fn renderShellSearchControls(dense: bool) void {
+    if (index_query_len != 0) {
+        if (searchIconButton(91305, icons.tvg.lucide.x, "Clear library search", false)) clearShellSearch();
+        return;
+    }
     refreshSearchView();
     var label_buf: [48]u8 = undefined;
     const count = search_view.activeCount(view_filters);

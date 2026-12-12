@@ -143,13 +143,19 @@ pub fn videosSavePath(buf: []u8) []const u8 {
 // A non-default profile keeps its own opal.db + sync identity under
 // <config>/profiles/<id>/. Set ONCE in coreInit before any thread or the DB
 // exists, read-only afterwards — no locking needed.
-var profile_dir_buf: [512]u8 = undefined;
+// A full config directory can be 512 bytes before /profiles/<id> is added.
+// Store the complete path once so even small scratch buffers stay isolated.
+pub const profile_path_capacity = 640;
+const db_suffix = "/opal.db";
+var profile_dir_buf: [profile_path_capacity]u8 = undefined;
 var profile_dir_len: usize = 0;
 
 pub fn setProfileDataDir(dir: []const u8) void {
-    const n = @min(dir.len, profile_dir_buf.len);
-    @memcpy(profile_dir_buf[0..n], dir[0..n]);
-    profile_dir_len = n;
+    // profiles.profileDir constructs these in a 600-byte buffer.
+    std.debug.assert(dir.len <= 600);
+    @memcpy(profile_dir_buf[0..dir.len], dir);
+    @memcpy(profile_dir_buf[dir.len..][0..db_suffix.len], db_suffix);
+    profile_dir_len = dir.len;
 }
 
 /// True when a non-default profile's data dir is active.
@@ -161,9 +167,7 @@ pub fn profileActive() bool {
 /// the config dir itself for the default profile.
 pub fn profileDataDir(buf: []u8) []const u8 {
     if (profile_dir_len > 0) {
-        if (profile_dir_len > buf.len) return configDir(buf);
-        @memcpy(buf[0..profile_dir_len], profile_dir_buf[0..profile_dir_len]);
-        return buf[0..profile_dir_len];
+        return profile_dir_buf[0..profile_dir_len];
     }
     return configDir(buf);
 }
@@ -171,7 +175,7 @@ pub fn profileDataDir(buf: []u8) []const u8 {
 /// The running profile's SQLite database.
 pub fn zigzagDbFile(buf: []u8) []const u8 {
     if (profile_dir_len > 0) {
-        return std.fmt.bufPrint(buf, "{s}/opal.db", .{profile_dir_buf[0..profile_dir_len]}) catch householdDbFile(buf);
+        return profile_dir_buf[0 .. profile_dir_len + db_suffix.len];
     }
     return householdDbFile(buf);
 }
@@ -356,6 +360,20 @@ test "videosSavePath contains Videos" {
     const path = videosSavePath(&buf);
     try std.testing.expect(std.mem.indexOf(u8, path, "Videos") != null or
         std.mem.indexOf(u8, path, "opal") != null);
+}
+
+test "long profile directories cannot truncate into another profile or the household database" {
+    var tiny: [8]u8 = undefined;
+    defer profile_dir_len = 0;
+    const nested: [490]u8 = @splat('a');
+    const prefix = "/" ++ nested ++ "/profiles/";
+    const first = prefix ++ "00000000000000aa";
+    const second = prefix ++ "00000000000000bb";
+    setProfileDataDir(first);
+    try std.testing.expectEqualStrings(first ++ db_suffix, zigzagDbFile(&tiny));
+    setProfileDataDir(second);
+    try std.testing.expectEqualStrings(second, profileDataDir(&tiny));
+    try std.testing.expectEqualStrings(second ++ db_suffix, zigzagDbFile(&tiny));
 }
 
 test "profile data dir overrides the db path only when set" {

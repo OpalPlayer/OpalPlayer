@@ -470,18 +470,19 @@ pub fn removeItem(kind: []const u8, item_id: []const u8) void {
 }
 
 /// Tombstone every live row of one kind (a "clear history" for that vertical).
-pub fn removeKind(kind: []const u8) void {
-    if (kind.len == 0) return;
-    const stmt = db.prepare("UPDATE library_items SET deleted=1, updated_at=strftime('%s','now') WHERE kind=?1 AND deleted=0") orelse return;
+pub fn removeKind(kind: []const u8) !void {
+    if (kind.len == 0) return error.MissingKind;
+    const stmt = db.prepare("UPDATE library_items SET deleted=1, updated_at=strftime('%s','now') WHERE kind=?1 AND deleted=0") orelse return error.SqlFailed;
     defer db.finalize(stmt);
     db.bindText(stmt, 1, kind);
-    if (db.step(stmt) == db.c.SQLITE_DONE) markDirty();
+    if (db.step(stmt) != db.c.SQLITE_DONE) return error.SqlFailed;
+    markDirty();
 }
 
 /// Undo `removeKind("watch")` for rows whose source history came back
 /// (watch_history.restoreBackup). Re-stamped so the restore syncs too.
-pub fn restoreWatchHistory() void {
-    db.exec("UPDATE library_items SET deleted=0, updated_at=strftime('%s','now') WHERE kind='watch' AND deleted=1 " ++
+pub fn restoreWatchHistory() !void {
+    try db.execChecked("UPDATE library_items SET deleted=0, updated_at=strftime('%s','now') WHERE kind='watch' AND deleted=1 " ++
         "AND item_id IN (SELECT file_key FROM watch_history WHERE file_key<>'')");
     markDirty();
 }

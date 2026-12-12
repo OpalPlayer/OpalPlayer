@@ -345,6 +345,48 @@ def test_taste_receipts():
     return "fail", "taste receipts not fully wired"
 
 
+@test("History undo preserves newer progress and rolls back failed restores", "Database")
+def test_history_undo_after_replay():
+    import re
+    history = _src("src/player/watch_history.zig")
+    restore = history.split("pub fn restoreBackup()", 1)[1].split("\n}", 1)[0]
+    columns = re.search(r'const columns = "([^"]+)"', restore).group(1)
+    sql = restore.split("try db.execChecked(", 1)[1].split(");", 1)[0]
+    sql = "".join(columns if token == "columns" else json.loads(token)
+                  for token in re.split(r"\s*\+\+\s*", sql))
+    if not ("try db.beginTransaction()" in restore and "defer tx.deinit()" in restore
+            and restore.index("DROP TABLE") < restore.index("try tx.commit()")):
+        return "fail", "backup removal must be part of the restore transaction"
+
+    conn = sqlite3.connect(":memory:")
+    try:
+        conn.executescript("""
+            CREATE TABLE watch_history(name TEXT PRIMARY KEY, percent, position_secs, duration_secs,
+                                       catalog_tmdb_id, file_key, link, updated_at);
+            INSERT INTO watch_history VALUES ('one', 10, 42, 420, 17, '/one', '/one', 1),
+                                             ('two', 20, 51, 255, 18, '/two', '/two', 1);
+            CREATE TABLE watch_history_backup AS SELECT * FROM watch_history;
+            DELETE FROM watch_history;
+            INSERT INTO watch_history VALUES ('one', 50, 210, 420, 17, '/one', '/one', 2);
+        """)
+        try:
+            with conn:
+                conn.execute(sql)
+                conn.execute("UPDATE missing_library_table SET deleted=0")
+        except sqlite3.OperationalError:
+            pass
+        if conn.execute("SELECT COUNT(*) FROM watch_history").fetchone()[0] != 1:
+            return "fail", "failed restore changed existing history"
+        with conn:
+            conn.execute(sql)
+        rows = conn.execute("SELECT name,position_secs,link FROM watch_history ORDER BY name").fetchall()
+        if rows != [('one', 210, '/one'), ('two', 51, '/two')]:
+            return "fail", "restore overwrote the newer position or lost another item"
+    finally:
+        conn.close()
+    return "pass", "newer playback kept and remaining rows restored after rollback"
+
+
 @test("Exact resume: schema v5 + path and catalog identity", "Database")
 def test_exact_resume_schema_v5():
     # Replays the shipped v1→v2 migration (player/watch_history.zig

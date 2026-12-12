@@ -117,6 +117,7 @@ typedef struct {
     X(int, XQueryTree, (void *, XID, XID *, XID *, XID **, unsigned *), 1) \
     X(unsigned char, XKeysymToKeycode, (void *, unsigned long), 1) \
     X(XRectangle *, XShapeGetRectangles, (void *, XID, int, int *, int *), 0) \
+    X(void, XShapeCombineRectangles, (void *, XID, int, int, int, XRectangle *, int, int, int), 0) \
     X(unsigned, webkit_get_major_version, (void), 1) \
     X(unsigned, webkit_get_minor_version, (void), 1) \
     X(GType, webkit_web_view_get_type, (void), 1) \

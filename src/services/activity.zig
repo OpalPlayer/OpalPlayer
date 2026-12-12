@@ -417,6 +417,7 @@ pub fn computeSuggestions(out: []Suggestion) usize {
     // user's lists (the genre-fallback rail's convention).
     const sql = "SELECT title, genre_text, rating, id, poster_path FROM tmdb_items " ++
         "WHERE id NOT IN (SELECT item_id FROM tmdb_lists) " ++
+        "AND id NOT IN (SELECT catalog_tmdb_id FROM watch_history WHERE catalog_tmdb_id > 0) " ++
         "ORDER BY created_at DESC LIMIT 500";
     const stmt = db.prepare(sql) orelse return 0;
     defer db.finalize(stmt);

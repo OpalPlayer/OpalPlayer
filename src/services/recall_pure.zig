@@ -312,8 +312,29 @@ fn wordDecade(w: []const u8) ?u16 {
 /// Parse a natural-language query into structured constraints and the residual
 /// text that should be searched (FTS + embeddings). Never fails: anything it
 /// does not recognise stays in the residual.
+pub const ExplicitSearch = enum { scene, semantic };
+
+/// Explicit searches preserve the whole phrase, including words that would
+/// otherwise be interpreted as constraints ("I like movies", "in 1999").
+pub fn explicitSearch(query: []const u8) ?ExplicitSearch {
+    const text = std.mem.trimStart(u8, query, " \t\r\n");
+    if (std.ascii.startsWithIgnoreCase(text, "scene:")) return .scene;
+    if (std.ascii.startsWithIgnoreCase(text, "semantic:")) return .semantic;
+    return null;
+}
+
 pub fn parse(query: []const u8) Parsed {
     var out = Parsed{};
+    if (explicitSearch(query)) |intent| {
+        const phrase = std.mem.trim(u8, query[std.mem.indexOfScalar(u8, query, ':').? + 1 ..], " \t\r\n");
+        var n = @min(phrase.len, out.residual.len);
+        while (n > 0 and n < phrase.len and phrase[n] & 0xc0 == 0x80) n -= 1;
+        @memcpy(out.residual[0..n], phrase[0..n]);
+        out.residual_len = n;
+        out.natural = true;
+        out.moment = intent == .scene;
+        return out;
+    }
     var t = Tokens{};
     tokenize(query, &t);
     const c = &out.constraints;
@@ -574,6 +595,19 @@ pub fn parse(query: []const u8) Parsed {
     // Filler-only residuals ("something") carry nothing searchable.
     out.residual_len = if (meaningful == 0 and strip) 0 else n;
     return out;
+}
+
+test "explicit scene and semantic searches preserve words and UTF-8" {
+    const scene = parse("  SCENE: I like movies from 1999");
+    try std.testing.expect(scene.moment and !scene.constraints.active());
+    try std.testing.expectEqualStrings("I like movies from 1999", scene.text());
+    const semantic = parse("semantic: quiet coastal mysteries");
+    try std.testing.expect(wantsRecall(&semantic) and !semantic.moment);
+    try std.testing.expectEqualStrings("quiet coastal mysteries", semantic.text());
+    const ascii: [255]u8 = @splat('a');
+    const long = parse("scene: " ++ ascii ++ "映画");
+    try std.testing.expectEqual(@as(usize, 255), long.text().len);
+    try std.testing.expect(explicitSearch("A scene: Paris") == null);
 }
 
 test "subject matter does not become a media kind constraint" {

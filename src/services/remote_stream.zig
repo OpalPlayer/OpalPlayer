@@ -320,6 +320,7 @@ fn headerValue(request: []const u8, name: []const u8) ?[]const u8 {
 /// installed Opal.app would report "no ffmpeg" on a machine that plainly has
 /// it. Probe the usual install locations directly, then fall back to PATH for
 /// the dev/CLI case and for distros that put it somewhere else.
+var ffmpeg_mutex: @import("../core/sync.zig").Mutex = .{};
 var ffmpeg_checked: bool = false;
 var ffmpeg_path_buf: [128]u8 = std.mem.zeroes([128]u8);
 var ffmpeg_path_len: usize = 0;
@@ -334,6 +335,8 @@ const FFMPEG_CANDIDATES = [_][]const u8{
 
 /// Absolute path to ffmpeg, or "" when it could not be found.
 pub fn ffmpegPath() []const u8 {
+    ffmpeg_mutex.lock();
+    defer ffmpeg_mutex.unlock();
     if (ffmpeg_checked) return ffmpeg_path_buf[0..ffmpeg_path_len];
     ffmpeg_checked = true;
 
@@ -346,12 +349,9 @@ pub fn ffmpegPath() []const u8 {
     }
 
     // Not in a known location — try PATH resolution as a last resort.
-    var child = io_g.Child.init(&.{ "ffmpeg", "-version" }, alloc);
-    child.stdin_behavior = .Ignore;
-    child.stdout_behavior = .Ignore;
-    child.stderr_behavior = .Ignore;
-    child.spawn() catch return "";
-    _ = child.wait() catch {};
+    var version: [8192]u8 = undefined;
+    const result = @import("../core/bounded_process.zig").run(&.{ "ffmpeg", "-version" }, &version, .{ .timeout_ms = 3000 });
+    if (!result.ok()) return "";
     const fallback = "ffmpeg";
     @memcpy(ffmpeg_path_buf[0..fallback.len], fallback);
     ffmpeg_path_len = fallback.len;

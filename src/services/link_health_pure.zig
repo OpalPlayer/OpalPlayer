@@ -122,11 +122,11 @@ test "classify: SLOW_MS is an exclusive boundary" {
 }
 
 test "Status int values are the persisted encoding" {
-    try std.testing.expectEqual(@as(u8, 0), @intFromEnum(Status.unknown));
-    try std.testing.expectEqual(@as(u8, 1), @intFromEnum(Status.live));
-    try std.testing.expectEqual(@as(u8, 2), @intFromEnum(Status.slow));
-    try std.testing.expectEqual(@as(u8, 3), @intFromEnum(Status.dead));
-    try std.testing.expectEqual(Status.dead, @as(Status, @enumFromInt(@as(u8, 3))));
+    try std.testing.expectEqual(@as(u8, 0), @backingInt(Status.unknown));
+    try std.testing.expectEqual(@as(u8, 1), @backingInt(Status.live));
+    try std.testing.expectEqual(@as(u8, 2), @backingInt(Status.slow));
+    try std.testing.expectEqual(@as(u8, 3), @backingInt(Status.dead));
+    try std.testing.expectEqual(Status.dead, @as(Status, @fromBackingInt(@intCast(@as(u8, 3)))));
 }
 
 test "playback health covers remote streams without probing pages or loopback" {
@@ -178,6 +178,53 @@ pub fn orderedCandidates(statuses: [3]Status, present: [3]bool) [3]usize {
         }
     }
     return order;
+}
+
+/// Watch only while demuxing an unproven primary. A positive alternate and a
+/// negative primary are both required. A slow or unprobed host gets mpv's usual
+/// timeout. No new probes are started by this watcher.
+pub const StartupWatch = struct {
+    serial: u64 = 0,
+    due_ms: i64 = 0,
+    expires_ms: i64 = 0,
+
+    pub fn begin(serial: u64, now_ms: i64) StartupWatch {
+        // Allow a fast mpv open to beat a false negative (e.g. Range rejected).
+        return .{ .serial = serial, .due_ms = now_ms + 1500, .expires_ms = now_ms + 9000 };
+    }
+
+    pub fn due(self: *StartupWatch, serial: u64, now_ms: i64) bool {
+        if (self.serial == 0) return false;
+        if (self.serial != serial or now_ms >= self.expires_ms) {
+            self.* = .{};
+            return false;
+        }
+        if (now_ms < self.due_ms) return false;
+        self.due_ms = now_ms + 250;
+        return true;
+    }
+
+    pub fn shouldAdvance(primary: Status, alternate: Status) bool {
+        return primary == .dead and (alternate == .live or alternate == .slow);
+    }
+};
+
+test "startup health is bounded to the current load and requires two verdicts" {
+    var watch = StartupWatch.begin(11, 1000);
+    try std.testing.expect(!watch.due(11, 2499));
+    try std.testing.expect(watch.due(11, 2500));
+    try std.testing.expect(!watch.due(11, 2510));
+    try std.testing.expect(watch.due(11, 2750));
+    try std.testing.expect(!watch.due(12, 3000));
+    try std.testing.expect(!watch.due(11, 3200));
+    watch = StartupWatch.begin(12, 1000);
+    try std.testing.expect(!watch.due(12, 10000));
+    try std.testing.expect(StartupWatch.shouldAdvance(.dead, .live));
+    try std.testing.expect(StartupWatch.shouldAdvance(.dead, .slow));
+    try std.testing.expect(!StartupWatch.shouldAdvance(.unknown, .live));
+    try std.testing.expect(!StartupWatch.shouldAdvance(.slow, .live));
+    try std.testing.expect(!StartupWatch.shouldAdvance(.dead, .dead));
+    try std.testing.expect(!StartupWatch.shouldAdvance(.dead, .unknown));
 }
 
 pub fn scorePenalty(status: Status) u32 {

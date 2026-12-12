@@ -4,6 +4,18 @@
 const std = @import("std");
 const cinemeta_pure = @import("cinemeta_pure.zig");
 
+/// Personalized data is private even if the UI last generated it while enabled.
+pub fn allowed(taste_enabled: bool, incognito: bool) bool {
+    return taste_enabled and !incognito;
+}
+
+test "recommendations require opt-in outside private playback" {
+    try std.testing.expect(allowed(true, false));
+    try std.testing.expect(!allowed(false, false));
+    try std.testing.expect(!allowed(true, true));
+    try std.testing.expect(!allowed(false, true));
+}
+
 /// Poster width for rail cards — the same TMDB size Home's other rails use.
 pub const TMDB_POSTER_BASE = "https://image.tmdb.org/t/p/w342";
 

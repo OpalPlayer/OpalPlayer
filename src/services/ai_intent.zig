@@ -139,7 +139,9 @@ fn recommendationWorker(assistant_idx: usize) void {
 
     // Strategy 2: the catalog had nothing — use the recommendations engine
     const recs = @import("recommendations.zig");
+    state.players_mutex.lock();
     recs.generateRecommendations();
+    state.players_mutex.unlock();
 
     // Wait for recs
     var waited2: usize = 0;
@@ -147,7 +149,7 @@ fn recommendationWorker(assistant_idx: usize) void {
         @import("../core/io_global.zig").sleep(100 * std.time.ns_per_ms);
     }
 
-    if (recs.rec_count > 0) {
+    if (recs.count() > 0) {
         const msg = "Here are some recommendations based on your watch history:";
         if (assistant_idx < chat.MAX_MESSAGES) {
             chat.messages[assistant_idx].text_len = msg.len;

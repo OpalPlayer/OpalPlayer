@@ -36,9 +36,35 @@ pub const Recommendation = struct {
     }
 };
 
-pub var recommendations: [20]Recommendation = undefined;
-pub var rec_count: usize = 0;
+pub const capacity = 20;
+pub const Batch = [capacity]Recommendation;
+// The worker owns the staging area until it publishes a whole batch. UI and
+// HTTP clients never read a title while the next recommendation is being built.
+var recommendations: Batch = undefined;
+var rec_count: usize = 0;
 pub var is_loading: std.atomic.Value(bool) = std.atomic.Value(bool).init(false);
+var published: Batch = undefined;
+var published_count: usize = 0;
+var publication_mutex: @import("../core/sync.zig").Mutex = .{};
+
+pub fn enabled() bool {
+    return @import("recommendations_pure.zig").allowed(state.app.taste_enabled, state.app.incognito_mode);
+}
+
+pub fn count() usize {
+    if (!enabled()) return 0;
+    publication_mutex.lock();
+    defer publication_mutex.unlock();
+    return published_count;
+}
+
+pub fn snapshot(out: *Batch) usize {
+    if (!enabled()) return 0;
+    publication_mutex.lock();
+    defer publication_mutex.unlock();
+    @memcpy(out[0..published_count], published[0..published_count]);
+    return published_count;
+}
 
 // Snapshot of the active player taken on the calling (UI) thread BEFORE the
 // worker spawns — the worker must not touch state.app.players itself.
@@ -49,8 +75,7 @@ var seed_current_pos: f64 = 0;
 /// Generate recommendations. Tries the taste-vector rail first; on failure
 /// (no embeddings / empty vec store) keeps the original genre-frequency rail.
 pub fn generateRecommendations() void {
-    if (is_loading.load(.acquire)) return;
-    is_loading.store(true, .release);
+    if (!enabled() or is_loading.swap(true, .acq_rel)) return;
     rec_count = 0;
 
     // Snapshot the active player on this (UI) thread, guarded per CLAUDE.md.
@@ -65,7 +90,12 @@ pub fn generateRecommendations() void {
     const rec_thread = @import("../core/workers.zig").spawnLegacy(struct {
         fn worker() void {
             defer {
+                publication_mutex.lock();
+                published_count = if (enabled()) rec_count else 0;
+                @memcpy(published[0..published_count], recommendations[0..published_count]);
+                publication_mutex.unlock();
                 is_loading.store(false, .release);
+                state.wakeUi();
             }
 
             // ── Tier 0: local taste engine (activity_log + vec_taste) ──
@@ -175,6 +205,7 @@ pub fn generateRecommendations() void {
             // 3) Find TMDB items matching top genre that are NOT in user lists
             const rec_sql = "SELECT id, title, genre_text, rating, poster_path FROM tmdb_items " ++
                 "WHERE genre_text LIKE ?1 AND id NOT IN (SELECT item_id FROM tmdb_lists) " ++
+                "AND id NOT IN (SELECT catalog_tmdb_id FROM watch_history WHERE catalog_tmdb_id > 0) " ++
                 "ORDER BY rating DESC LIMIT 20";
             const rec_stmt = db.prepare(rec_sql) orelse return;
             defer db.finalize(rec_stmt);

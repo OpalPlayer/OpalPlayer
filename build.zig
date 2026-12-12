@@ -73,6 +73,9 @@ fn buildSupported(b: *std.Build) void {
         }),
     });
     exe.use_llvm = true;
+    // WebView2 invokes nested COM callbacks on the SDL thread. Reserve the
+    // same stack for the real app and its native keyboard/DOM fixtures.
+    if (target.result.os.tag == .windows) exe.stack_size = 32 * 1024 * 1024;
     const native_bindings: Translator = .init(b.dependency("translate_c", .{}), .{
         .name = "opal-native-c",
         .c_source_file = b.path("src/core/native_bindings.h"),
@@ -427,6 +430,7 @@ fn buildSupported(b: *std.Build) void {
     if (b.graph.environ_map.get("OPAL_UBOL_TEST_PACKAGE")) |package| run_privacy_tests.setEnvironmentVariable("OPAL_UBOL_TEST_PACKAGE", package);
     b.step("test-native-browser-privacy", "Verify actual WebKit extensions and browser protections").dependOn(&run_privacy_tests.step);
     const native_browser_tests = addBoundTest(b, .{ .root_module = exe.root_module, .filters = &.{"Native embedded browser"} });
+    native_browser_tests.stack_size = exe.stack_size;
     const run_native_browser_tests = b.addRunArtifact(native_browser_tests);
     if (is_windows) run_native_browser_tests.setEnvironmentVariable("PATH", b.fmt("{s};{s}", .{ msys_path_prefix, b.graph.environ_map.get("PATH") orelse "" }));
     b.step("test-native-browser", "Verify the embedded browser (WebKit on macOS, WebView2 on Windows, WebKitGTK under X11 on Linux) and the macOS desktop wallpaper").dependOn(&run_native_browser_tests.step);
@@ -466,6 +470,7 @@ fn buildSupported(b: *std.Build) void {
         "Native updater", "Native toast", "Native Search", "Native YouTube feed", "Native WebP", "Native media offline", "Native shell offline", "Native global modals", "Native activity offline", "Native agent tasks offline", "Native operator activity offline", "Native agents overview offline", "Native browser hub", "Native embedded browser", "Native browser protections", "Native Browse", "Browse fanout", "Native torrent handoff", "Native TV episodes",
     } });
     const run_native_suite = b.addRunArtifact(native_suite);
+    native_suite.stack_size = exe.stack_size;
     // The OpenGL readback fixture exercises the opt-in GPU renderer on Linux.
     if (target.result.os.tag == .linux) run_native_suite.setEnvironmentVariable("OPAL_VIDEO_RENDER", "gpu");
     if (is_windows) run_native_suite.setEnvironmentVariable("PATH", b.fmt("{s};{s}", .{ msys_path_prefix, b.graph.environ_map.get("PATH") orelse "" }));

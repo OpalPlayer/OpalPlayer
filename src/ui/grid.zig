@@ -1760,8 +1760,11 @@ fn renderContinueWatching() void {
         // Two-step confirm — this was a bare one-click DELETE of the entire
         // watch history, sitting right next to the resume cards.
         if (components.confirmDangerButton(@src(), "Clear", 43900)) {
-            watch_history.clearAll();
-            state.showToast("Watch history cleared");
+            if (watch_history.clearAll()) {
+                state.showToast("Watch history cleared");
+            } else |err| {
+                state.showToastTyped(if (err == error.NoHistory) "No history to clear" else "Could not clear watch history", .err);
+            }
             return;
         }
     }

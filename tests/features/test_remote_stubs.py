@@ -24,8 +24,8 @@ def test_recommendations_route():
         # for good. Once per process, or ?refresh=1.
         "kicks once, not per-poll": "rec_kicked" in rm and 'getQueryParam(query, "refresh")' in rm,
         "emits title/reason/id": '\\"title\\":\\"' in rm and '\\"reason\\":\\"' in rm,
-        # The worker writes rec_count/recommendations[] with no lock.
-        "clamps the unlocked array": "@min(rec.rec_count, rec.recommendations.len)" in rm,
+        "snapshots one published batch": "rec.snapshot(&batch)" in rm and "for (batch[0..n]" in rm,
+        "respects profile privacy": "if (!rec.enabled())" in rm,
     }
     missing = [k for k, ok in checks.items() if not ok]
     if missing:

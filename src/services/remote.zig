@@ -3832,11 +3832,16 @@ var rec_kicked: std.atomic.Value(bool) = std.atomic.Value(bool).init(false);
 /// reason + tmdb id, which is exactly what the desktop rail renders.
 fn apiRecommendations(stream: std.Io.net.Stream, query: []const u8) void {
     const rec = @import("recommendations.zig");
+    if (!rec.enabled()) {
+        rec_kicked.store(false, .release);
+        sendJson(stream, "{\"loading\":false,\"items\":[]}");
+        return;
+    }
     // Kick ONCE per process (or on ?refresh=1). Gating on `rec_count == 0`
     // instead would re-kick forever for a user whose history yields no picks —
     // a legitimate empty result — and the client would poll `loading` for good.
     const refresh = std.mem.eql(u8, getQueryParam(query, "refresh") orelse "", "1");
-    if ((refresh or !rec_kicked.swap(true, .acq_rel)) and !rec.is_loading.load(.acquire)) {
+    if ((!rec_kicked.swap(true, .acq_rel) or refresh) and !rec.is_loading.load(.acquire)) {
         // generateRecommendations snapshots the active player on THIS thread.
         state.players_mutex.lock();
         rec.generateRecommendations();
@@ -3848,10 +3853,9 @@ fn apiRecommendations(stream: std.Io.net.Stream, query: []const u8) void {
     var json_buf: [16 * 1024]u8 = undefined;
     var w = std.Io.Writer.fixed(&json_buf);
     w.print("{{\"loading\":{s},\"items\":[", .{if (loading) "true" else "false"}) catch return;
-    // The worker writes rec_count/recommendations[] unlocked — clamp, and treat
-    // the lengths as untrusted so a torn read can't slice out of bounds.
-    const n = @min(rec.rec_count, rec.recommendations.len);
-    for (rec.recommendations[0..n], 0..) |*r, i| {
+    var batch: rec.Batch = undefined;
+    const n = rec.snapshot(&batch);
+    for (batch[0..n], 0..) |*r, i| {
         if (i > 0) w.writeAll(",") catch return;
         w.writeAll("{\"title\":\"") catch return;
         escJsonWrite(&w, txt.safeUtf8(r.title[0..@min(r.title_len, r.title.len)]));

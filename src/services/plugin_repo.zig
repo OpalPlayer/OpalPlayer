@@ -64,11 +64,19 @@ pub var status_msg_len: usize = 0;
 pub var plugins: [MAX]Plugin = undefined;
 pub var plugin_count: usize = 0;
 var catalog_mutex: sync.Mutex = .{};
+var catalog_generation: u64 = 0;
+pub fn catalogGeneration() u64 {
+    catalog_mutex.lock();
+    defer catalog_mutex.unlock();
+    return catalog_generation;
+}
 /// The last source operation, independent of catalog refresh status. Only
 /// stages with real work are shown; source installs have no measurable percentage.
-pub const InstallStage = enum { idle, fetching, writing, installed, removed, failed };
+pub const InstallStage = enum { idle, fetching, writing, installed, removed, failed, cancelled };
 pub const InstallSnapshot = struct {
     stage: InstallStage = .idle,
+    batch_id: u64 = 0,
+    cancel_requested: bool = false,
     total: usize = 0,
     completed: usize = 0,
     installed: usize = 0,
@@ -80,8 +88,32 @@ pub const InstallSnapshot = struct {
     pub fn idSlice(self: *const InstallSnapshot) []const u8 {
         return self.id[0..self.id_len];
     }
+
+    pub fn canCancel(self: InstallSnapshot, batch_id: u64) bool {
+        return batch_id != 0 and self.batch_id == batch_id and !self.cancel_requested and
+            (self.stage == .fetching or self.stage == .writing) and self.completed < self.total;
+    }
+
+    fn record(self: *InstallSnapshot, item: *const Plugin, outcome: enum { installed, skipped, failed }, retry: *InstallPlan) void {
+        self.completed += 1;
+        switch (outcome) {
+            .installed => self.installed += 1,
+            .skipped => {},
+            .failed => {
+                retry.include(item, false);
+                self.failed = retry.count;
+            },
+        }
+    }
+
+    fn finish(self: *InstallSnapshot) void {
+        self.stage = if (self.completed != self.total) .cancelled else if (self.failed > 0) .failed else .installed;
+        self.id_len = 0;
+    }
 };
 var install_snapshot: InstallSnapshot = .{};
+var batch_serial: u64 = 0;
+var failed_plan: InstallPlan = .{};
 var install_busy = false;
 var install_file: [128]u8 = undefined;
 var install_file_len: usize = 0;
@@ -126,22 +158,51 @@ pub const InstallPlan = struct {
     }
 
     pub fn start(self: *const InstallPlan) ApplyResult {
-        if (self.count == 0) return .unchanged;
         catalog_mutex.lock();
         defer catalog_mutex.unlock();
+        return self.startLocked();
+    }
+
+    fn startLocked(self: *const InstallPlan) ApplyResult {
+        if (self.count == 0) return .unchanged;
         if (install_busy) return .busy;
         const items = alloc.dupe(Plugin, self.items[0..self.count]) catch return .failed;
+        const previous = install_snapshot;
         install_busy = true;
-        install_snapshot = .{ .stage = .writing, .total = items.len };
-        @import("../core/workers.zig").spawn(installAllWorker, .{items}) catch {
+        batch_serial += 1;
+        install_snapshot = .{ .stage = .writing, .total = items.len, .batch_id = batch_serial };
+        @import("../core/workers.zig").spawn(installAllWorker, .{ items, batch_serial }) catch {
             alloc.free(items);
             install_busy = false;
-            install_snapshot = .{};
+            install_snapshot = previous;
             return .failed;
         };
         return .accepted;
     }
 };
+
+/// A late click from a previous frame must never stop a newer operation.
+pub fn cancelBatch(batch_id: u64) void {
+    catalog_mutex.lock();
+    defer catalog_mutex.unlock();
+    if (install_snapshot.canCancel(batch_id)) install_snapshot.cancel_requested = true;
+}
+
+pub fn retryFailed(batch_id: u64) ApplyResult {
+    catalog_mutex.lock();
+    defer catalog_mutex.unlock();
+    if (install_busy) return .busy;
+    if (batch_id == 0 or install_snapshot.batch_id != batch_id or install_snapshot.failed == 0) return .unchanged;
+    return failed_plan.startLocked();
+}
+
+fn publishBatch(progress: InstallSnapshot) bool {
+    catalog_mutex.lock();
+    defer catalog_mutex.unlock();
+    if (install_snapshot.cancel_requested or @import("../core/workers.zig").isQuitting()) return false;
+    install_snapshot = progress;
+    return true;
+}
 
 fn fetchDefinition(file: []const u8, buf: []u8) ?[]const u8 {
     const n = fetchRepoFile(file, buf);
@@ -149,37 +210,37 @@ fn fetchDefinition(file: []const u8, buf: []u8) ?[]const u8 {
     return buf[0..n];
 }
 
-fn installAllWorker(items: []Plugin) void {
+fn installAllWorker(items: []Plugin, batch_id: u64) void {
     defer alloc.free(items);
-    var progress = InstallSnapshot{ .stage = .writing, .total = items.len };
+    var progress = InstallSnapshot{ .stage = .writing, .total = items.len, .batch_id = batch_id };
     var buf: [16384]u8 = undefined;
+    // This worker exclusively owns the retry list until install_busy clears.
+    // Retain only failures from the exact definitions the user confirmed.
+    failed_plan.count = 0;
     for (items) |*item| {
-        if (@import("../core/workers.zig").isQuitting()) break;
         const id = item.idSlice();
         progress.id = item.id;
         progress.id_len = item.id_len;
         progress.fetch_remote = item.endpoints_len == 0;
         progress.stage = if (progress.fetch_remote) .fetching else .writing;
-        catalog_mutex.lock();
-        install_snapshot = progress;
-        catalog_mutex.unlock();
+        if (!publishBatch(progress)) break;
         if (progress.fetch_remote or progress.completed % 10 == 0) state.wakeUi();
-        progress.completed += 1;
-        if (isInstalled(id)) continue;
-        const data = if (progress.fetch_remote)
-            fetchDefinition(item.file[0..item.file_len], &buf) orelse {
-                progress.failed += 1;
-                logInstall("error", id, "could not fetch source definition");
-                continue;
-            }
-        else
-            item.endpoints[0..item.endpoints_len];
-        if (progress.fetch_remote and isInstalled(id)) continue;
-        if (saveDefinition(id, data, item.version[0..item.version_len], true)) {
-            progress.installed += 1;
+        if (isInstalled(id)) {
+            progress.record(item, .skipped, &failed_plan);
+            continue;
+        }
+        const data = if (progress.fetch_remote) fetchDefinition(item.file[0..item.file_len], &buf) else item.endpoints[0..item.endpoints_len];
+        // An in-flight HTTP fetch can finish after Cancel. Discard its result
+        // before touching disk. An already-started local write may finish.
+        progress.stage = .writing;
+        if (!publishBatch(progress)) break;
+        if (data != null and saveDefinition(id, data.?, item.version[0..item.version_len], true)) {
+            progress.record(item, .installed, &failed_plan);
+        } else if (isInstalled(id)) {
+            progress.record(item, .skipped, &failed_plan);
         } else {
-            progress.failed += 1;
-            logInstall("error", id, "could not save source definition");
+            progress.record(item, .failed, &failed_plan);
+            logInstall("error", id, if (data == null) "could not fetch source definition" else "could not save source definition");
         }
     }
     if (progress.installed > 0) {
@@ -187,8 +248,7 @@ fn installAllWorker(items: []Plugin) void {
         @import("radio.zig").invalidateSources();
         @import("podcasts.zig").invalidateSourceFeeds();
     }
-    progress.stage = if (progress.failed > 0) .failed else .installed;
-    progress.id_len = 0;
+    progress.finish();
     catalog_mutex.lock();
     install_snapshot = progress;
     install_busy = false;
@@ -470,6 +530,7 @@ fn parseManifest(body: []const u8, append_only: bool) void {
 
     catalog_mutex.lock();
     defer catalog_mutex.unlock();
+    catalog_generation +%= 1;
     if (!append_only) plugin_count = 0;
     for (arr_v.array.items) |p| {
         if (plugin_count >= MAX or p != .object) continue;
@@ -904,6 +965,30 @@ pub fn readMangaCatalog() ?[]u8 {
     else
         "data/manga-sources-sfw.json";
     return io.cwdReadFileAlloc(path, alloc, 512 * 1024) catch return null;
+}
+
+test "Native Browse source cancellation excludes untouched and successful entries from retries" {
+    var progress = InstallSnapshot{ .batch_id = 11, .stage = .fetching, .total = 4 };
+    try std.testing.expect(!progress.canCancel(10));
+    try std.testing.expect(progress.canCancel(11));
+    var retry = InstallPlan{};
+    var item = Plugin{ .id_len = 4, .file_len = 1 };
+    @memcpy(item.id[0..4], "done");
+    progress.record(&item, .installed, &retry);
+    @memcpy(item.id[0..4], "skip");
+    progress.record(&item, .skipped, &retry);
+    @memcpy(item.id[0..4], "fail");
+    progress.record(&item, .failed, &retry);
+    @memcpy(item.id[0..4], "next");
+    progress.cancel_requested = true;
+    try std.testing.expect(!progress.canCancel(11));
+    progress.finish();
+    try std.testing.expectEqual(InstallStage.cancelled, progress.stage);
+    try std.testing.expectEqual(@as(usize, 3), progress.completed);
+    try std.testing.expectEqual(@as(usize, 1), progress.installed);
+    try std.testing.expectEqual(@as(usize, 1), progress.failed);
+    try std.testing.expectEqual(@as(usize, 1), retry.count);
+    try std.testing.expectEqualStrings("fail", retry.items[0].idSlice());
 }
 
 test "Native Browse source install plan skips installed, invalid, duplicate and informational entries" {

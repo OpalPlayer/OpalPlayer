@@ -1202,7 +1202,7 @@ pub fn emptyStateCta(icon: []const u8, title: []const u8, hint: []const u8, cta:
         .expand = .both,
         .gravity_x = 0.5,
         .gravity_y = 0.5,
-        .padding = dvui.Rect.all(tk.sp_xl),
+        .padding = dvui.Rect.all(if (dvui.windowRect().w < 480) tk.sp_md else tk.sp_xl),
     });
     defer container.deinit();
 
@@ -1212,24 +1212,30 @@ pub fn emptyStateCta(icon: []const u8, title: []const u8, hint: []const u8, cta:
         s.deinit();
     }
 
+    const width = @max(1, container.data().contentRect().w - 12);
+    const compact = width < 340;
     if (icon.len > 0) {
         dvui.icon(@src(), "empty-state", icon, .{}, .{
             .color_text = @import("color_compat.zig").wrap(tk.text_tertiary()),
-            .min_size_content = theme.iconSize(.hero),
+            .min_size_content = if (compact) theme.iconSize(.xl) else theme.iconSize(.hero),
             .gravity_x = 0.5,
             .margin = .{ .x = 0, .y = 0, .w = 0, .h = tk.sp_md },
         });
     }
-    _ = dvui.label(@src(), "{s}", .{title}, .{
-        .color_text = @import("color_compat.zig").wrap(tk.text_secondary()),
-        .font = fontAt(tk.fs_title),
+    const title_font = fontAt(if (compact) tk.fs_subtitle else tk.fs_title);
+    var title_buf: [1024]u8 = undefined;
+    dvui.labelNoFmt(@src(), twoLineTitle(title, title_font, width, &title_buf), .{ .align_x = 0.5 }, .{
+        .color_text = @import("color_compat.zig").wrap(tk.text_primary()),
+        .font = title_font,
         .gravity_x = 0.5,
         .margin = .{ .x = 0, .y = 0, .w = 0, .h = tk.sp_xs },
     });
     if (hint.len > 0) {
-        _ = dvui.label(@src(), "{s}", .{hint}, .{
-            .color_text = @import("color_compat.zig").wrap(tk.text_tertiary()),
-            .font = fontAt(tk.fs_body),
+        const hint_font = fontAt(if (compact) tk.fs_small else tk.fs_body);
+        var hint_buf: [1024]u8 = undefined;
+        dvui.labelNoFmt(@src(), twoLineTitle(hint, hint_font, width, &hint_buf), .{ .align_x = 0.5 }, .{
+            .color_text = @import("color_compat.zig").wrap(tk.text_secondary()),
+            .font = hint_font,
             .gravity_x = 0.5,
         });
     }
@@ -1243,7 +1249,7 @@ pub fn emptyStateCta(icon: []const u8, title: []const u8, hint: []const u8, cta:
             .color_text = @import("color_compat.zig").wrap(tk.text_on_accent()),
             .border = dvui.Rect.all(0),
             .corners = tk.rad_sm,
-            .padding = .{ .x = tk.sp_lg, .y = tk.sp_sm, .w = tk.sp_lg, .h = tk.sp_sm },
+            .padding = .{ .x = if (compact) tk.sp_sm else tk.sp_lg, .y = tk.sp_sm, .w = if (compact) tk.sp_sm else tk.sp_lg, .h = tk.sp_sm },
         });
     }
 
@@ -1264,7 +1270,7 @@ pub fn loadingState(label: []const u8) void {
         .expand = .both,
         .gravity_x = 0.5,
         .gravity_y = 0.5,
-        .padding = dvui.Rect.all(tk.sp_xl),
+        .padding = dvui.Rect.all(if (dvui.windowRect().w < 480) tk.sp_md else tk.sp_xl),
     });
     defer container.deinit();
 
@@ -1279,9 +1285,12 @@ pub fn loadingState(label: []const u8) void {
         .margin = .{ .x = 0, .y = 0, .w = 0, .h = tk.sp_md },
     });
     if (label.len > 0) {
-        _ = dvui.label(@src(), "{s}", .{label}, .{
+        const width = @max(1, container.data().contentRect().w - 12);
+        const label_font = fontAt(if (width < 340) tk.fs_small else tk.fs_body);
+        var label_buf: [1024]u8 = undefined;
+        dvui.labelNoFmt(@src(), twoLineTitle(label, label_font, width, &label_buf), .{ .align_x = 0.5 }, .{
             .color_text = @import("color_compat.zig").wrap(tk.text_secondary()),
-            .font = fontAt(tk.fs_body),
+            .font = label_font,
             .gravity_x = 0.5,
         });
     }
