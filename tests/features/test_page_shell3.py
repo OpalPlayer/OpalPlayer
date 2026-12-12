@@ -223,7 +223,10 @@ def test_player_dropups():
             "playerControlFill(false)" in ft
             and "const player_text = theme.player_text" in ft
             and "pub const player_text: dvui.Color" in th
-            and "const edge_alphas = [_]u8{ 92" in ft
+            and "const stops = [_]dvui.Gradient.Stop" in ft
+            and ".color = theme.playerGlass(176)" in ft
+            and ".color = theme.playerGlass(242)" in ft
+            and "dvui.renderTriangles(" in ft
         ),
         "chips share 30px geometry": (
             ".min_size_content = .{ .w = 0, .h = 30 }" in ft

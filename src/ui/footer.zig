@@ -1078,7 +1078,7 @@ fn renderScrubber(
     const band_rect = scrub_band.data().contentRectScale().r;
     scrubber_wheel_rect = band_rect;
     const hovered = mouseOverRect(band_rect);
-    const track_h: f32 = if (hovered) 6 else 4;
+    const track_h: f32 = if (hovered) 5 else if (mobile_bar) 4 else 3;
 
     // The overlay spans the FULL band height: the transparent slider that
     // captures seek drags fills it, so the grab target is the whole 26px
@@ -1090,7 +1090,14 @@ fn renderScrubber(
     defer track_overlay.deinit();
 
     const track_rs = track_overlay.data().contentRectScale();
-    const track_rect = track_rs.r;
+    // The native slider maps its endpoints half a knob inside the hit area.
+    // Use that exact span for the drawn track and timestamp preview as well.
+    var track_rect = track_rs.r;
+    if (!mobile_bar) {
+        const inset = @min(track_rect.h, track_rect.w) / 2;
+        track_rect.x += inset;
+        track_rect.w -= 2 * inset;
+    }
     // Layers 1-5 are PAINTED, not built as widgets. As boxes they sized
     // themselves with `min_size_content.w = track_rect.w * frac`, and a child's
     // min size propagates up to the parent's derived min (dvui takes
@@ -1112,7 +1119,7 @@ fn renderScrubber(
     // 1. Base track — thin visual line centered in the tall band.
     fillRounded(
         footer_pure.fillBar(track_rect.x, track_rect.y, track_rect.w, track_rect.h, th_px, 1.0),
-        theme.colors.text_primary.opacity(0.22),
+        player_text.opacity(0.32),
         th_px * 0.5,
     );
 
@@ -1210,7 +1217,7 @@ fn renderScrubber(
         }
     }
 
-    // 5. Knob. Desktop: small dot on hover. Mobile: always a solid accent dot,
+    // 5. Knob. Desktop: a precise dot with a larger hover target. Mobile: always a solid accent dot,
     // vertically centred on the track (a round box widget — painted rects here
     // come out square).
     if (mobile_bar) {
@@ -1227,34 +1234,47 @@ fn renderScrubber(
             .margin = .{},
         });
         dot.deinit();
-    } else if (hovered) {
-        const knob_px = 8 * px;
-        fillRounded(
-            footer_pure.markerAt(track_rect.x, track_rect.y, track_rect.w, track_rect.h, knob_px, knob_px, footer_pure.percentToFrac(percent_pos)),
-            theme.colors.accent,
-            knob_px * 0.5,
-        );
+    } else if (safe_dur > 0) {
+        const diameter: f32 = if (hovered) 11 else 8;
+        const center = (track_rect.x - track_rs.r.x + track_rect.w * played_frac) / px;
+        const middle = track_rect.h / (2 * px);
+        inline for (0..2) |layer| {
+            if (layer == 1 or hovered) {
+                const d: f32 = if (layer == 0) 20 else diameter;
+                var dot = dvui.box(@src(), .{}, .{
+                    .id_extra = layer,
+                    .rect = .{ .x = center - d / 2, .y = middle - d / 2, .w = d, .h = d },
+                    .background = true,
+                    .color_fill = @import("color_compat.zig").wrap(if (layer == 0) theme.colors.accent.opacity(0.22) else theme.colors.accent),
+                    .corners = dvui.CornerRect.all(100),
+                    .padding = .{},
+                    .margin = .{},
+                    .border = .{},
+                });
+                dot.deinit();
+            }
+        }
     }
 
-    // Interactive transparent slider — captures the seek input.
-    // `color_bar` matters: dvui's slider paints its filled portion with
-    // `color_bar orelse theme.highlight.fill`, which ignores color_fill. Left
-    // unset it drew dvui's default blue bar OVER the five Opal-styled layers
-    // above, so the buffered fill, the accent played fill and the chapter pips
-    // were painted every frame and then completely hidden. Transparent here
-    // keeps the slider input-only, which is what the comment always claimed.
-    const invisible = theme.transparent;
-    var slider_pct: f32 = @floatCast(percent_pos / 100.0);
-    if (std.math.isNan(slider_pct)) slider_pct = 0.0;
-    if (if (mobile_bar) mobileSeekInput(&slider_pct) else dvui.slider(@src(), .{ .fraction = &slider_pct, .color_bar = invisible }, .{
-        .expand = .both,
-        .min_size_content = .{ .w = 100, .h = track_h },
-        .color_fill = @import("color_compat.zig").wrap(invisible),
-        .color_text = @import("color_compat.zig").wrap(invisible),
-        .color_border = @import("color_compat.zig").wrap(invisible),
-        .background = false,
-        .border = dvui.Rect.all(0),
-    })) {
+    // Keep DVUI keyboard and accessibility support. Hide its native knob,
+    // whose border is painted even when the slider colors are transparent.
+    var slider_pct: f32 = played_frac;
+    const changed = if (mobile_bar) mobileSeekInput(&slider_pct) else blk: {
+        var slider_data: dvui.WidgetData = undefined;
+        const before = dvui.alpha(0);
+        const moved = dvui.slider(@src(), .{ .fraction = &slider_pct }, .{
+            .data_out = &slider_data,
+            .expand = .both,
+            .min_size_content = .{ .w = 60, .h = track_h },
+            .padding = .{},
+            .margin = .{},
+            .border = .{},
+        });
+        dvui.alphaSet(before);
+        if (dvui.focusedWidgetId() == slider_data.id) slider_data.focusBorder();
+        break :blk moved;
+    };
+    if (changed) {
         const S = struct {
             var last_seek_ms: i64 = 0;
             var last_seek_pct: f64 = -1.0;
@@ -1285,12 +1305,14 @@ fn renderScrubber(
     // furthest-off at exactly the two ends people scrub to most.
     if (hovered and duration > 0) {
         const mouse_x = state.app.last_mouse_x;
-        const frac = footer_pure.fractionAt(mouse_x, band_rect.x, band_rect.w);
+        const frac = footer_pure.fractionAt(mouse_x, track_rect.x, track_rect.w);
         const hover_time = frac * @as(f32, @floatCast(duration));
         const ht_sec = @as(u32, @intFromFloat(@max(0.0, hover_time)));
         var ht_buf: [16]u8 = undefined;
         const ht_str = footer_pure.formatTime(&ht_buf, ht_sec);
         const chip_w = footer_pure.hoverChipWidth(d_sec);
+        const room = @max(0, track_overlay.data().contentRect().w - chip_w);
+        const chip_x = room * footer_pure.centeredGravityX(mouse_x, band_rect.x, band_rect.w, chip_w * px);
 
         var chip = dvui.box(@src(), .{ .dir = .horizontal }, .{
             .background = true,
@@ -1298,9 +1320,8 @@ fn renderScrubber(
             .corners = dvui.CornerRect.all(theme.radius.sm),
             .min_size_content = .{ .w = chip_w, .h = 0 },
             .padding = .{ .x = theme.spacing.xs, .y = 1, .w = theme.spacing.xs, .h = 1 },
-            .gravity_x = footer_pure.centeredGravityX(mouse_x, band_rect.x, band_rect.w, chip_w),
-            .gravity_y = 0.0,
-            .margin = .{ .x = 0, .y = 0, .w = 0, .h = 4 },
+            .rect = .{ .x = chip_x, .y = -22, .w = chip_w, .h = 24 },
+            .margin = .{},
         });
         defer chip.deinit();
         _ = dvui.label(@src(), "{s}", .{ht_str}, .{
@@ -1427,10 +1448,11 @@ fn pickerChipAtGravity(
     gravity_y: f32,
 ) bool {
     const in_menu = gravity_y == 0;
+    const quality_badge = !in_menu and kind == .quality and chip_text.len > 0;
     var btn = dvui.box(src, .{ .dir = .horizontal }, .{
         .id_extra = id_extra,
         .background = true,
-        .color_fill = @import("color_compat.zig").wrap(playerControlFill(is_active)),
+        .color_fill = @import("color_compat.zig").wrap(if (in_menu) playerControlFill(is_active) else theme.transparent),
         .corners = dvui.CornerRect.all(theme.radius.sm),
         .padding = .{ .x = 8, .y = 0, .w = 8, .h = 0 },
         .margin = .{ .x = 2, .y = 0, .w = 0, .h = 0 },
@@ -1463,12 +1485,12 @@ fn pickerChipAtGravity(
             }
         }
     }
-    btn.data().options.color_fill = @import("color_compat.zig").wrap(if (hovered_signal) playerControlHover() else playerControlFill(is_active));
+    btn.data().options.color_fill = @import("color_compat.zig").wrap(if (hovered_signal) playerControlHover() else if (in_menu) playerControlFill(is_active) else if (is_active) theme.colors.accent.opacity(0.12) else theme.transparent);
     btn.drawBackground();
     if (focused) btn.data().focusBorder();
     const wd_copy = btn.data().*;
 
-    dvui.icon(@src(), "picker-ic", icon, .{}, .{
+    if (!quality_badge) dvui.icon(@src(), "picker-ic", icon, .{}, .{
         .id_extra = id_extra,
         .color_text = @import("color_compat.zig").wrap(if (is_active) theme.colors.accent else player_text_muted),
         .min_size_content = .{ .w = 16, .h = 16 },
@@ -1480,7 +1502,11 @@ fn pickerChipAtGravity(
     if (chip_text.len > 0) {
         _ = dvui.label(@src(), "{s}", .{chip_text}, .{
             .id_extra = id_extra,
-            .color_text = @import("color_compat.zig").wrap(if (is_active) player_text else player_text_muted),
+            .background = quality_badge,
+            .color_fill = @import("color_compat.zig").wrap(player_text.opacity(0.10)),
+            .corners = dvui.CornerRect.all(5),
+            .padding = if (quality_badge) .{ .x = 6, .y = 2, .w = 6, .h = 2 } else .{},
+            .color_text = @import("color_compat.zig").wrap(if (is_active or quality_badge) player_text else player_text_muted),
             .font = dvui.themeGet().font_body.withSize(theme.font_size.small),
             .gravity_y = 0.5,
         });
@@ -1749,54 +1775,47 @@ pub fn renderLiquidGlassOverlay() void {
     var anchor = dvui.box(@src(), .{ .dir = .vertical }, .{ .gravity_y = 1.0, .expand = .horizontal });
     defer anchor.deinit();
 
-    // ── Scrim: thin slices fading upward so the glass panel melts into the
-    // video (the standard streaming-player treatment) instead of ending in a
-    // hard border. Approximates a gradient — dvui has no gradient fill.
-    {
-        const scrim_alphas = [_]u8{ 8, 18, 32, 52, 76, 104 };
-        inline for (scrim_alphas, 0..) |sa, si| {
-            var sl = dvui.box(@src(), .{ .dir = .horizontal }, .{
-                .id_extra = si + 9200,
-                .expand = .horizontal,
-                .background = true,
-                .color_fill = @import("color_compat.zig").wrap(theme.playerGlass(sa)),
-                .min_size_content = .{ .w = 0, .h = 4 },
-                .max_size_content = .{ .w = 0, .h = 4 },
-            });
-            sl.deinit();
-        }
-    }
-
-    // ── Footer panel: translucent glass (bg_glass, ~63% opaque) — the video
-    // stays visible through the chrome; the scrim above keeps the transition
-    // soft and the controls legible over bright scenes. ──
+    // A single continuous wash avoids visible horizontal seams on bright video.
     var panel = dvui.overlay(@src(), .{
         .expand = .horizontal,
         .padding = .{ .x = 0, .y = 0, .w = 0, .h = 0 },
     });
     defer panel.deinit();
-    control_panel_rect = panel.data().borderRectScale().r;
 
-    // Bottom-edge gradient behind the controls. It is darkest only at the
-    // physical edge and dissolves upward, avoiding a flat rectangular band.
-    {
-        var backdrop = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .gravity_y = 1.0 });
-        const edge_alphas = [_]u8{ 92, 124, 156, 188, 202, 214 };
-        inline for (edge_alphas, 0..) |alpha, i| {
-            var slice = dvui.box(@src(), .{ .dir = .horizontal }, .{
-                .id_extra = i + 9240,
-                .expand = .horizontal,
-                .background = true,
-                .color_fill = @import("color_compat.zig").wrap(theme.playerGlass(alpha)),
-                .min_size_content = .{ .w = 0, .h = footer_pure.BACKDROP_SLICE_HEIGHT },
-                .max_size_content = .{ .w = 0, .h = footer_pure.BACKDROP_SLICE_HEIGHT },
-            });
-            slice.deinit();
+    const stops = [_]dvui.Gradient.Stop{
+        .{ .offset = 0, .color = theme.playerGlass(0) },
+        .{ .offset = 0.20, .color = theme.playerGlass(54) },
+        .{ .offset = 0.44, .color = theme.playerGlass(176) },
+        .{ .offset = 0.76, .color = theme.playerGlass(224) },
+        .{ .offset = 1, .color = theme.playerGlass(242) },
+    };
+    // Interpolate vertex alpha directly. A texture-backed gradient can
+    // disappear over SDL video surfaces. This strip needs no texture or heap.
+    const bounds = panel.data().contentRectScale().r;
+    if (bounds.w > 0 and bounds.h > 0) {
+        var vertices: [stops.len * 2]dvui.Vertex = undefined;
+        var indices: [(stops.len - 1) * 6]dvui.Vertex.Index = undefined;
+        for (stops, 0..) |stop, i| {
+            const y = bounds.y + bounds.h * stop.offset;
+            const col = dvui.Color.PMA.fromColor(stop.color.opacity(dvui.currentWindow().alpha));
+            vertices[i * 2] = .{ .pos = .{ .x = bounds.x, .y = y }, .col = col };
+            vertices[i * 2 + 1] = .{ .pos = .{ .x = bounds.x + bounds.w, .y = y }, .col = col };
+            if (i > 0) {
+                const a: dvui.Vertex.Index = @intCast((i - 1) * 2);
+                indices[(i - 1) * 6 ..][0..6].* = .{ a, a + 2, a + 1, a + 1, a + 2, a + 3 };
+            }
         }
-        backdrop.deinit();
+        dvui.renderTriangles(.{ .vertexes = &vertices, .indices = &indices, .bounds = bounds }, null) catch {
+            bounds.fill(.all(0), .{ .color = .{ .color = theme.playerGlass(196) } });
+        };
     }
-    var panel_content = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .gravity_y = 1.0 });
+    var panel_content = dvui.box(@src(), .{ .dir = .vertical }, .{
+        .expand = .horizontal,
+        .gravity_y = 1.0,
+        .padding = .{ .y = 32, .h = 6 },
+    });
     defer panel_content.deinit();
+    control_panel_rect = panel_content.data().contentRectScale().r;
 
     // ── Wheel on scrubber band = ±5s seek ──
     for (dvui.events()) |*ev| {
@@ -1877,7 +1896,7 @@ pub fn renderLiquidGlassOverlay() void {
             // DVUI adds padding outside min_size_content: 36 + 2 + 2 = 40.
             .min_size_content = .{ .w = 0, .h = footer_pure.CONTROL_CONTENT_HEIGHT },
             .max_size_content = .{ .w = 0, .h = footer_pure.CONTROL_CONTENT_HEIGHT },
-            .padding = .{ .x = theme.spacing.sm, .y = footer_pure.CONTROL_VERTICAL_PADDING, .w = theme.spacing.sm, .h = footer_pure.CONTROL_VERTICAL_PADDING },
+            .padding = .{ .x = theme.spacing.md, .y = footer_pure.CONTROL_VERTICAL_PADDING, .w = theme.spacing.md, .h = footer_pure.CONTROL_VERTICAL_PADDING },
         });
         defer ctrl_row.deinit();
 
@@ -1905,7 +1924,7 @@ pub fn renderLiquidGlassOverlay() void {
         // last layout pass) so the transport stays centred; when the bar is
         // too narrow for that, the title zone gives up its width first.
         const avail_w = ctrl_row.data().contentRect().w;
-        const side_pref = @max(FullBarZones.right_w, 140);
+        const side_pref = @max(FullBarZones.right_w, (avail_w - FullBarZones.center_w) * 0.5 - 12);
         const balanced = 2 * side_pref + FullBarZones.center_w <= avail_w;
         const right_zone_w = if (balanced) side_pref else FullBarZones.right_w;
         const left_zone_w = if (balanced) side_pref else @max(0, avail_w - FullBarZones.center_w - FullBarZones.right_w);
@@ -1924,7 +1943,7 @@ pub fn renderLiquidGlassOverlay() void {
                 .gravity_y = 0.5,
                 .max_size_content = .{ .w = 0, .h = footer_pure.CONTROL_CONTENT_HEIGHT },
             });
-            const title_width = title_host.data().contentRect().w;
+            const title_width = @max(0, title_host.data().contentRect().w - 6);
             const raw_title = if (!show_media_title or (bar_pt < 540 and footer_pure.transportBusy(transport)))
                 footer_pure.transportLabel(transport)
             else if (active_p.current_torrent_id >= 0)
@@ -1936,9 +1955,9 @@ pub fn renderLiquidGlassOverlay() void {
             else
                 footer_pure.mediaFilename(active_p.current_url[0..active_p.current_url_len]);
             var title_copy: [512]u8 = undefined;
-            const safe_title = @import("../core/text.zig").safeUtf8Buf(raw_title, &title_copy);
+            const safe_title = footer_pure.displayTitle(@import("../core/text.zig").safeUtf8Buf(raw_title, &title_copy));
             var clipped: [515]u8 = undefined;
-            const font = theme.mediaTitleFont(safe_title, dvui.themeGet().font_body);
+            const font = theme.mediaTitleFont(safe_title, dvui.themeGet().font_body.withSize(theme.font_size.body));
             var title_end: usize = safe_title.len;
             if (font.textSizeEx(safe_title, .{}).w > title_width) {
                 const ellipsis_width = font.textSizeEx("…", .{}).w;
@@ -1948,6 +1967,8 @@ pub fn renderLiquidGlassOverlay() void {
             var title_wd: dvui.WidgetData = undefined;
             _ = dvui.label(@src(), "{s}", .{label}, .{
                 .data_out = &title_wd,
+                .padding = .{ .x = 6 },
+                .margin = .{},
                 .font = font,
                 .color_text = @import("color_compat.zig").wrap(player_text_muted),
                 .gravity_y = 0.5,
@@ -2077,8 +2098,8 @@ pub fn renderLiquidGlassOverlay() void {
             components.tip(@src(), wd, "Previous channel (PgDn)");
         }
 
-        // Rewind 10s — 32px square. Sheds with the rest of the skip group.
-        if (fit.skip_buttons) if (playerButtonIcon(@src(), "rewind10", icons.tvg.lucide.rewind, .{}, .{}, .{
+        const seek_pair = bar_pt >= 720 and duration > 0 and !zapping;
+        if (seek_pair) if (playerButtonIcon(@src(), "rewind10", icons.tvg.lucide.rewind, .{}, .{}, .{
             .data_out = &wd,
             .color_fill = @import("color_compat.zig").wrap(playerControlFill(false)),
             .color_fill_hover = @import("color_compat.zig").wrap(playerControlHover()),
@@ -2093,7 +2114,7 @@ pub fn renderLiquidGlassOverlay() void {
         })) {
             _ = c.mpv.mpv_command_string(active_p.mpv_ctx, "seek -10");
         };
-        if (fit.skip_buttons) components.tip(@src(), wd, i18n.t(.player_skip_back));
+        if (seek_pair) components.tip(@src(), wd, i18n.t(.player_skip_back));
 
         // Play / Pause — the same accent pill as the docked now-playing bar
         // (renderNowPlayingBar "np-pp"), so the primary control is identical
@@ -2116,6 +2137,23 @@ pub fn renderLiquidGlassOverlay() void {
             active_p.togglePause();
         }
         components.tip(@src(), wd, i18n.t(.player_play_pause_key));
+
+        if (seek_pair) if (playerButtonIcon(@src(), "forward10", icons.tvg.lucide.@"fast-forward", .{}, .{}, .{
+            .data_out = &wd,
+            .color_fill = @import("color_compat.zig").wrap(playerControlFill(false)),
+            .color_fill_hover = @import("color_compat.zig").wrap(playerControlHover()),
+            .color_fill_press = @import("color_compat.zig").wrap(playerControlFill(true)),
+            .color_text = @import("color_compat.zig").wrap(player_text),
+            .border = dvui.Rect.all(0),
+            .corners = dvui.CornerRect.all(theme.radius.sm),
+            .gravity_y = 0.5,
+            .padding = .{ .x = 6, .y = 6, .w = 6, .h = 6 },
+            .min_size_content = .{ .w = 20, .h = 20 },
+            .max_size_content = .{ .w = 20, .h = 20 },
+        })) {
+            _ = c.mpv.mpv_command_string(active_p.mpv_ctx, "seek 10");
+        };
+        if (seek_pair) components.tip(@src(), wd, "Skip forward 10s (\u{2192})");
 
         // Status beside the transport: only the states the glyph cannot express
         // ("Loading…", "Buffering…"). Playing and a deliberate pause print
@@ -2250,9 +2288,10 @@ pub fn renderLiquidGlassOverlay() void {
         // chrome: faint trough, secondary (non-accent) fill. First group to go
         // when the bar narrows; the mute button (the essential control) stays.
         if (fit.volume_slider) {
+            const volume_width: f32 = 82;
             var slider_host = dvui.box(@src(), .{ .dir = .vertical }, .{
-                .min_size_content = .{ .w = 120, .h = 20 },
-                .max_size_content = .{ .w = 120, .h = 20 },
+                .min_size_content = .{ .w = volume_width, .h = 20 },
+                .max_size_content = .{ .w = volume_width, .h = 20 },
                 .gravity_y = 0.5,
             });
             const slider_rect = slider_host.data().contentRectScale().r;
@@ -2279,37 +2318,34 @@ pub fn renderLiquidGlassOverlay() void {
 
             const vol_f64: f64 = playback.volume;
             var vol_val: f32 = footer_pure.volumeFraction(vol_f64);
-            if (dvui.slider(@src(), .{ .fraction = &vol_val, .color_bar = theme.colors.accent }, .{
+            if (dvui.slider(@src(), .{ .fraction = &vol_val, .color_bar = if (is_muted) player_text_muted.opacity(0.4) else player_text }, .{
                 .expand = .horizontal,
-                .min_size_content = .{ .w = 120, .h = 4 },
-                .max_size_content = .{ .w = 120, .h = 4 },
-                .color_fill = @import("color_compat.zig").wrap(theme.playerGlass(210)),
+                .min_size_content = .{ .w = volume_width, .h = 10 },
+                .max_size_content = .{ .w = volume_width, .h = 10 },
+                .color_fill = @import("color_compat.zig").wrap(player_text.opacity(0.32)),
+                .color_fill_hover = @import("color_compat.zig").wrap(player_text),
+                .color_fill_press = @import("color_compat.zig").wrap(theme.colors.accent),
                 .color_text = @import("color_compat.zig").wrap(player_text_muted),
                 .corners = dvui.CornerRect.all(theme.radius.xs),
                 .gravity_y = 0.5,
-                .background = true,
+                .background = false,
+                .padding = .{},
+                .margin = .{},
+                .border = .{},
             })) {
                 var set_vol_cmd: [64]u8 = undefined;
                 if (@import("opal-fmt").bufPrintZ(&set_vol_cmd, "set volume {d}", .{footer_pure.volumePercent(@as(f64, vol_val) * 100.0)})) |cmd| {
                     _ = c.mpv.mpv_command_string(active_p.mpv_ctx, cmd.ptr);
                 } else |_| {}
             }
-            slider_host.deinit();
-
-            // Hover-only percentage label.
             if (slider_hover) {
-                const vol_pct = @as(i32, @intFromFloat(@max(0.0, @min(100.0, vol_f64))));
-                var vol_pct_buf: [8]u8 = undefined;
-                const vol_pct_str = std.fmt.bufPrint(&vol_pct_buf, "{d}%", .{vol_pct}) catch "0%";
-                _ = dvui.label(@src(), "{s}", .{vol_pct_str}, .{
-                    .color_text = @import("color_compat.zig").wrap(player_text_muted),
-                    .gravity_y = 0.5,
-                    .margin = .{ .x = 4, .y = 0, .w = 0, .h = 0 },
-                });
-            } else {
-                var gap = dvui.box(@src(), .{}, .{ .min_size_content = .{ .w = 4, .h = 0 } });
-                gap.deinit();
+                var buf: [16]u8 = undefined;
+                const percent = std.fmt.bufPrint(&buf, "{d}%", .{footer_pure.volumePercent(vol_f64)}) catch "Volume";
+                components.tip(@src(), slider_host.data().*, percent);
             }
+            slider_host.deinit();
+            var gap = dvui.box(@src(), .{}, .{ .min_size_content = .{ .w = 10, .h = 0 } });
+            gap.deinit();
         } // fit.volume_slider
 
         // Picture preset — cycles Auto → Standard → HDR → Cinema → TV Show →
@@ -2353,7 +2389,7 @@ pub fn renderLiquidGlassOverlay() void {
             }
             if (pickerIconChip(
                 @src(),
-                710,
+                731,
                 icons.tvg.lucide.sparkles,
                 label,
                 cur != .auto,
@@ -2369,38 +2405,6 @@ pub fn renderLiquidGlassOverlay() void {
                 state.markConfigDirty();
                 dvui.refresh(null, @src(), null);
             }
-        }
-
-        // Fullscreen toggle. (This button used to seek +10s; seeking forward is
-        // still on the right-arrow key, which is where it always was.)
-        if (bar_pt >= 540) {
-            const is_fs = state.app.fullscreen_player_idx != null;
-            if (playerButtonIcon(@src(), "fullscreen", if (is_fs) icons.tvg.lucide.@"minimize-2" else icons.tvg.lucide.@"maximize-2", .{}, .{}, .{
-                .data_out = &wd,
-                .color_fill = @import("color_compat.zig").wrap(playerControlFill(false)),
-                .color_fill_hover = @import("color_compat.zig").wrap(playerControlHover()),
-                .color_fill_press = @import("color_compat.zig").wrap(playerControlFill(true)),
-                .color_text = @import("color_compat.zig").wrap(if (is_fs) theme.colors.accent else player_text),
-                .border = dvui.Rect.all(0),
-                .corners = dvui.CornerRect.all(theme.radius.sm),
-                .gravity_y = 0.5,
-                .padding = .{ .x = 6, .y = 6, .w = 6, .h = 6 },
-                .min_size_content = .{ .w = 20, .h = 20 },
-                .max_size_content = .{ .w = 20, .h = 20 },
-            })) {
-                // Same toggle the 'f' key drives (input.zig) — one fullscreen path,
-                // not two. The active-player index is only stored when there IS an
-                // active player, per the guard convention.
-                if (state.app.fullscreen_player_idx == null) {
-                    if (state.app.active_player_idx < state.app.players.items.len) {
-                        state.app.fullscreen_player_idx = state.app.active_player_idx;
-                    }
-                } else {
-                    state.app.fullscreen_player_idx = null;
-                }
-                dvui.refresh(null, @src(), null);
-            }
-            components.tip(@src(), wd, if (is_fs) i18n.t(.player_exit_fullscreen) else i18n.t(.player_fullscreen));
         }
 
         // Audio.
@@ -2431,6 +2435,36 @@ pub fn renderLiquidGlassOverlay() void {
         if (pickerIconChip(@src(), 712, icons.tvg.lucide.@"ellipsis-vertical", "", open_picker == .more, "More playback and transfer options", .more)) {
             togglePicker(.more);
         }
+        if (bar_pt >= 540) {
+            const is_fs = state.app.fullscreen_player_idx != null;
+            if (playerButtonIcon(@src(), "fullscreen", if (is_fs) icons.tvg.lucide.@"minimize-2" else icons.tvg.lucide.@"maximize-2", .{}, .{}, .{
+                .data_out = &wd,
+                .color_fill = @import("color_compat.zig").wrap(playerControlFill(false)),
+                .color_fill_hover = @import("color_compat.zig").wrap(playerControlHover()),
+                .color_fill_press = @import("color_compat.zig").wrap(playerControlFill(true)),
+                .color_text = @import("color_compat.zig").wrap(if (is_fs) theme.colors.accent else player_text),
+                .border = dvui.Rect.all(0),
+                .corners = dvui.CornerRect.all(theme.radius.sm),
+                .gravity_y = 0.5,
+                .padding = .{ .x = 6, .y = 6, .w = 6, .h = 6 },
+                .min_size_content = .{ .w = 20, .h = 20 },
+                .max_size_content = .{ .w = 20, .h = 20 },
+            })) {
+                // Same toggle the 'f' key drives (input.zig) — one fullscreen path,
+                // not two. The active-player index is only stored when there IS an
+                // active player, per the guard convention.
+                if (state.app.fullscreen_player_idx == null) {
+                    if (state.app.active_player_idx < state.app.players.items.len) {
+                        state.app.fullscreen_player_idx = state.app.active_player_idx;
+                    }
+                } else {
+                    state.app.fullscreen_player_idx = null;
+                }
+                dvui.refresh(null, @src(), null);
+            }
+            components.tip(@src(), wd, if (is_fs) i18n.t(.player_exit_fullscreen) else i18n.t(.player_fullscreen));
+        }
+
         // ── Close player — far right, semantic_error on hover ──
         // We use module-level state to carry hover across frames: read the
         // rect captured last frame, then update it after this frame's button
@@ -2517,8 +2551,8 @@ pub fn renderLiquidGlassOverlay() void {
             for (state.app.players.items) |p| player.applyPicturePreset(p);
             state.markConfigDirty();
         }
-        if (shed and pickerMenuChip(@src(), 715, icons.tvg.lucide.rewind, "Back 10 seconds", false, "Seek back", .none)) _ = c.mpv.mpv_command_string(active_p.mpv_ctx, "seek -10");
-        if (shed and pickerMenuChip(@src(), 716, icons.tvg.lucide.@"fast-forward", "Forward 10 seconds", false, "Seek forward", .none)) _ = c.mpv.mpv_command_string(active_p.mpv_ctx, "seek 10");
+        if (more_menu_bar_pt < 720 and pickerMenuChip(@src(), 715, icons.tvg.lucide.rewind, "Back 10 seconds", false, "Seek back", .none)) _ = c.mpv.mpv_command_string(active_p.mpv_ctx, "seek -10");
+        if (more_menu_bar_pt < 720 and pickerMenuChip(@src(), 716, icons.tvg.lucide.@"fast-forward", "Forward 10 seconds", false, "Seek forward", .none)) _ = c.mpv.mpv_command_string(active_p.mpv_ctx, "seek 10");
         // Continuum: "Continue on…" each paired device (Settings > Device sync).
         {
             const handoff = @import("../services/handoff.zig");

@@ -1328,8 +1328,15 @@ def test_scrubber_paint_layers():
         # (a) No layer may reintroduce a track-width min size — that is the bug.
         "no track-width min": "min_size_content = .{ .w = track_rect.w" not in scrub,
         # (b) The seek slider must stay invisible, color_bar included.
-        "slider color_bar transparent": ".color_bar = invisible" in scrub,
-        "slider stays input-only": '.wrap(invisible)' in scrub and ".background = false" in scrub,
+        "slider including knob drawn at zero opacity": (
+            0 <= scrub.find("const before = dvui.alpha(0);")
+            < scrub.find("const moved = dvui.slider(")
+            < scrub.find("dvui.alphaSet(before);")
+            < scrub.find("slider_data.focusBorder()")
+        ),
+        "matching ten-second seek controls": all(item in ft for item in (
+            '"rewind10"', '"forward10"', '"seek -10"', '"seek 10"'
+        )),
         # The trailing duration still routes through the tested formatter.
         "duration formatted purely": "footer_pure.formatTrailing(" in scrub,
         # REGRESSION: the row pinned max_size_content.h = 26, which clipped its

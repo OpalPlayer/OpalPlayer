@@ -48,7 +48,7 @@ test "Native media offline SDL fixture: wallpaper preview reuses its decoder acr
 }
 var fixture_player: ?*player.MediaPlayer = null;
 var draw_count: usize = 0;
-var mode: enum { dock, player, more, playlist, torrent, torrent_loading, file_loading, torrent_playing, torrent_playing_unified, youtube, podcast_missing, podcast_retry, dead_torrent, live_tv, live_tv_clear, now_playing } = .dock;
+var mode: enum { dock, player, more, playlist, torrent, torrent_loading, file_loading, torrent_playing, torrent_playing_unified, youtube, youtube_bar, podcast_missing, podcast_retry, dead_torrent, live_tv, live_tv_clear, now_playing } = .dock;
 
 fn torrentPlayingFixture() bool {
     return mode == .torrent_playing or mode == .torrent_playing_unified;
@@ -172,7 +172,7 @@ fn setup() !void {
     p.cached_speed = 1;
     p.cached_playlist_count = 3;
     p.cached_playlist_pos = 0;
-    field(&p.current_url, &p.current_url_len, if (mode == .youtube) "https://www.youtube.com/watch?v=jNQXAC9IVRw" else path);
+    field(&p.current_url, &p.current_url_len, if (mode == .youtube or mode == .youtube_bar) "https://www.youtube.com/watch?v=jNQXAC9IVRw" else path);
     if (mode == .torrent) {
         try std.testing.expect(state.torrentSession() == null);
         p.current_torrent_id = -1;
@@ -191,6 +191,13 @@ fn setup() !void {
 
     field(&p.np_title, &p.np_title_len, "An exceptionally long audiobook episode title with international text 日本語");
     field(&p.np_subtitle, &p.np_subtitle_len, "A very long publisher and series subtitle that must stay clear of transport controls");
+    if (mode == .youtube_bar) {
+        field(&p.np_title, &p.np_title_len, "\u{1f525}Trending Instagram Love Mashup 2026 | Instagram Jukebox");
+        p.cached_playlist_count = 1;
+        p.youtube_active_height = 1080;
+        p.cached_duration = 1301;
+        p.last_seen_pos = 3;
+    }
     const loading_fixture = mode == .torrent_loading or mode == .file_loading;
     if (loading_fixture) {
         p.is_loading = true;
@@ -321,7 +328,7 @@ fn draw() !void {
         @import("components.zig").beginFrame();
         return @import("grid.zig").renderGrid();
     }
-    var panel = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .both, .background = true, .color_fill = @import("color_compat.zig").wrap(theme.colors.bg_app) });
+    var panel = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .both, .background = true, .color_fill = @import("color_compat.zig").wrap(if (mode == .youtube_bar) theme.player_text else theme.colors.bg_app) });
     defer panel.deinit();
     _ = dvui.label(@src(), "{s}", .{if (mode == .torrent) "Synthetic cached transfer UI fixture — no torrent session" else "Offline media layout fixture"}, .{ .color_text = @import("color_compat.zig").wrap(theme.colors.text_secondary), .padding = dvui.Rect.all(16) });
     var space = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .both });
@@ -339,7 +346,7 @@ fn draw() !void {
         try std.testing.expect(layout.dock_close.y + layout.dock_close.h <= dvui.windowRectPixels().h + 1);
         try std.testing.expect(layout.dock_close.x + layout.dock_close.w <= dvui.windowRectPixels().w + 1);
     }
-    if ((mode == .player or mode == .torrent) and draw_count >= 8) {
+    if ((mode == .player or mode == .torrent or mode == .youtube_bar) and draw_count >= 8) {
         const rect = layout.player_close;
         try std.testing.expect(rect.w > 0 and rect.h > 0);
         try std.testing.expect(rect.x + rect.w <= dvui.windowRectPixels().w + 1);
@@ -354,7 +361,7 @@ fn draw() !void {
         }
         for (rows[1..], rows[0..3]) |current, previous| try std.testing.expect(current.y >= previous.y + previous.h - 1);
     }
-    if (mode == .youtube and draw_count >= 8) {
+    if ((mode == .youtube or mode == .youtube_bar) and draw_count >= 8) {
         try std.testing.expect(layout.youtube_quality.w > 0 and layout.youtube_quality.h > 0);
         try std.testing.expect(layout.youtube_quality.x + layout.youtube_quality.w <= dvui.windowRectPixels().w + 1);
     }
@@ -374,7 +381,7 @@ test "Native media offline SDL fixture" {
         return;
     }
     for ([_][2]u32{ .{ 1360, 850 }, .{ 640, 800 } }) |size| {
-        for ([_]@TypeOf(mode){ .dock, .player, .more, .playlist, .torrent, .torrent_loading, .file_loading, .torrent_playing, .torrent_playing_unified, .youtube, .podcast_missing, .podcast_retry, .live_tv, .live_tv_clear, .now_playing }) |view| {
+        for ([_]@TypeOf(mode){ .dock, .player, .more, .playlist, .torrent, .torrent_loading, .file_loading, .torrent_playing, .torrent_playing_unified, .youtube, .youtube_bar, .podcast_missing, .podcast_retry, .live_tv, .live_tv_clear, .now_playing }) |view| {
             if (clock.getenv("OPAL_MEDIA_CASE")) |only| {
                 var cases = std.mem.splitScalar(u8, only, ',');
                 var selected = false;
