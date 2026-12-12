@@ -45,15 +45,10 @@ pub fn renderSubtitlesTab() void {
         state.app.opensub_api_key_len = std.mem.indexOfScalar(u8, &state.app.opensub_api_key, 0) orelse 0;
         if (opensub_changed) state.markConfigDirty();
     }
-    // Quiet one-liner — search works keyless out of the box; a key only ADDS.
-    _ = dvui.label(@src(), "{s}", .{if (has_key)
-        "Key set — opensubtitles.com results join the keyless providers."
+    components.bodyText(@src(), if (has_key)
+        "Search includes OpenSubtitles.com results."
     else
-        "Add an OpenSubtitles.com key for more results (opensubtitles.com › Profile › API Consumers)."}, .{
-        .id_extra = 4200,
-        .color_text = @import("../color_compat.zig").wrap(theme.colors.text_tertiary),
-        .margin = .{ .x = 0, .y = theme.spacing.xxs, .w = 0, .h = theme.spacing.sm },
-    });
+        "For more results, get a key at opensubtitles.com › Profile › API Consumers.", theme.colors.text_secondary);
 
     // ── Subdl API Key ── (optional, FREE per-user key; ZIP downloads)
     const has_subdl = state.app.subdl_api_key_len > 0;
@@ -79,14 +74,10 @@ pub fn renderSubtitlesTab() void {
         state.app.subdl_api_key_len = std.mem.indexOfScalar(u8, &state.app.subdl_api_key, 0) orelse 0;
         if (subdl_changed) state.markConfigDirty();
     }
-    _ = dvui.label(@src(), "{s}", .{if (has_subdl)
-        "Key set — Subdl results appear below when you search."
+    components.bodyText(@src(), if (has_subdl)
+        "Search includes Subdl results."
     else
-        "Add a free Subdl key for a large legal DB (subdl.com › panel › API)."}, .{
-        .id_extra = 4210,
-        .color_text = @import("../color_compat.zig").wrap(theme.colors.text_tertiary),
-        .margin = .{ .x = 0, .y = theme.spacing.xxs, .w = 0, .h = theme.spacing.sm },
-    });
+        "Get a free Subdl key at subdl.com › Panel › API.", theme.colors.text_secondary);
 
     // ── Subtitle Language ── (short codes via segment)
     settingRow("Search Language", 40, @src());

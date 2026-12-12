@@ -252,7 +252,10 @@ def package_ipa(app, destination, strip=None):
     with zipfile.ZipFile(destination, 'w', zipfile.ZIP_DEFLATED) as ipa:
         for path, name in ipa_entries(app):
             info = zipfile.ZipInfo(name, date_time=time.localtime(path.stat().st_mtime)[:6])
-            info.external_attr = (path.stat().st_mode & 0o777 | 0o100000) << 16
+            # Windows stat cannot represent the executable bit of the app binary.
+            info.create_system = 3  # Unix permissions in the ZIP directory
+            mode = 0o755 if path == Path(app) / 'Opal' else path.stat().st_mode & 0o777
+            info.external_attr = (mode | 0o100000) << 16
             info.compress_type = zipfile.ZIP_DEFLATED
             ipa.writestr(info, release_bytes(path, strip))
     return destination

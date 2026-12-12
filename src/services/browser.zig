@@ -1141,9 +1141,10 @@ fn saveZoomFor(host: []const u8, factor: f32) void {
 
 fn loadBookmarks() void {
     if (bookmarks_loaded) return;
-    bookmarks_loaded = true;
-    const stmt = db.prepare("SELECT url, title FROM browser_bookmarks ORDER BY added_at DESC LIMIT 64") orelse return;
+    const stmt = db.prepare("SELECT url, title FROM browser_bookmarks ORDER BY added_at DESC, rowid DESC LIMIT 64") orelse return;
     defer db.finalize(stmt);
+    bookmarks_loaded = true;
+    bookmark_count = 0;
     while (db.step(stmt) == db.c.SQLITE_ROW and bookmark_count < bookmarks.len) {
         const bm = &bookmarks[bookmark_count];
         db.copyColumn(stmt, 0, &bm.url, &bm.url_len);
@@ -1167,35 +1168,18 @@ fn toggleBookmark() void {
     var safe_buf: [2048]u8 = undefined;
     const url = @import("../player/watch_history_pure.zig").credentialSafeIdentity(raw_url, &safe_buf);
     if (url.len == 0) return;
-    if (findBookmark(url)) |bi| {
-        const stmt = db.prepare("DELETE FROM browser_bookmarks WHERE url = ?1") orelse return;
-        defer db.finalize(stmt);
-        db.bindText(stmt, 1, url);
-        _ = db.step(stmt);
-        var i = bi;
-        while (i + 1 < bookmark_count) : (i += 1) bookmarks[i] = bookmarks[i + 1];
-        bookmark_count -= 1;
-        state.showToast("Bookmark removed");
-    } else {
-        const stmt = db.prepare("INSERT OR REPLACE INTO browser_bookmarks (url, title) VALUES (?1, ?2)") orelse return;
-        defer db.finalize(stmt);
-        db.bindText(stmt, 1, url);
-        db.bindText(stmt, 2, b.title[0..b.title_len]);
-        _ = db.step(stmt);
-        if (bookmark_count < bookmarks.len) {
-            var i = bookmark_count;
-            while (i > 0) : (i -= 1) bookmarks[i] = bookmarks[i - 1];
-            const bm = &bookmarks[0];
-            const ulen = @min(url.len, bm.url.len);
-            @memcpy(bm.url[0..ulen], url[0..ulen]);
-            bm.url_len = ulen;
-            const tlen = @min(b.title_len, bm.text.len);
-            @memcpy(bm.text[0..tlen], b.title[0..tlen]);
-            bm.text_len = tlen;
-            bookmark_count += 1;
-        }
-        state.showToast("Bookmarked");
-    }
+    const remove = findBookmark(url) != null;
+    const stmt = db.prepare(if (remove)
+        "DELETE FROM browser_bookmarks WHERE url = ?1"
+    else
+        "INSERT OR REPLACE INTO browser_bookmarks (url, title) VALUES (?1, ?2)") orelse return state.showToast("Could not update bookmark");
+    defer db.finalize(stmt);
+    db.bindText(stmt, 1, url);
+    if (!remove) db.bindText(stmt, 2, b.title[0..b.title_len]);
+    if (db.step(stmt) != db.c.SQLITE_DONE) return state.showToast("Could not update bookmark");
+    // Refill the newest 64 on the next read, including after a deletion.
+    bookmarks_loaded = false;
+    state.showToast(if (remove) "Bookmark removed" else "Bookmarked");
 }
 
 // ── Visit history (browser_history table; URL-bar autocomplete) ──

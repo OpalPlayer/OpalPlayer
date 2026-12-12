@@ -782,8 +782,12 @@ fn renderPlayerTopNav() void {
         if (show_title and !p.is_loading and (p.np_title_len > 0 or p.current_url_len > 0)) {
             var title_buf: [2048]u8 = undefined;
             const title = if (p.np_title_len > 0) p.np_title[0..p.np_title_len] else p.playbackDisplayTitle(&title_buf);
-            _ = dvui.label(@src(), "{s}", .{@import("../core/text.zig").safeUtf8(title)}, .{
-                .expand = .horizontal,
+            // Reserve the Back and Settings targets before measuring the title.
+            const title_width = @max(0, bar.data().contentRect().w - 96 - 2 * theme.spacing.sm);
+            var shortened: [2048]u8 = undefined;
+            const caption = components.elideMiddle(@import("../core/text.zig").safeUtf8(title), dvui.themeGet().font_body, title_width, &shortened);
+            _ = dvui.label(@src(), "{s}", .{caption}, .{
+                .max_size_content = dvui.Options.MaxSize.width(title_width),
                 .color_text = @import("color_compat.zig").wrap(theme.colors.text_primary),
                 .gravity_y = 0.5,
                 .margin = .{ .x = theme.spacing.sm, .y = 0, .w = theme.spacing.sm, .h = 0 },

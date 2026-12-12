@@ -608,10 +608,9 @@ pub fn renderContent() void {
         if (page_controls.item(@src(), .{ .id = 92002, .label = repeat_label, .icon = icons.tvg.lucide.repeat, .active = state.app.playlist_repeat != .off })) _ = apply(.@"cycle-repeat", null);
         if (page_controls.item(@src(), .{ .id = 92003, .label = "Previous", .icon = icons.tvg.lucide.@"skip-back" })) _ = apply(.previous, null);
         if (page_controls.item(@src(), .{ .id = 92004, .label = "Next", .icon = icons.tvg.lucide.@"skip-forward" })) _ = apply(.next, null);
-        page_controls.divider(@src(), 92005);
-
         const fetching = thumb_backfill_active.load(.acquire);
-        if (page_controls.item(@src(), .{ .id = 92006, .label = if (fetching) "Stop fetching thumbnails" else "Fetch thumbnails", .icon = icons.tvg.lucide.image, .active = fetching })) {
+        if (queue_count > 0 or fetching) page_controls.divider(@src(), 92005);
+        if ((queue_count > 0 or fetching) and page_controls.item(@src(), .{ .id = 92006, .label = if (fetching) "Stop fetching thumbnails" else "Fetch thumbnails", .icon = icons.tvg.lucide.image, .active = fetching })) {
             if (thumb_backfill_active.load(.acquire)) {
                 thumb_backfill_cancel.store(true, .release);
             } else {
@@ -619,8 +618,8 @@ pub fn renderContent() void {
             }
         }
 
-        if (page_controls.item(@src(), .{ .id = 92007, .label = "Clear played", .icon = icons.tvg.lucide.@"list-checks" })) clearPlayed();
-        if (components.confirmDangerButton(@src(), "Clear queue", 92008)) clearAll();
+        if (queue_count > 0 and page_controls.item(@src(), .{ .id = 92007, .label = "Clear played", .icon = icons.tvg.lucide.@"list-checks" })) clearPlayed();
+        if (queue_count > 0 and components.confirmDangerButton(@src(), "Clear queue", 92008)) clearAll();
         var count_buf: [32]u8 = undefined;
         dvui.labelNoFmt(@src(), std.fmt.bufPrint(&count_buf, "{d} queued", .{queue_count}) catch "", .{}, .{ .color_text = .{ .color = theme.colors.text_tertiary }, .gravity_y = 0.5 });
     }
@@ -632,6 +631,7 @@ pub fn renderContent() void {
 
     // ── Persisted Queue Items ──
     if (queue_count == 0) {
+        queue_scroll.viewport.y = 0;
         if (components.emptyStateCta(icons.tvg.lucide.@"list-music", "Your queue is empty", "Queue music or videos to play next.", "Browse music")) state.navigateToTab(.Music);
         return;
     }

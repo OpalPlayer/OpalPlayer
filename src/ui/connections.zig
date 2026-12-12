@@ -123,9 +123,10 @@ fn renderProviders(editor: *?Provider, mode: enum { manage, setup, library }) vo
     const card_width = @max(220, available / columns - 46);
 
     for (providers, 0..) |provider, i| {
+        // Library setup should only offer services that can populate the library.
+        if (mode != .manage and (provider.id == .wallpapers or provider.id == .jackett)) continue;
         const connected = isConnected(provider.id);
-        if (mode == .library and (provider.id == .wallpapers or provider.id == .jackett or
-            (!connected and !(provider.id == .plex and plex.connectionSnapshot().server_len > 0)))) continue;
+        if (mode == .library and !connected and !(provider.id == .plex and plex.connectionSnapshot().server_len > 0)) continue;
         const tint: dvui.Color = switch (provider.id) {
             .jellyfin => .{ .r = 164, .g = 136, .b = 240, .a = 255 },
             .plex => .{ .r = 224, .g = 174, .b = 63, .a = 255 },

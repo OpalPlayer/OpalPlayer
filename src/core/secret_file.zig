@@ -5,13 +5,23 @@ const std = @import("std");
 const io = @import("io_global.zig");
 
 pub fn write(path: []const u8, data: []const u8) !void {
+    return writeFile(path, data, false);
+}
+
+/// Fail at creation if another writer already owns this path.
+pub fn createNew(path: []const u8, data: []const u8) !void {
+    return writeFile(path, data, true);
+}
+
+fn writeFile(path: []const u8, data: []const u8, exclusive: bool) !void {
     const permissions = if (@import("builtin").os.tag == .windows)
         std.Io.File.Permissions.default_file
     else
         std.Io.File.Permissions.fromMode(0o600);
     const file = try io.cwdCreateFile(path, .{
         .read = false,
-        .truncate = true,
+        .truncate = !exclusive,
+        .exclusive = exclusive,
         .permissions = permissions,
     });
     defer file.close(io.io());

@@ -91,14 +91,7 @@ pub fn skippedOnLastZap() usize {
 }
 
 pub fn bannerAlpha(now_ms: i64) f32 {
-    // Typed digits keep the banner up until they commit.
-    if (digits.pending()) return 1;
     return pure.bannerAlpha(banner_shown_ms, now_ms);
-}
-
-pub fn showBanner() void {
-    banner_shown_ms = io.milliTimestamp();
-    state.wakeUi();
 }
 
 // ══════════════════════════════════════════════════════════
@@ -115,6 +108,7 @@ pub fn onTuned(ch: *const Channel) void {
     tuned = true;
     lag.reset();
     digits.clear();
+    banner_shown_ms = 0;
 
     if (zapping) {
         current = pending;
@@ -122,7 +116,7 @@ pub fn onTuned(ch: *const Channel) void {
         last_skipped = 0;
         adoptListFor(ch);
     }
-    showBanner();
+    state.wakeUi();
 }
 
 /// Pick the zap list for a channel tuned from outside a zap: the grid as it
@@ -193,6 +187,8 @@ pub fn deinit() void {
     list = &.{};
     current = null;
     tuned = false;
+    digits.clear();
+    banner_shown_ms = 0;
 }
 
 // ══════════════════════════════════════════════════════════
@@ -211,7 +207,6 @@ pub fn zap(dir: pure.Dir) void {
     digits.clear();
     const s = pure.step(list.len, current, dir, HealthCtx{ .channels = list }) orelse {
         state.showToast(if (list.len <= 1) "No other channels in this list" else "No other channels are online");
-        showBanner();
         return;
     };
     last_skipped = s.skipped;
@@ -235,16 +230,13 @@ fn tuneIndex(i: usize) void {
 fn commitDigits() void {
     const n = digits.number() orelse return;
     digits.clear();
+    state.wakeUi();
     const i = pure.indexForNumber(n, list.len) orelse {
         var buf: [48]u8 = undefined;
         state.showToast(std.fmt.bufPrint(&buf, "No channel {d}", .{n}) catch "No such channel");
-        showBanner();
         return;
     };
-    if (current != null and current.? == i) {
-        showBanner();
-        return;
-    }
+    if (current != null and current.? == i) return;
     last_skipped = 0;
     tuneIndex(i);
 }
@@ -275,7 +267,7 @@ pub fn goLive() void {
     }
     _ = c.mpv.mpv_command_string(p.mpv_ctx, "set pause no");
     lag.behind = 0;
-    showBanner();
+    state.wakeUi();
 }
 
 /// mpv carries `pause` across loadfile — a zap while paused would otherwise
@@ -324,6 +316,7 @@ pub fn handleKey(key: Key, shift: bool) bool {
     const now_ms = io.milliTimestamp();
     if (key == .digit) {
         if (shift) return false; // Shift+3 = cycle audio, etc.
+        banner_shown_ms = 0;
         digits.push(key.digit, now_ms);
         state.wakeUi();
         return true;
@@ -343,7 +336,10 @@ pub fn handleKey(key: Key, shift: bool) bool {
             } else back();
         },
         .l => goLive(),
-        .tab => showBanner(),
+        .tab => {
+            banner_shown_ms = if (bannerAlpha(now_ms) > 0) 0 else now_ms;
+            state.wakeUi();
+        },
         .digit => unreachable,
     }
     return true;

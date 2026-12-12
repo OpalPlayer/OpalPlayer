@@ -732,40 +732,52 @@ pub fn renderGrid() !void {
                 }
 
                 if (p.load_error_len > 0) {
+                    const podcast = p.playback_origin == .podcast;
+                    const compact = cell_wrapper.data().contentRect().w < 480;
+                    const detail = @import("../core/text.zig").safeUtf8(p.load_error[0..p.load_error_len]);
+                    const generic = std.mem.eql(u8, detail, "Could not play this media: loading failed");
                     var error_panel = dvui.box(@src(), .{ .dir = .vertical }, .{
                         .id_extra = i + 5600,
                         .gravity_x = 0.5,
                         .gravity_y = 0.45,
                         .max_size_content = .{ .w = 520, .h = std.math.floatMax(f32) },
-                        .padding = dvui.Rect.all(theme.spacing.xl),
+                        .padding = dvui.Rect.all(if (compact) theme.spacing.md else theme.spacing.xl),
+                        .background = true,
+                        .color_fill = @import("color_compat.zig").wrap(theme.colors.bg_surface),
+                        .corners = theme.dims.rad_lg,
                     });
                     defer error_panel.deinit();
 
-                    dvui.icon(@src(), "Playback error", icons.tvg.lucide.x, .{}, .{
+                    dvui.icon(@src(), "Playback error", if (podcast) icons.tvg.lucide.headphones else icons.tvg.lucide.x, .{}, .{
                         .id_extra = i + 5601,
-                        .color_text = @import("color_compat.zig").wrap(theme.colors.danger),
+                        .color_text = @import("color_compat.zig").wrap(if (podcast) theme.colors.accent else theme.colors.danger),
                         .min_size_content = theme.iconSize(.lg),
                         .gravity_x = 0.5,
                         .margin = .{ .x = 0, .y = 0, .w = 0, .h = theme.spacing.md },
                     });
-                    _ = dvui.label(@src(), "Playback stopped", .{}, .{
+                    const heading: []const u8 = if (p.missingEpisode()) "Episode unavailable" else if (podcast) "Episode couldn’t load" else "Playback stopped";
+                    _ = dvui.label(@src(), "{s}", .{heading}, .{
                         .id_extra = i + 5602,
+                        .font = dvui.themeGet().font_heading.withSize(if (compact) 17 else 21).withWeight(.bold),
                         .color_text = @import("color_compat.zig").wrap(theme.colors.text_primary),
                         .gravity_x = 0.5,
                     });
-                    _ = dvui.label(@src(), "{s}", .{@import("../core/text.zig").safeUtf8(p.load_error[0..p.load_error_len])}, .{
+                    var error_text: [1024]u8 = undefined;
+                    const message: []const u8 = if (podcast and generic) "Retry or choose another episode." else detail;
+                    const lines = components.twoLineTitle(message, dvui.themeGet().font_body, @max(100, @min(500, cell_wrapper.data().contentRect().w - 64)), &error_text);
+                    _ = dvui.label(@src(), "{s}", .{lines}, .{
                         .id_extra = i + 5603,
                         .color_text = @import("color_compat.zig").wrap(theme.colors.text_secondary),
                         .gravity_x = 0.5,
                         .margin = .{ .x = 0, .y = theme.spacing.xs, .w = 0, .h = theme.spacing.lg },
                     });
 
-                    var actions = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_x = 0.5 });
+                    var actions = dvui.box(@src(), .{ .dir = if (compact) .vertical else .horizontal }, .{ .gravity_x = 0.5 });
                     defer actions.deinit();
                     if (p.hasAlternateSource()) {
                         if (components.actionButton(@src(), p.alternateLabel(), .primary, i + 5607)) _ = p.tryAlternateSource();
                     }
-                    if (p.playback_origin == .podcast and components.actionButton(@src(), "Back to episodes", .secondary, i + 5608)) {
+                    if (podcast and components.actionButton(@src(), "Back to episodes", if (p.missingEpisode() and !p.hasAlternateSource()) .primary else .secondary, i + 5608)) {
                         state.app.fullscreen_player_idx = null;
                         state.navigateToTab(.Podcasts);
                     }

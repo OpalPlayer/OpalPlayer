@@ -1505,11 +1505,13 @@ fn renderActiveSearchFilters() void {
         view_filters.provider = null;
         view_dirty = true;
     };
-    if (searchButton(91206, "Clear filters", false)) {
-        view_filters = .{};
-        size_choice = 0;
-        view_dirty = true;
-    }
+    if (searchButton(91206, "Clear filters", false)) clearViewFilters();
+}
+
+fn clearViewFilters() void {
+    view_filters = .{};
+    size_choice = 0;
+    view_dirty = true;
 }
 
 // ══════════════════════════════════════════════════════════
@@ -1910,7 +1912,11 @@ fn renderGeneralResults(pending: *?ResultAction) void {
         return;
     }
     if (titles == 0 and releases == 0) {
-        components.emptyState(icons.tvg.lucide.@"search-x", "No matches for these filters", "Remove a filter to see more of the loaded results.");
+        if (search_view.activeCount(view_filters) > 0) {
+            if (components.emptyStateCta(icons.tvg.lucide.@"search-x", "No matches for these filters", "Clear filters to see all loaded results.", "Clear filters")) clearViewFilters();
+        } else {
+            components.emptyState(icons.tvg.lucide.@"search-x", "No matches", "Try another title or broaden your search.");
+        }
         if (currentScope() != .all and components.actionButton(@src(), "Search all content", .secondary, 0)) changeSearchScope(.all);
         return;
     }

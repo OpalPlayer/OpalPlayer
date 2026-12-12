@@ -857,13 +857,6 @@ pub fn renderContent() void {
         }
     }
 
-    if (state.app.radio.fetch_error) {
-        _ = dvui.label(@src(), "Failed to fetch — check your connection", .{}, .{
-            .color_text = .{ .color = theme.colors.danger },
-            .padding = .{ .x = theme.spacing.xl, .y = theme.spacing.sm, .w = 0, .h = 0 },
-        });
-    }
-
     renderResults();
 }
 
@@ -886,8 +879,8 @@ fn renderSearchBar() void {
     const go = components.toolbarGo(@src(), "Search");
 
     if (entered or go) {
-        const q = std.mem.sliceTo(&state.app.radio.search_buf, 0);
-        if (q.len > 0) searchRadio(q);
+        // Submitting an empty search restores popular stations in this country.
+        searchRadio(std.mem.trim(u8, std.mem.sliceTo(&state.app.radio.search_buf, 0), " \t\r\n"));
     }
 
     if (state.app.radio.is_loading.load(.acquire)) {
@@ -1014,10 +1007,22 @@ fn renderCard(i: usize, card_w: f32, s: *const pure.Station) void {
 fn renderResults() void {
     parse_mutex.lock();
     const count = @min(state.app.radio.result_count, state.app.radio.results.len);
+    const failed = state.app.radio.fetch_error;
     parse_mutex.unlock();
+    if (failed and count > 0) {
+        _ = dvui.label(@src(), "Couldn’t refresh stations", .{}, .{
+            .color_text = .{ .color = theme.colors.danger },
+            .padding = .{ .x = theme.spacing.xl, .y = theme.spacing.sm, .w = 0, .h = 0 },
+        });
+    }
     if (count == 0 and more_available and !state.app.radio.is_loading.load(.acquire)) loadMore();
     if (count == 0 and !state.app.radio.is_loading.load(.acquire) and !loading_more.load(.acquire)) {
-        components.emptyState(icons.tvg.lucide.radio, "Find a station", "Search by station, genre, or country.");
+        if (failed) {
+            if (components.emptyStateCta(icons.tvg.lucide.radio, "Couldn’t load stations", "Check your connection and try again.", "Retry"))
+                searchRadio(std.mem.trim(u8, std.mem.sliceTo(&state.app.radio.search_buf, 0), " \t\r\n"));
+        } else {
+            components.emptyState(icons.tvg.lucide.radio, "Find a station", "Search by station, genre, or country.");
+        }
         return;
     }
 

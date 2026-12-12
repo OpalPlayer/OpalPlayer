@@ -99,8 +99,8 @@ var search_len: usize = 0;
 
 /// Lowercase, case-insensitive substring match used for nav filtering.
 fn matchesSearch(label: []const u8) bool {
-    if (search_len == 0) return true;
-    const q = search_buf[0..search_len];
+    const q = std.mem.trim(u8, search_buf[0..search_len], " \t\r\n");
+    if (q.len == 0) return true;
     // Case-insensitive contains: walk label and compare char-by-char
     if (q.len > label.len) return false;
     var i: usize = 0;
@@ -270,7 +270,7 @@ fn renderLeftNav(compact: bool) void {
 fn sectionMatchesSearch(tab: state.SettingsTab) bool {
     if (search_len == 0) return true;
     const sections: []const []const u8 = switch (tab) {
-        .General => &.{ "Interface", "Behavior", "TMDB", "Theme", "Scale", "Grid", "NSFW", "Seek Sync", "API Key", "Plugins", "Sources", "Content plugins" },
+        .General => &.{ "Interface", "Behavior", "TMDB", "Theme", "Scale", "Grid", "NSFW", "Seek Sync", "API Key", "Plugins", "Sources", "Content plugins", "Install all plugins" },
         .Playback => &.{ "Video Processing", "Audio Equalizer", "Playback Extras", "Prefetch", "Passthrough", "Exclusive", "Audio Output", "Device", "Streaming", "Shortcuts", "Filters", "Capture", "Hardware", "Decode", "Deband", "Interpolation", "Brightness", "Contrast", "Saturation", "Gamma", "Screenshot", "Auto-advance", "Resume" },
         .About => &.{ "About", "Version", "Update", "Credits", "License", "Donate", "Sponsors", "Links", "TMDB" },
         .Subtitles => &.{ "OpenSubtitles", "Subdl", "Language", "Search", "API Key", "Font", "Delay", "Whisper" },
@@ -826,7 +826,8 @@ pub fn renderCheatSheet() void {
         .{ "Esc", "Close Overlay / Fullscreen" },
     };
 
-    for (shortcuts, 0..) |sc, idx| {
+    for (shortcuts ++ live_tv_tab.shortcuts, 0..) |sc, idx| {
+        if (idx == shortcuts.len) components.sectionHeader("While watching Live TV");
         var row = dvui.box(@src(), .{ .dir = .horizontal }, .{
             .id_extra = idx,
             .expand = .horizontal,

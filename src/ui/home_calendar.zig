@@ -129,14 +129,19 @@ fn header(snap: cal.Snapshot, list: ?[]const cal.Item) *dvui.BoxWidget {
         return hdr;
     }
     // Filter chips, right-aligned in the header row (no extra row of chrome).
-    var mine_count: usize = 0;
-    for (list.?) |*it| {
-        if (it.tracked) mine_count += 1;
+    const has_mine = for (list.?) |*it| {
+        if (it.tracked) break true;
+    } else false;
+    // A refresh can remove the final tracked release and its filter chip.
+    // Reset before counting days so a hidden filter cannot empty the week.
+    if (!has_mine and filter == .mine) {
+        filter = .all;
+        expanded = false;
     }
     for (FILTER_LABELS, 0..) |label, i| {
-        const f: Filter = @enumFromInt(i);
+        const f: Filter = @fromBackingInt(@intCast(i));
         if (f == .movies and !snap.movies) continue;
-        if (f == .mine and mine_count == 0) continue;
+        if (f == .mine and !has_mine) continue;
         if (pill(label, filter == f, ID_BASE + 10 + i)) {
             filter = f;
             expanded = false;

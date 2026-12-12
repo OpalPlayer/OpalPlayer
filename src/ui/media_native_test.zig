@@ -48,7 +48,7 @@ test "Native media offline SDL fixture: wallpaper preview reuses its decoder acr
 }
 var fixture_player: ?*player.MediaPlayer = null;
 var draw_count: usize = 0;
-var mode: enum { dock, player, more, playlist, torrent, torrent_loading, file_loading, torrent_playing, torrent_playing_unified, youtube, podcast_missing, dead_torrent, live_tv, now_playing } = .dock;
+var mode: enum { dock, player, more, playlist, torrent, torrent_loading, file_loading, torrent_playing, torrent_playing_unified, youtube, podcast_missing, podcast_retry, dead_torrent, live_tv, live_tv_clear, now_playing } = .dock;
 
 fn torrentPlayingFixture() bool {
     return mode == .torrent_playing or mode == .torrent_playing_unified;
@@ -56,7 +56,7 @@ fn torrentPlayingFixture() bool {
 
 /// Fixtures that draw the full shell over a (black) video texture.
 fn videoFixture() bool {
-    return torrentPlayingFixture() or mode == .live_tv or mode == .now_playing;
+    return torrentPlayingFixture() or mode == .live_tv or mode == .live_tv_clear or mode == .now_playing;
 }
 
 fn field(buffer: []u8, len: *usize, value: []const u8) void {
@@ -230,12 +230,16 @@ fn setup() !void {
         try std.testing.expectEqualStrings("The Man With The Bag - Opal", titlebar.windowTitle(&title, p, false));
         try std.testing.expectEqualStrings("Opal", titlebar.windowTitle(&title, p, true));
     }
-    if (mode == .podcast_missing) {
+    if (mode == .podcast_missing or mode == .podcast_retry) {
         p.playback_origin = .podcast;
-        p.missing_episode_http_status = 404;
-        field(&p.load_error, &p.load_error_len, "The publisher’s audio file is missing (HTTP 404).");
+        if (mode == .podcast_retry) {
+            field(&p.load_error, &p.load_error_len, "Could not play this media: loading failed");
+        } else {
+            p.missing_episode_http_status = 404;
+            field(&p.load_error, &p.load_error_len, "The publisher’s audio file is missing (HTTP 404).");
+        }
     }
-    if (mode == .live_tv) {
+    if (mode == .live_tv or mode == .live_tv_clear) {
         // Live TV channel 42 of a 3-channel zap list: banner, LIVE badge and
         // the Ch−/Ch+ transport buttons. No guide loaded → category · country.
         p.playback_origin = .live;
@@ -251,6 +255,11 @@ fn setup() !void {
             field(&ch.country, &ch.country_len, "United Kingdom");
         }
         @import("../services/live_tv_session.zig").setFixtureForTest(&channels, 0);
+        if (mode == .live_tv_clear) {
+            const session = @import("../services/live_tv_session.zig");
+            session.onTuned(&channels[0]);
+            try std.testing.expectEqual(@as(f32, 0), session.bannerAlpha(clock.milliTimestamp()));
+        }
     }
     state.app.ui_scale = 1;
     @import("shell.zig").mac_titlebar_inset = if (mode == .torrent_playing_unified) 78 else 0;
@@ -280,7 +289,7 @@ fn cleanup() void {
         allocator.destroy(p);
     }
     fixture_player = null;
-    if (mode == .live_tv) @import("../services/live_tv_session.zig").deinit();
+    if (mode == .live_tv or mode == .live_tv_clear) @import("../services/live_tv_session.zig").deinit();
     if (workspace) |*w| w.cleanup();
     workspace = null;
     state.app.players.clearRetainingCapacity();
@@ -308,7 +317,7 @@ fn draw() !void {
         if (mode == .now_playing) @import("now_playing.zig").openCardForTest();
         return @import("shell.zig").render();
     }
-    if (mode == .podcast_missing) {
+    if (mode == .podcast_missing or mode == .podcast_retry) {
         @import("components.zig").beginFrame();
         return @import("grid.zig").renderGrid();
     }
@@ -365,7 +374,7 @@ test "Native media offline SDL fixture" {
         return;
     }
     for ([_][2]u32{ .{ 1360, 850 }, .{ 640, 800 } }) |size| {
-        for ([_]@TypeOf(mode){ .dock, .player, .more, .playlist, .torrent, .torrent_loading, .file_loading, .torrent_playing, .torrent_playing_unified, .youtube, .podcast_missing, .live_tv, .now_playing }) |view| {
+        for ([_]@TypeOf(mode){ .dock, .player, .more, .playlist, .torrent, .torrent_loading, .file_loading, .torrent_playing, .torrent_playing_unified, .youtube, .podcast_missing, .podcast_retry, .live_tv, .live_tv_clear, .now_playing }) |view| {
             if (clock.getenv("OPAL_MEDIA_CASE")) |only| {
                 var cases = std.mem.splitScalar(u8, only, ',');
                 var selected = false;

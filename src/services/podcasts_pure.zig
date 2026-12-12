@@ -19,11 +19,24 @@ pub fn archivedRecording(enclosure: []const u8, buf: []u8) ?[]const u8 {
     const host_path = if (std.mem.cutPrefix(u8, enclosure, "http://")) |rest| rest else std.mem.cutPrefix(u8, enclosure, "https://") orelse return null;
     const filename = std.mem.cutPrefix(u8, host_path, "content.sixgun.org/") orelse return null;
     const suffix = std.mem.cutPrefix(u8, filename, "linuxoutlaws") orelse return null;
+    // These exact files only survived as Wayback captures. The id_ modifier
+    // requests the original MPEG bytes, without the archive's HTML viewer.
+    // 370a ("Important Message") is a separate recording from episode 370.
+    const captures = [_]struct { file: []const u8, timestamp: []const u8 }{
+        .{ .file = "370a.mp3", .timestamp = "20191015030938" },
+        .{ .file = "368.mp3", .timestamp = "20191015031335" },
+        .{ .file = "361.mp3", .timestamp = "20191018155540" },
+    };
+    for (captures) |capture| {
+        if (std.mem.eql(u8, suffix, capture.file)) {
+            return std.fmt.bufPrint(buf, "https://web.archive.org/web/{s}id_/http://content.sixgun.org/{s}", .{ capture.timestamp, filename }) catch null;
+        }
+    }
     if (suffix.len != 7 or !std.mem.eql(u8, suffix[3..], ".mp3")) return null;
     for (suffix[0..3]) |ch| if (!std.ascii.isDigit(ch)) return null;
     const number = std.fmt.parseInt(u16, suffix[0..3], 10) catch return null;
     switch (number) {
-        0, 49, 310...319, 352, 361, 368 => return null,
+        0, 49, 310...319, 352 => return null,
         else => if (number > 370) return null,
     }
     return std.fmt.bufPrint(buf, "https://archive.org/download/linuxoutlaws/{s}", .{filename}) catch null;
@@ -32,9 +45,14 @@ pub fn archivedRecording(enclosure: []const u8, buf: []u8) ?[]const u8 {
 test "retired Linux Outlaws enclosures use the archived recording for the exact episode" {
     var buf: [160]u8 = undefined;
     try std.testing.expectEqualStrings("https://archive.org/download/linuxoutlaws/linuxoutlaws370.mp3", archivedRecording("http://content.sixgun.org/linuxoutlaws370.mp3", &buf).?);
+    try std.testing.expectEqualStrings("https://web.archive.org/web/20191015030938id_/http://content.sixgun.org/linuxoutlaws370a.mp3", archivedRecording("http://content.sixgun.org/linuxoutlaws370a.mp3", &buf).?);
+    try std.testing.expectEqualStrings("https://web.archive.org/web/20191015031335id_/http://content.sixgun.org/linuxoutlaws368.mp3", archivedRecording("https://content.sixgun.org/linuxoutlaws368.mp3", &buf).?);
+    try std.testing.expectEqualStrings("https://web.archive.org/web/20191018155540id_/http://content.sixgun.org/linuxoutlaws361.mp3", archivedRecording("http://content.sixgun.org/linuxoutlaws361.mp3", &buf).?);
+    try std.testing.expect(archivedRecording("http://content.sixgun.org/linuxoutlaws370a.mp3", buf[0..20]) == null);
     for ([_][]const u8{
-        "https://content.sixgun.org/linuxoutlaws368.mp3", // missing from the archive
-        "https://content.sixgun.org/linuxoutlaws370a.mp3", // a different recording
+        "https://content.sixgun.org/linuxoutlaws352.mp3",
+        "https://content.sixgun.org/linuxoutlaws370b.mp3",
+        "http://content.sixgun.org/linuxoutlaws370a.mp3?token=secret",
         "http://content.sixgun.org/linuxoutlaws370.mp3?token=secret",
         "https://example.org/linuxoutlaws370.mp3",
     }) |url| try std.testing.expect(archivedRecording(url, &buf) == null);

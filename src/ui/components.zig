@@ -1327,6 +1327,10 @@ pub fn actionButton(
     kind: ActionKind,
     id_extra: usize,
 ) bool {
+    return actionButtonWithFocus(src, label, kind, id_extra, false);
+}
+
+pub fn actionButtonWithFocus(src: std.builtin.SourceLocation, label: []const u8, kind: ActionKind, id_extra: usize, request_focus: bool) bool {
     const fills = actionFills(kind);
     var button: dvui.ButtonWidget = undefined;
     const options: dvui.Options = .{
@@ -1352,6 +1356,7 @@ pub fn actionButton(
         // that want vertical centering should put the button in a row box.
     };
     button.init(src, .{}, options);
+    if (request_focus) dvui.focusWidget(button.data().id, null, null);
     button.processEvents();
     button.drawBackground();
     const clicked = button.clicked();

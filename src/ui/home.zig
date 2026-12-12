@@ -121,7 +121,6 @@ pub fn render() void {
     // worker has run so tv_continue is readable.
     if (state.app.init_history_loaded) @import("../services/tv_calendar.zig").refreshOnce();
 
-    const watching = &state.app.tmdb.watching;
     const watchlist = &state.app.tmdb.watchlist;
     const favorites = &state.app.tmdb.favorites;
 
@@ -146,13 +145,14 @@ pub fn render() void {
     if (@import("builtin").is_test) continue_visible_for_test = has_continue;
     // "This week" — every notable episode and release, day by day, with the
     // viewer's own shows first (TVmaze schedule + TMDB).
-    if (state.app.init_history_loaded) _ = @import("home_calendar.zig").render();
-    _ = renderTrendingRail(card_w);
+    const has_calendar = state.app.init_history_loaded and @import("home_calendar.zig").render();
+    const has_trending = renderTrendingRail(card_w);
     // "Coming up" — poster cards (like Trending) with next-episode countdowns
     // + EZTV availability for the shows the user watches.
-    _ = renderComingUpRail(card_w);
-    _ = renderPicksRail(card_w);
-    if (state.app.taste_enabled and @import("../services/recommendations.zig").rec_count > 0) {
+    const has_upcoming = renderComingUpRail(card_w);
+    const has_picks = renderPicksRail(card_w);
+    const has_recommendations = state.app.taste_enabled and @import("../services/recommendations.zig").rec_count > 0;
+    if (has_recommendations) {
         @import("discovery_ui.zig").renderForYouRail(card_w);
     }
     if (watchlist.items.len > 0) {
@@ -162,13 +162,12 @@ pub fn render() void {
         posterStrip("Favorites", icons.tvg.lucide.star, favorites, .Favorites, 3, card_w);
     }
     // Cross-vertical favorites (IPTV/music/…) from the unified library_items.
-    _ = renderLibraryRail(card_w);
+    const has_library = renderLibraryRail(card_w);
 
-    // No saved media or history and no TMDB rail to populate the hub yet.
-    const everything_empty = !has_continue and watchlist.items.len == 0 and
-        favorites.items.len == 0 and watching.items.len == 0;
-    // The trending rail (keyless via Cinemeta) populates the hub when it loads.
-    if (everything_empty and state.app.tmdb.results.items.len == 0) renderEmptyState();
+    // Only count visible shelves. Browse can leave unrelated results in TMDB.
+    if (!has_continue and !has_calendar and !has_trending and !has_upcoming and
+        !has_picks and !has_recommendations and !has_library and
+        watchlist.items.len == 0 and favorites.items.len == 0) renderEmptyState();
 }
 
 /// "Trending tonight" — the discovery rail that makes the idle console feel
@@ -435,11 +434,7 @@ fn renderHero() void {
         .margin = .{ .x = 0, .y = 0, .w = theme.spacing.sm, .h = 0 },
     });
 
-    if (heroAction("Search", 1)) state.app.router.navigate(.search);
-    if (heroAction("Browse", 2)) {
-        state.app.browse_source = .TMDB;
-        state.app.router.navigate(.browse);
-    }
+    discoveryActions();
 
     var spacer = dvui.box(@src(), .{}, .{ .expand = .horizontal });
     spacer.deinit();
@@ -462,6 +457,14 @@ fn renderHero() void {
     // The shell provides the unified omnibox in its header; only the
     // standalone layout renders a second input here.
     if (!state.app.page_shell_enabled) @import("header.zig").renderUrlInput(true);
+}
+
+fn discoveryActions() void {
+    if (heroAction("Search", 1)) state.app.router.navigate(.search);
+    if (heroAction("Browse", 2)) {
+        state.app.browse_source = .TMDB;
+        state.app.router.navigate(.browse);
+    }
 }
 
 fn heroAction(label: []const u8, id: usize) bool {
@@ -1344,7 +1347,6 @@ fn sectionHeader(title: []const u8, icon: []const u8, view: state.TmdbView, id: 
 // ── Empty state ──
 
 fn renderEmptyState() void {
-    // Normal flow block below the rails; never cover the actions above.
     var box = dvui.box(@src(), .{ .dir = .vertical }, .{
         .expand = .horizontal,
         .gravity_x = 0.5,
@@ -1357,13 +1359,12 @@ fn renderEmptyState() void {
         .min_size_content = theme.iconSize(.hero),
         .gravity_x = 0.5,
     });
-    _ = dvui.label(@src(), "Nothing here yet", .{}, .{
+    _ = dvui.label(@src(), "Find something to watch", .{}, .{
         .color_text = @import("color_compat.zig").wrap(theme.colors.text_primary),
         .font = dvui.themeGet().font_title,
         .gravity_x = 0.5,
     });
-    _ = dvui.label(@src(), "Browse or search to start.", .{}, .{
-        .color_text = @import("color_compat.zig").wrap(theme.colors.text_secondary),
-        .gravity_x = 0.5,
-    });
+    var actions = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_x = 0.5 });
+    defer actions.deinit();
+    discoveryActions();
 }

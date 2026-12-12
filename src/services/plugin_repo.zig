@@ -69,6 +69,10 @@ var catalog_mutex: sync.Mutex = .{};
 pub const InstallStage = enum { idle, fetching, writing, installed, removed, failed };
 pub const InstallSnapshot = struct {
     stage: InstallStage = .idle,
+    total: usize = 0,
+    completed: usize = 0,
+    installed: usize = 0,
+    failed: usize = 0,
     id: [32]u8 = std.mem.zeroes([32]u8),
     id_len: usize = 0,
     fetch_remote: bool = false,
@@ -107,6 +111,91 @@ fn logInstall(level: []const u8, id: []const u8, detail: []const u8) void {
     logs.pushLog(level, "sources", std.fmt.bufPrint(&buf, "Source {s}: {s}", .{ id, detail }) catch detail, std.mem.eql(u8, level, "error"));
 }
 
+/// Freeze exactly the endpoint definitions shown when the user opted in.
+/// A catalog refresh during confirmation cannot add new sources to this job.
+pub const InstallPlan = struct {
+    items: [MAX]Plugin = undefined,
+    count: usize = 0,
+
+    pub fn include(self: *InstallPlan, item: *const Plugin, installed: bool) void {
+        if (installed or self.count == MAX or !pure.validId(item.idSlice())) return;
+        if (item.endpoints_len == 0 and item.file_len == 0) return;
+        for (self.items[0..self.count]) |*p| if (std.mem.eql(u8, p.idSlice(), item.idSlice())) return;
+        self.items[self.count] = item.*;
+        self.count += 1;
+    }
+
+    pub fn start(self: *const InstallPlan) ApplyResult {
+        if (self.count == 0) return .unchanged;
+        catalog_mutex.lock();
+        defer catalog_mutex.unlock();
+        if (install_busy) return .busy;
+        const items = alloc.dupe(Plugin, self.items[0..self.count]) catch return .failed;
+        install_busy = true;
+        install_snapshot = .{ .stage = .writing, .total = items.len };
+        @import("../core/workers.zig").spawn(installAllWorker, .{items}) catch {
+            alloc.free(items);
+            install_busy = false;
+            install_snapshot = .{};
+            return .failed;
+        };
+        return .accepted;
+    }
+};
+
+fn fetchDefinition(file: []const u8, buf: []u8) ?[]const u8 {
+    const n = fetchRepoFile(file, buf);
+    if (n == 0 or buf[0] != '{' or std.mem.indexOf(u8, buf[0..n], "\"Not Found\"") != null) return null;
+    return buf[0..n];
+}
+
+fn installAllWorker(items: []Plugin) void {
+    defer alloc.free(items);
+    var progress = InstallSnapshot{ .stage = .writing, .total = items.len };
+    var buf: [16384]u8 = undefined;
+    for (items) |*item| {
+        if (@import("../core/workers.zig").isQuitting()) break;
+        const id = item.idSlice();
+        progress.id = item.id;
+        progress.id_len = item.id_len;
+        progress.fetch_remote = item.endpoints_len == 0;
+        progress.stage = if (progress.fetch_remote) .fetching else .writing;
+        catalog_mutex.lock();
+        install_snapshot = progress;
+        catalog_mutex.unlock();
+        if (progress.fetch_remote or progress.completed % 10 == 0) state.wakeUi();
+        progress.completed += 1;
+        if (isInstalled(id)) continue;
+        const data = if (progress.fetch_remote)
+            fetchDefinition(item.file[0..item.file_len], &buf) orelse {
+                progress.failed += 1;
+                logInstall("error", id, "could not fetch source definition");
+                continue;
+            }
+        else
+            item.endpoints[0..item.endpoints_len];
+        if (progress.fetch_remote and isInstalled(id)) continue;
+        if (saveDefinition(id, data, item.version[0..item.version_len], true)) {
+            progress.installed += 1;
+        } else {
+            progress.failed += 1;
+            logInstall("error", id, "could not save source definition");
+        }
+    }
+    if (progress.installed > 0) {
+        source_config.reload();
+        @import("radio.zig").invalidateSources();
+        @import("podcasts.zig").invalidateSourceFeeds();
+    }
+    progress.stage = if (progress.failed > 0) .failed else .installed;
+    progress.id_len = 0;
+    catalog_mutex.lock();
+    install_snapshot = progress;
+    install_busy = false;
+    catalog_mutex.unlock();
+    state.wakeUi();
+}
+
 fn installWorker() void {
     var id_buf: [32]u8 = undefined;
     const id_len = install_snapshot.id_len;
@@ -114,16 +203,15 @@ fn installWorker() void {
     const id = id_buf[0..id_len];
     var buf: [16384]u8 = undefined;
     logInstall("info", id, "HTTPS GET GitHub contents API with optional private bearer header (header and response hidden)");
-    const n = fetchRepoFile(install_file[0..install_file_len], &buf);
-    if (n == 0 or buf[0] != '{' or std.mem.indexOf(u8, buf[0..n], "\"Not Found\"") != null) {
+    const data = fetchDefinition(install_file[0..install_file_len], &buf) orelse {
         logInstall("error", id, "fetch source definition failed (credentials hidden)");
         setInstallStage(.failed, "Could not fetch source definition");
         state.showToastTyped("Install failed (fetch)", .err);
         return;
-    }
+    };
     logInstall("info", id, "writing fetched JSON into Opal's sources folder (content hidden)");
     setInstallStage(.writing, "");
-    if (!writeSource(id, buf[0..n])) {
+    if (!writeSource(id, data)) {
         logInstall("error", id, "write source configuration failed");
         setInstallStage(.failed, "Could not write source configuration");
         state.showToastTyped("Install failed (write)", .err);
@@ -564,6 +652,13 @@ fn writeSource(id: []const u8, data: []const u8) bool {
 /// The version is spliced in as the first key rather than appended, so it
 /// survives a `data` payload that ends in a trailing newline or whitespace.
 fn writeSourceVersioned(id: []const u8, data: []const u8, version: []const u8) bool {
+    const ok = saveDefinition(id, data, version, false);
+    if (ok and (std.mem.startsWith(u8, id, "radio-") or std.mem.eql(u8, id, "somafm"))) @import("radio.zig").invalidateSources();
+    if (ok and std.mem.startsWith(u8, id, "podcast-")) @import("podcasts.zig").invalidateSourceFeeds();
+    return ok;
+}
+
+fn saveDefinition(id: []const u8, data: []const u8, version: []const u8, batch: bool) bool {
     var stamped: [2048]u8 = undefined;
     var payload = data;
     // Only splice when we have a version AND the payload is a JSON object we
@@ -577,10 +672,7 @@ fn writeSourceVersioned(id: []const u8, data: []const u8, version: []const u8) b
         }) catch data;
     }
 
-    const ok = source_config.install(id, payload);
-    if (ok and (std.mem.startsWith(u8, id, "radio-") or std.mem.eql(u8, id, "somafm"))) @import("radio.zig").invalidateSources();
-    if (ok and std.mem.startsWith(u8, id, "podcast-")) @import("podcasts.zig").invalidateSourceFeeds();
-    return ok;
+    return if (batch) source_config.installWithoutReload(id, payload) else source_config.install(id, payload);
 }
 
 /// Rewrite installed sources whose manifest entry has since been corrected.
@@ -812,6 +904,29 @@ pub fn readMangaCatalog() ?[]u8 {
     else
         "data/manga-sources-sfw.json";
     return io.cwdReadFileAlloc(path, alloc, 512 * 1024) catch return null;
+}
+
+test "Native Browse source install plan skips installed, invalid, duplicate and informational entries" {
+    var plan = InstallPlan{};
+    var item = Plugin{};
+    @memcpy(item.id[0..4], "demo");
+    item.id_len = 4;
+    plan.include(&item, false);
+    item.endpoints_len = 2;
+    @memcpy(item.endpoints[0..2], "{}");
+    plan.include(&item, true);
+    try std.testing.expectEqual(@as(usize, 0), plan.count);
+    plan.include(&item, false);
+    plan.include(&item, false);
+    item.id[0] = '.';
+    plan.include(&item, false);
+    try std.testing.expectEqual(@as(usize, 1), plan.count);
+    try std.testing.expectEqualStrings("demo", plan.items[0].idSlice());
+    item.id[0] = 'r';
+    item.endpoints_len = 0;
+    item.file_len = 1;
+    plan.include(&item, false);
+    try std.testing.expectEqual(@as(usize, 2), plan.count);
 }
 
 test "Anime provider bundled sources survive an older remote catalog" {

@@ -165,6 +165,11 @@ pub fn verifySourceLayoutForTest() !void {
     }
 }
 var source_catalog: [source_repo.MAX]source_repo.Plugin = undefined;
+var bulk_plan: source_repo.InstallPlan = .{};
+var bulk_filter: @TypeOf(src_filter_buf) = undefined;
+var bulk_category: @TypeOf(src_category) = null;
+var bulk_state: SourceState = .all;
+var restore_install_focus = false;
 
 /// Atomically claim the loading slot. Returns true if the caller now owns
 /// it (was idle), false if a worker is already running. Caller must release
@@ -1494,6 +1499,7 @@ fn cardTitle(src: std.builtin.SourceLocation, text: []const u8, sub: []const u8)
 }
 
 fn renderSourcePlugins() void {
+    var opened_confirmation = false;
     const Advanced = struct {
         var open = false;
     };
@@ -1542,7 +1548,7 @@ fn renderSourcePlugins() void {
         const catalog_state = pr.status.load(.acquire);
         if (catalog_state == .fetching) dvui.spinner(@src(), .{ .min_size_content = theme.iconSize(.sm), .gravity_y = 0.5 });
         if (catalog_state == .err and components.iconButton(@src(), icons.tvg.lucide.@"circle-alert", "Refresh failed · view logs", false)) state.navigateToTab(.Logs);
-        if (operation.stage != .idle) {
+        if (operation.stage != .idle and operation.total == 0) {
             var status_buf: [180]u8 = undefined;
             const message = std.fmt.bufPrint(&status_buf, "{s}: {s} · view logs", .{ operation.idSlice(), @tagName(operation.stage) }) catch "Source operation · view logs";
             if (components.iconButton(@src(), if (operation.stage == .failed) icons.tvg.lucide.@"circle-alert" else icons.tvg.lucide.@"circle-check", message, operation.stage == .installed)) state.navigateToTab(.Logs);
@@ -1560,6 +1566,33 @@ fn renderSourcePlugins() void {
         var row = dvui.flexbox(@src(), .{ .justify_content = .start }, .{ .expand = .horizontal, .padding = .{ .x = 6, .y = 6, .w = 6, .h = 2 } });
         defer row.deinit();
         stateSegment(.{ installed_count, source_count - installed_count, source_count });
+        const query = std.mem.sliceTo(&src_filter_buf, 0);
+        const filtered = src_category != null or query.len > 0;
+        const install_label = if (filtered) "Install matching" else "Install all plugins";
+        var action_width: f32 = 0;
+        if (!busy and bulk_plan.count == 0 and src_state != .installed) {
+            var available = false;
+            for (source_catalog[0..source_count], 0..) |*plugin, i| {
+                if (canInstallVisible(plugin, query, installed_flags[i])) {
+                    available = true;
+                    break;
+                }
+            }
+            if (available) {
+                action_width = dvui.themeGet().font_body.textSize(install_label).w + 40;
+                const launch = components.actionButtonWithFocus(@src(), install_label, .primary, 83105, restore_install_focus);
+                restore_install_focus = false;
+                if (launch) {
+                    bulk_filter = src_filter_buf;
+                    bulk_category = src_category;
+                    bulk_state = src_state;
+                    opened_confirmation = true;
+                    for (source_catalog[0..source_count], 0..) |*plugin, i| {
+                        if (canInstallVisible(plugin, query, installed_flags[i])) bulk_plan.include(plugin, installed_flags[i]);
+                    }
+                }
+            }
+        }
         filters.divider(@src(), 83091);
 
         var present: [pp.ordered_categories.len]bool = @splat(false);
@@ -1574,7 +1607,7 @@ fn renderSourcePlugins() void {
             if (present[ci]) chips_w += font.textSize(categoryShort(category)).w + theme.iconSize(.sm).w + 20;
         }
         // Labels when they fit; icon-only (with tooltips) on narrow windows.
-        const labelled = row.data().contentRect().w - stateSegmentWidth(font, .{ installed_count, source_count - installed_count, source_count }) - 20 >= chips_w;
+        const labelled = row.data().contentRect().w - stateSegmentWidth(font, .{ installed_count, source_count - installed_count, source_count }) - action_width - 20 >= chips_w;
         if (filters.item(@src(), .{ .id = 83000, .label = "All types", .presentation = .label, .active = src_category == null })) src_category = null;
         for (pp.ordered_categories, 0..) |category, ci| {
             if (!present[ci]) continue;
@@ -1585,6 +1618,42 @@ fn renderSourcePlugins() void {
                 .presentation = if (labelled) .icon_label else .icon,
                 .active = src_category == category,
             })) src_category = category;
+        }
+    }
+
+    if (bulk_plan.count > 0 and (bulk_category != src_category or bulk_state != src_state or
+        !std.mem.eql(u8, std.mem.sliceTo(&bulk_filter, 0), std.mem.sliceTo(&src_filter_buf, 0))))
+    {
+        bulk_plan.count = 0;
+    }
+    if (bulk_plan.count > 0 and !busy) {
+        var confirm = cardBegin(@src(), 83106);
+        defer confirm.deinit();
+        var buf: [80]u8 = undefined;
+        const title = std.fmt.bufPrint(&buf, "Install {d} source plugins?", .{bulk_plan.count}) catch "Install source plugins?";
+        cardTitle(@src(), title, "These sources may receive your searches and IP address. Only enable providers you trust. Existing settings stay unchanged.");
+        var actions = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
+        defer actions.deinit();
+        if (components.actionButton(@src(), "Install", .primary, 83107)) {
+            switch (bulk_plan.start()) {
+                .accepted, .unchanged => bulk_plan.count = 0,
+                .busy => state.showToastTyped("Another source operation is running", .info),
+                else => state.showToastTyped("Could not start installation. Try again.", .err),
+            }
+        }
+        if (components.actionButtonWithFocus(@src(), "Cancel", .secondary, 83108, opened_confirmation)) {
+            bulk_plan.count = 0;
+            restore_install_focus = true;
+        }
+    } else if (operation.total > 0) {
+        var result = dvui.flexbox(@src(), .{ .justify_content = .start }, .{ .expand = .horizontal });
+        defer result.deinit();
+        if (busy) {
+            dvui.spinner(@src(), .{ .min_size_content = theme.iconSize(.sm) });
+            _ = dvui.label(@src(), "Installing plugins  {d} / {d}", .{ operation.completed, operation.total }, .{ .color_text = .{ .color = theme.colors.accent } });
+        } else {
+            _ = dvui.label(@src(), "{d} installed  ·  {d} skipped  ·  {d} failed", .{ operation.installed, operation.completed - operation.failed - operation.installed, operation.failed }, .{ .color_text = .{ .color = theme.colors.text_secondary } });
+            if (operation.failed > 0 and components.actionButton(@src(), "View logs", .secondary, 83109)) state.navigateToTab(.Logs);
         }
     }
 
@@ -1643,6 +1712,12 @@ fn renderSourcePlugins() void {
             "No sources match the filter.";
         dvui.labelNoFmt(@src(), why, .{}, .{ .color_text = .{ .color = theme.colors.text_tertiary }, .margin = .{ .x = 4, .y = 6, .w = 0, .h = 0 } });
     }
+}
+
+fn canInstallVisible(p: *const source_repo.Plugin, query: []const u8, installed: bool) bool {
+    if (installed or (p.endpoints_len == 0 and p.file_len == 0)) return false;
+    if (src_category) |category| if (category != @import("plugins_pure.zig").categoryOf(p.kindSlice())) return false;
+    return sourceVisible(p, query, installed);
 }
 
 fn sourceVisible(p: *const source_repo.Plugin, query: []const u8, installed: bool) bool {
