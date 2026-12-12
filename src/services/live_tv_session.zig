@@ -17,7 +17,6 @@
 //! live_tv_session_pure.zig and are unit-tested. UI-THREAD ONLY.
 
 const std = @import("std");
-const dvui = @import("dvui");
 const c = @import("../core/c.zig");
 const state = @import("../core/state.zig");
 const io = @import("../core/io_global.zig");
@@ -99,7 +98,7 @@ pub fn bannerAlpha(now_ms: i64) f32 {
 
 pub fn showBanner() void {
     banner_shown_ms = io.milliTimestamp();
-    dvui.refresh(null, @src(), null);
+    state.wakeUi();
 }
 
 // ══════════════════════════════════════════════════════════
@@ -314,50 +313,38 @@ pub fn sampleLag(now_ms: i64) void {
 // Keyboard (ui/input.zig calls this before the player shortcuts)
 // ══════════════════════════════════════════════════════════
 
-/// Returns true when the key was a Live TV key and has been consumed.
-pub fn handleKey(key: dvui.enums.Key, mod: dvui.enums.Mod) bool {
-    if (mod.control() or mod.alt() or mod.command()) return false;
+/// Live TV keys, translated from the toolkit's key codes by ui/input.zig so
+/// this service does not depend on presentation types.
+pub const Key = union(enum) { digit: u8, page_up, page_down, enter, backspace, l, tab };
+
+/// Returns true when the key was a Live TV key and has been consumed. The
+/// caller has already excluded Ctrl/Alt/Command chords.
+pub fn handleKey(key: Key, shift: bool) bool {
     if (!ownsKeys()) return false;
     const now_ms = io.milliTimestamp();
-    if (digitOf(key)) |d| {
-        if (mod.shift()) return false; // Shift+3 = cycle audio, etc.
-        digits.push(d, now_ms);
-        dvui.refresh(null, @src(), null);
+    if (key == .digit) {
+        if (shift) return false; // Shift+3 = cycle audio, etc.
+        digits.push(key.digit, now_ms);
+        state.wakeUi();
         return true;
     }
-    if (mod.shift()) return false;
+    if (shift) return false;
     switch (key) {
         .page_up => zap(.next),
         .page_down => zap(.prev),
-        .enter, .kp_enter => {
+        .enter => {
             if (!digits.pending()) return false;
             commitDigits();
         },
         .backspace => {
             if (digits.pending()) {
                 digits.clear();
-                dvui.refresh(null, @src(), null);
+                state.wakeUi();
             } else back();
         },
         .l => goLive(),
         .tab => showBanner(),
-        else => return false,
+        .digit => unreachable,
     }
     return true;
-}
-
-fn digitOf(key: dvui.enums.Key) ?u8 {
-    return switch (key) {
-        .zero, .kp_0 => 0,
-        .one, .kp_1 => 1,
-        .two, .kp_2 => 2,
-        .three, .kp_3 => 3,
-        .four, .kp_4 => 4,
-        .five, .kp_5 => 5,
-        .six, .kp_6 => 6,
-        .seven, .kp_7 => 7,
-        .eight, .kp_8 => 8,
-        .nine, .kp_9 => 9,
-        else => null,
-    };
 }
