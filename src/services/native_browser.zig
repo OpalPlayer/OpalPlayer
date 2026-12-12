@@ -2,7 +2,9 @@
 const std = @import("std");
 const state = @import("../core/state.zig");
 const pure = @import("native_browser_pure.zig");
-pub const supported = (@import("builtin").os.tag == .macos or @import("builtin").os.tag == .ios) and !@import("build_options").headless;
+pub const supported = (@import("builtin").os.tag == .macos or @import("builtin").os.tag == .ios or @import("builtin").os.tag == .windows or linux) and !@import("build_options").headless;
+/// Desktop Linux embeds WebKitGTK (src/linux/), loaded at run time.
+const linux = @import("builtin").os.tag == .linux and !@import("builtin").abi.isAndroid();
 pub const api = struct {
     pub extern fn opal_browser_attach(window: ?*anyopaque, private: c_int, wake: *const fn () callconv(.c) void) c_int;
     pub extern fn opal_browser_present(x: f64, y: f64, w: f64, h: f64, pixel_w: f64, pixel_h: f64, visible: c_int, rgb: c_uint, dark: c_int) void;
@@ -38,6 +40,7 @@ var destination_len: usize = 0;
 var destination_tab: u32 = 1;
 var selected_tab: std.atomic.Value(u32) = .init(1);
 var initialized = false;
+var attach_failed = false;
 var private_mode = false;
 pub var presented = false;
 pub var viewport: pure.Rect = .{};
@@ -76,9 +79,13 @@ pub fn present(window: ?*anyopaque, rect: pure.Rect, width: f64, height: f64) vo
         initialized = api.opal_browser_attach(window, @intFromBool(state.app.incognito_mode), wake) != 0;
         private_mode = state.app.incognito_mode;
         if (!initialized) {
-            state.showToast("Could not open the browser");
+            // Linux needs WebKitGTK and SDL's X11 backend; report that once,
+            // not on every frame of a session where it cannot change.
+            if (!attach_failed) state.showToast(if (linux) "The browser needs WebKitGTK (libwebkit2gtk-4.1) and X11. On Wayland, start Opal with SDL_VIDEODRIVER=x11." else "Could not open the browser");
+            attach_failed = true;
             return;
         }
+        attach_failed = false;
     }
     _ = api.opal_browser_tab_select(selected_tab.load(.acquire));
     lock.lock();
@@ -99,6 +106,7 @@ pub fn endFrame(visible: bool, rgb: c_uint, dark: bool) void {
 pub fn deinit() void {
     if (comptime supported) api.opal_browser_close();
     initialized = false;
+    attach_failed = false;
     presented = false;
     selected_tab.store(1, .release);
     lock.lock();

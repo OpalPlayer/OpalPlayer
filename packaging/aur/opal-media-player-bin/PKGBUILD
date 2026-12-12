@@ -24,6 +24,7 @@ optdepends=(
     'yt-dlp: YouTube playback and downloads'
     'streamlink: live stream resolution'
     'onnxruntime: OCR bubble detection'
+    'webkit2gtk-4.1: embedded web browser (loaded at run time, X11)'
 )
 makedepends=('gcc' 'boost' 'pkgconf')
 source=(

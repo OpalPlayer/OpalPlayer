@@ -1,5 +1,8 @@
-//! Real WebKit and Cocoa desktop surfaces in an isolated hidden SDL window.
+//! Real WebKit (WKWebView on macOS, WebKitGTK on Linux) or WebView2 (Windows)
+//! in an isolated hidden SDL window. The macOS menu and wallpaper fixtures skip elsewhere.
+const builtin = @import("builtin");
 const std = @import("std");
+const macos = builtin.os.tag == .macos;
 const dvui = @import("dvui");
 const io = @import("../core/io_global.zig");
 const alloc = @import("../core/alloc.zig").allocator;
@@ -25,6 +28,26 @@ extern fn opal_browser_test_key(text: [*:0]const u8, code: c_ushort, command: c_
 extern fn opal_app_menu_test_new_tab() void;
 extern fn opal_app_menu_test_close() void;
 var profile_prepared = false;
+/// Reads a fixture request head and copies its first line into `line`.
+/// On POSIX the wait is bounded so a speculative preconnect that never sends
+/// a request cannot stall later requests. Windows sockets are AFD handles that
+/// poll cannot watch, so there each connection gets its own thread instead
+/// (see `TabServer`) and this read blocks.
+fn requestLine(stream: std.Io.net.Stream, buffer: []u8, line: []u8, timeout_ms: i32) ?[]const u8 {
+    if (comptime builtin.os.tag != .windows) {
+        var ready = [_]std.posix.pollfd{.{ .fd = stream.socket.handle, .events = std.posix.POLL.IN, .revents = 0 }};
+        if ((std.posix.poll(&ready, timeout_ms) catch return null) == 0) return null;
+    }
+    var reader = stream.reader(io.io(), buffer);
+    const first = reader.interface.takeDelimiterInclusive('\n') catch return null;
+    const n = @min(first.len, line.len);
+    @memcpy(line[0..n], first[0..n]);
+    while (true) {
+        const header = reader.interface.takeDelimiterInclusive('\n') catch break;
+        if (std.mem.eql(u8, header, "\r\n")) break;
+    }
+    return line[0..n];
+}
 fn prepareProfile() !void {
     if (profile_prepared) return;
     {
@@ -41,23 +64,31 @@ const TabServer = struct {
     fn serve(listener: *std.Io.net.Server, self: *@This()) void {
         while (!self.stopping.load(.acquire)) {
             const stream = listener.accept(io.io()) catch return;
-            defer stream.close(io.io());
-            if (self.stopping.load(.acquire)) return;
-            var ready = [_]std.posix.pollfd{.{ .fd = stream.socket.handle, .events = std.posix.POLL.IN, .revents = 0 }};
-            if ((std.posix.poll(&ready, 1000) catch continue) == 0) continue;
+            if (self.stopping.load(.acquire)) {
+                stream.close(io.io());
+                return;
+            }
+            if (comptime builtin.os.tag == .windows) {
+                const thread = std.Thread.spawn(.{}, respond, .{stream}) catch {
+                    stream.close(io.io());
+                    continue;
+                };
+                thread.detach();
+            } else respond(stream);
+        }
+    }
+    fn respond(stream: std.Io.net.Stream) void {
+        defer stream.close(io.io());
+        {
             var incoming: [4096]u8 = undefined;
-            var reader = stream.reader(io.io(), &incoming);
-            const request = reader.interface.takeDelimiterInclusive('\n') catch continue;
+            var first_line: [512]u8 = undefined;
+            const request = requestLine(stream, &incoming, &first_line, 1000) orelse return;
             const second = std.mem.indexOf(u8, request, "/second") != null;
             const next = std.mem.indexOf(u8, request, "/b ") != null;
-            while (true) {
-                const line = reader.interface.takeDelimiterInclusive('\n') catch break;
-                if (std.mem.eql(u8, line, "\r\n")) break;
-            }
             const body = if (second) "<title>Second tab</title><input id='entry' value='second tab'>" else if (next) "<title>First B</title><p>Separate navigation</p>" else "<title>First A</title><input id='entry' value='original'><iframe srcdoc='<p>Frame ready</p>'></iframe>";
             var outgoing: [2048]u8 = undefined;
             var writer = stream.writer(io.io(), &outgoing);
-            writer.interface.print("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {d}\r\nCache-Control: max-age=60\r\nConnection: close\r\n\r\n{s}", .{ body.len, body }) catch continue;
+            writer.interface.print("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {d}\r\nCache-Control: max-age=60\r\nConnection: close\r\n\r\n{s}", .{ body.len, body }) catch return;
             writer.interface.flush() catch {};
         }
     }
@@ -162,6 +193,7 @@ test "Native embedded browser keyboard types each character once and returns foc
     try std.testing.expect(original_userdata == restored_userdata);
 }
 test "Native embedded browser keyboard menu actions wake without mirrored SDL keys" {
+    if (comptime !macos) return error.SkipZigTest; // AppKit menu; Linux shortcuts are the page's GTK key handler
     try @import("../macos/app_menu.zig").verifyWakeForTest();
 }
 test "Native embedded browser opens directly with sharing above the page in a modal" {
@@ -275,11 +307,9 @@ test "Native embedded browser security pool verifies the proxy route and expires
         fn serve(listener: *std.Io.net.Server, self: *@This()) void {
             const stream = listener.accept(io.io()) catch return;
             defer stream.close(io.io());
-            var ready = [_]std.posix.pollfd{.{ .fd = stream.socket.handle, .events = std.posix.POLL.IN, .revents = 0 }};
-            if ((std.posix.poll(&ready, 1500) catch return) == 0) return;
             var input: [4096]u8 = undefined;
-            var reader = stream.reader(io.io(), &input);
-            const line = reader.interface.takeDelimiterInclusive('\n') catch return;
+            var first_line: [512]u8 = undefined;
+            const line = requestLine(stream, &input, &first_line, 1500) orelse return;
             self.seen.store(std.mem.startsWith(u8, line, "CONNECT example.com:443 "), .release);
             var output: [256]u8 = undefined;
             var writer = stream.writer(io.io(), &output);
@@ -344,6 +374,7 @@ test "Native embedded browser security starts and stops the real Tor daemon with
     try std.testing.expectEqual(@as(c_int, 0), privacy.api.opal_security_tor_pid());
 }
 test "Native embedded browser keyboard command tab shortcuts are owned by the macOS menu" {
+    if (comptime !macos) return error.SkipZigTest;
     const browser = @import("../services/browser.zig");
     browser.resetTabsForTest();
     defer browser.resetTabsForTest();
@@ -889,6 +920,7 @@ test "Native embedded browser tabs retain documents independent history and exte
     try pageTitle("First B");
 }
 test "Native embedded browser companion wallpaper is below icons and never takes focus" {
+    if (comptime !macos) return error.SkipZigTest; // AVPlayer desktop wallpaper is macOS-only
     const workers = @import("../core/workers.zig");
     workers.init();
     defer workers.finishShutdown();

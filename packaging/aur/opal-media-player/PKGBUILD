@@ -29,6 +29,7 @@ optdepends=(
     'yt-dlp: YouTube playback and downloads'
     'streamlink: live stream resolution'
     'onnxruntime: OCR bubble detection'
+    'webkit2gtk-4.1: embedded web browser (loaded at run time, X11)'
 )
 source=("OpalPlayer-$pkgver.tar.gz::https://github.com/OpalPlayer/OpalPlayer/archive/refs/tags/v$pkgver.tar.gz")
 sha256sums=('SKIP') # filled by updpkgsums at submission time

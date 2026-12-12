@@ -109,6 +109,10 @@ parts:
       - libsdl2-2.0-0
       - libtorrent-rasterbar2.0
       - ffmpeg                     # voice capture + transcode helper
+      # The embedded browser dlopens the host's WebKitGTK (classic confinement).
+      # It is deliberately not staged: WebKitGTK runs helper processes from
+      # paths compiled into the library, which a staged copy would not match.
+      # VERIFY on a real snap build that the host libwebkit2gtk-4.1 loads.
     override-build: |
       set -eu
 

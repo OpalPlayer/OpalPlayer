@@ -149,7 +149,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential pkg-config libsdl2-dev libwebp-dev libmpv-dev \
-            libsqlite3-dev libtorrent-rasterbar-dev ffmpeg xvfb xauth lua5.4
+            libsqlite3-dev libtorrent-rasterbar-dev ffmpeg xvfb xauth lua5.4 \
+            libwebkit2gtk-4.1-0 tor
+          # The embedded browser loads WebKitGTK at run time (no -dev package);
+          # tor lets the Tor-route fixture start a real daemon instead of skipping.
       - name: Native HTTP deadlines and cancellation
         timeout-minutes: 10
         run: zig build test-native-http --summary all
