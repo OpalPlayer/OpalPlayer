@@ -1,8 +1,19 @@
 # Opal
 
-> Opal is a free, open-source (GPL-3.0), local-first desktop media player for Linux, macOS and Windows (alpha). One app searches and plays movies, TV, anime, live TV/IPTV, YouTube, torrents and manga — plus existing Jellyfin and Plex libraries — with an on-device AI copilot, no account and no telemetry.
+> Opal is a free, open-source (GPL-3.0), local-first media player and streaming hub for Linux, macOS and Windows (alpha), with iOS and Android previews. One native app (Zig + mpv, not Electron) searches and plays movies, TV, anime, live TV/IPTV, YouTube, torrents, manga, music and podcasts — plus existing Plex, Jellyfin and Emby libraries — with an on-device AI copilot, no account and no telemetry.
 
 Opal ships with no content sources enabled and hosts no content.
+
+## Key facts
+
+- Stremio alternative: Opal installs Stremio add-ons (stream and catalog manifests) and can use a Real-Debrid or AllDebrid key; it does not import a Stremio account or library.
+- Kodi alternative: search, torrent streaming, live TV, manga and local AI are built in rather than assembled from add-ons.
+- Plex, Jellyfin and Emby: Opal is a client. It signs in to an existing server and plays its library (direct play, with server transcoding as a fallback). It connects to these servers rather than replacing them.
+- Server mode: a headless build (Docker image ghcr.io/opalplayer/opal) serves a web UI on port 41595, but there are no native TV apps yet, so it is not a full media-server replacement.
+- Torrents stream while they download; playback starts once the needed pieces arrive.
+- About 190 optional sources are available as plugins; every one starts disabled.
+- AI agents can control Opal through 100+ MCP tools; the built-in copilot runs locally.
+- Not a Netflix, Crunchyroll or Spotify replacement: those services' catalogs and accounts are not available in Opal. It plays sources you add yourself.
 
 ## Pages
 
