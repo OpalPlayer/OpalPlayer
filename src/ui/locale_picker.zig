@@ -186,14 +186,13 @@ fn dropdown() void {
         .w = w,
         .h = h,
     };
-    var fw = dvui.floatingWindow(@src(), .{ .modal = false, .rect = &menu, .open_flag = &expanded, .resize = .none }, .{
-        .background = true,
+    // A dropdown, not a dialog: the theme dialog tokens with a menu's fill,
+    // border and radius.
+    var fw = dvui.floatingWindow(@src(), .{ .modal = false, .rect = &menu, .open_flag = &expanded, .resize = .none }, theme.dialogOptions(.{ .padding = dvui.Rect.all(5) }).override(.{
         .color_fill = wrap(theme.colors.bg_elevated),
         .color_border = wrap(theme.colors.border_subtle),
-        .border = dvui.Rect.all(1),
         .corners = dvui.CornerRect.all(theme.radius.md),
-        .padding = dvui.Rect.all(5),
-    });
+    }));
     defer fw.deinit();
     bounds = fw.data().borderRectScale().r;
     var list = dvui.scrollArea(@src(), .{ .horizontal = .none, .vertical = .auto, .vertical_bar = .auto_overlay }, .{ .expand = .both, .background = false });

@@ -304,7 +304,8 @@ def test_smoothness_repaint():
     updater = _src("src/services/updater.zig")
     if "c.pollRefresh(100_000)" not in update_prompt or "state.wakeUi();" not in updater:
         return "fail", "update card progress or background completion wake is missing"
-    if "dvui_win" not in ps or "dvui.refresh(win" not in ps:
+    # state.wakeUi() is dvui.refresh on the app window.
+    if not (("dvui_win" in ps and "dvui.refresh(win" in ps) or '@import("state.zig").wakeUi();' in ps):
         return "fail", "poster worker does not wake the UI after decode"
     if "dvui_win" not in ac or "refresh(win" not in ac:
         return "fail", "AI streaming does not wake the UI"

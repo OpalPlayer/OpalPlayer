@@ -2134,7 +2134,7 @@ pub fn renderLiquidGlassOverlay() void {
         })) {
             _ = c.mpv.mpv_command_string(active_p.mpv_ctx, "seek 10");
         };
-        if (seek_pair) components.tip(@src(), wd, "Skip forward 10s (\u{2192})");
+        if (seek_pair) components.tip(@src(), wd, "Skip forward 10s (Right arrow)");
 
         // Status beside the transport: only the states the glyph cannot express
         // ("Loading…", "Buffering…"). Playing and a deliberate pause print
