@@ -207,12 +207,14 @@ function fixture(...files){
       vm.runInContext(source('search.js'), context, {filename:'search.js'});
     }
     vm.runInContext(source(file), context, {filename:file});
-    // Drama/VNDB was extracted from media.js; the page loads it right after.
-    if (file === 'media.js' && !files.includes('drama-vndb.js')) {
+    // Comics and Drama/VNDB were extracted from media.js; the page loads
+    // them right after, in this order.
+    for (const extractedFile of ['comics.js', 'drama-vndb.js']) {
+      if (file !== 'media.js' || files.includes(extractedFile)) continue;
       let extracted = null;
-      try { extracted = source('drama-vndb.js'); }
+      try { extracted = source(extractedFile); }
       catch (error) { if (!process.env.OPAL_WEB_REVISION) throw error; }
-      if (extracted) vm.runInContext(extracted, context, {filename:'drama-vndb.js'});
+      if (extracted) vm.runInContext(extracted, context, {filename:extractedFile});
     }
   }
   const run = code => vm.runInContext(code, context);
@@ -635,6 +637,22 @@ test('comics render bounded cover cards and keep the read action', () => {
   assert.match(f.$('cx-results').innerHTML, /class="card /);
   assert.match(f.$('cx-results').innerHTML, /loading="lazy" decoding="async"/);
   assert.match(f.$('cx-results').innerHTML, /data-cx="mangadex%3Afixture"/);
+});
+
+test('comic chapter end names the next chapter, the gap and the way on', () => {
+  const f = fixture('media.js');
+  f.run(`renderComicEnd({pages:3, loading:false, next_url:'suwayomi:7#ch=9', series:{chapters:3, read:1, missing:3, position:2, chapter_title:'Ch. 5', next_title:'Ch. 9', gap_from:6, gap_to:8}})`);
+  const end = f.$('cx-end').innerHTML;
+  assert.match(end, /End of Ch\. 5/);
+  assert.match(end, /Next: Ch\. 9/);
+  assert.match(end, /Chapters 6–8 are not on this source\./);
+  assert.match(end, /Chapter 2 of 3 · 1 read · 3 missing/);
+  assert.match(end, /data-comic-end-next>Read next chapter/);
+  f.run(`renderComicEnd({pages:3, loading:false, next_url:'', series:{chapters:3, read:3, missing:0, position:3, chapter_title:'Ch. 9', next_title:''}})`);
+  assert.match(f.$('cx-end').innerHTML, /You're caught up/);
+  assert.doesNotMatch(f.$('cx-end').innerHTML, /data-comic-end-next/);
+  assert.equal(f.run(`comicChapterLabel({title:'Ch. 7', read:'started', page:11, page_count:40})`), 'Ch. 7 · 12/40');
+  assert.equal(f.run(`comicChapterLabel({title:'Ch. 6', read:'finished'})`), 'Ch. 6 · Read');
 });
 
 test('radio responses cannot overwrite a newer search generation', async () => {

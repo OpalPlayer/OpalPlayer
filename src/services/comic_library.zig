@@ -32,8 +32,13 @@ fn ensureTables() bool {
             "last_chapter TEXT NOT NULL DEFAULT ''," ++
             "last_chapter_title TEXT NOT NULL DEFAULT ''," ++
             "last_read_ms INTEGER NOT NULL DEFAULT 0," ++
-            "listed_ms INTEGER NOT NULL DEFAULT 0)",
+            "listed_ms INTEGER NOT NULL DEFAULT 0," ++
+            "last_route TEXT NOT NULL DEFAULT ''," ++
+            "last_number INTEGER)",
     );
+    // Tables from before these columns existed (a duplicate column is benign).
+    db.exec("ALTER TABLE comic_series ADD COLUMN last_route TEXT NOT NULL DEFAULT ''");
+    db.exec("ALTER TABLE comic_series ADD COLUMN last_number INTEGER");
     db.exec(
         "CREATE TABLE IF NOT EXISTS comic_chapter_reads(" ++
             "series TEXT NOT NULL," ++
@@ -76,6 +81,9 @@ pub const Progress = struct {
     /// Series name and cover; empty keeps what the row has.
     series_title: []const u8 = "",
     cover: []const u8 = "",
+    /// The reader route of the chapter (what reopens it), and its number.
+    route: []const u8 = "",
+    number: ?u32 = null,
     /// Zero-based page reached, and the chapter's page count.
     page: usize,
     pages: usize,
@@ -109,12 +117,12 @@ pub fn noteRead(p: Progress) void {
         }
     }
     const stmt = db.prepare(
-        "INSERT INTO comic_series(route, title, cover, last_chapter, last_chapter_title, last_read_ms) VALUES(?1, ?2, ?3, ?4, ?5, ?6) " ++
+        "INSERT INTO comic_series(route, title, cover, last_chapter, last_chapter_title, last_read_ms, last_route, last_number) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) " ++
             "ON CONFLICT(route) DO UPDATE SET " ++
             "title = CASE WHEN excluded.title <> '' THEN excluded.title ELSE title END, " ++
             "cover = CASE WHEN excluded.cover <> '' THEN excluded.cover ELSE cover END, " ++
             "last_chapter = excluded.last_chapter, last_chapter_title = excluded.last_chapter_title, " ++
-            "last_read_ms = excluded.last_read_ms",
+            "last_read_ms = excluded.last_read_ms, last_route = excluded.last_route, last_number = excluded.last_number",
     ) orelse return;
     defer db.finalize(stmt);
     db.bindText(stmt, 1, p.series);
@@ -123,7 +131,23 @@ pub fn noteRead(p: Progress) void {
     db.bindText(stmt, 4, p.chapter);
     db.bindText(stmt, 5, p.chapter_title);
     db.bindInt64(stmt, 6, now);
+    db.bindText(stmt, 7, p.route);
+    if (p.number) |n| db.bindInt64(stmt, 8, n) else _ = db.c.sqlite3_bind_null(stmt, 8);
     if (db.step(stmt) != db.c.SQLITE_DONE) logs.pushLog("warn", "comics", "Could not save the series' last chapter", false);
+}
+
+/// The reader route of the chapter read last in `series`, or null when
+/// nothing of it has been read (or the database is unavailable).
+pub fn lastRoute(series: []const u8, out: []u8) ?[]const u8 {
+    if (series.len == 0 or !ensureTables()) return null;
+    const stmt = db.prepare("SELECT last_route FROM comic_series WHERE route = ?1 AND last_read_ms > 0") orelse return null;
+    defer db.finalize(stmt);
+    db.bindText(stmt, 1, series);
+    if (db.step(stmt) != db.c.SQLITE_ROW) return null;
+    const route = db.columnText(stmt, 0) orelse return null;
+    if (route.len == 0 or route.len > out.len) return null;
+    @memcpy(out[0..route.len], route);
+    return out[0..route.len];
 }
 
 pub const Mark = enum(u8) { unread, started, finished };

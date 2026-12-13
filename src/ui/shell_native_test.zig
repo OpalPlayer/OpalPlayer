@@ -8,7 +8,7 @@ const alloc = @import("../core/alloc.zig").allocator;
 const search = @import("../services/search.zig");
 const resolver = @import("../services/resolver.zig");
 const capture = @import("native_capture.zig");
-const Case = struct { name: []const u8, route: router.Route, tab: state.DrawerTab = .TMDB, settings: state.SettingsTab = .General, plugin: router.PluginTab = .sources, sidebar: ?bool = null, navigate_anime: bool = false, hover_sidebar: bool = false, fullscreen_comics: bool = false, toggle_sidebar: bool = false, ui_scale: f32 = 1, scope: ?search.scope_model.Scope = null, remove_scope: bool = false, clear_query: bool = false, clear_query_click: bool = false, submit_query: bool = false, navigate_movies: bool = false, nav_api: bool = false, ranking_fixture: bool = false, comic_reader: bool = false, comic_sources: bool = false, novels_empty: bool = false, anime_episodes: bool = false, wallpaper_performance: bool = false, reading_mode: bool = false, continue_fixture: enum { empty, populated, hidden, filtered } = .empty, calendar_fixture: bool = false };
+const Case = struct { name: []const u8, route: router.Route, tab: state.DrawerTab = .TMDB, settings: state.SettingsTab = .General, plugin: router.PluginTab = .sources, sidebar: ?bool = null, navigate_anime: bool = false, hover_sidebar: bool = false, fullscreen_comics: bool = false, toggle_sidebar: bool = false, ui_scale: f32 = 1, scope: ?search.scope_model.Scope = null, remove_scope: bool = false, clear_query: bool = false, clear_query_click: bool = false, submit_query: bool = false, navigate_movies: bool = false, nav_api: bool = false, ranking_fixture: bool = false, comic_reader: bool = false, comic_reader_end: bool = false, comic_sources: bool = false, novels_empty: bool = false, anime_episodes: bool = false, wallpaper_performance: bool = false, reading_mode: bool = false, continue_fixture: enum { empty, populated, hidden, filtered } = .empty, calendar_fixture: bool = false };
 var current: Case = undefined;
 var first_frame = true;
 var preset: theme.ThemePreset = .midnight;
@@ -82,10 +82,29 @@ fn setup() !void {
 
     if (current.route == .home) seedContinueFixture();
     if (current.comic_reader) {
+        const chapter_list = @import("../services/comic_chapter_list.zig");
+        chapter_list.clear();
+        state.app.comic.url_len = 0;
+        state.app.comic.next_url_len = 0;
+        state.app.comic.prev_url_len = 0;
+        state.app.comic.view_mode = .scroll;
         field(&state.app.comic.title, &state.app.comic.title_len, "Beck - Mongolian Chop Squad — A very long chapter title");
         state.app.comic.page_count = 87;
         state.app.comic.current_page = 0;
         state.app.comic.dl_progress.store(87, .release);
+        if (current.comic_reader_end) {
+            // The last page of chapter 5; the source skips 6–8 before 9.
+            field(&state.app.comic.url_buf, &state.app.comic.url_len, "suwayomi:7#ch=5");
+            var list: chapter_list.Builder = .{};
+            list.add(.{ .key = "9", .title = "Ch. 9 · The Long Rain", .number = "9" });
+            list.add(.{ .key = "5", .title = "Ch. 5 · Departure", .number = "5" });
+            list.add(.{ .key = "4", .title = "Ch. 4", .number = "4" });
+            chapter_list.publish(&list, "suwayomi:7", list.pick("5").?);
+            state.app.comic.view_mode = .single_page;
+            state.app.comic.page_count = 3;
+            state.app.comic.dl_progress.store(3, .release);
+            state.app.comic.current_page = 2;
+        }
     }
     if (current.tab == .RSS) {
         const rss = @import("../services/rss.zig");
@@ -730,6 +749,7 @@ test "Native shell offline route pixel capture" {
         .{ .name = "wallpaper-gallery-motion", .route = .browse, .tab = .Wallpapers },
         .{ .name = "novels-empty", .route = .browse, .tab = .Novels, .novels_empty = true },
         .{ .name = "comic-reader", .route = .browse, .tab = .Comics, .comic_reader = true },
+        .{ .name = "comic-reader-end", .route = .browse, .tab = .Comics, .comic_reader = true, .comic_reader_end = true },
         .{ .name = "comics-all-sources", .route = .browse, .tab = .Comics, .comic_sources = true },
     };
     const browse = [_]state.DrawerTab{ .TMDB, .YouTube, .Iptv, .Anime, .Podcasts, .Radio, .Music, .Comics, .Web, .RSS, .Jellyfin, .Plex, .Audiobooks, .Opds, .Novels, .Vndb, .Drama, .Wallpapers };

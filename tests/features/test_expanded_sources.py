@@ -64,7 +64,7 @@ def test_github_source_catalog():
 def test_public_audio_browse_contract():
     api = (PROJECT_DIR / 'src/services/remote_music_api.zig').read_text()
     html = (PROJECT_DIR / 'web/index.html').read_text()
-    js = (PROJECT_DIR / 'web/js/media.js').read_text()
+    js = ((PROJECT_DIR / 'web/js/media.js').read_text() + (PROJECT_DIR / 'web/js/comics.js').read_text())
     assert 'source > music.SRC_YOUTUBE' in api
     assert 's.attribution_len' in api and 'song.attribution_len' in api
     assert '<option value="5">Openverse</option>' in html
@@ -160,7 +160,7 @@ def test_verified_webcomic_sources():
     assert 'pure.acceptsPageBody(body)' in reader
     assert 'isPublicWebcomicRoute(url)' in browser
     remote = _remote_api()
-    web = (PROJECT_DIR / 'web/js/media.js').read_text()
+    web = ((PROJECT_DIR / 'web/js/media.js').read_text() + (PROJECT_DIR / 'web/js/comics.js').read_text())
     assert 'searchComicsFrom(term, source)' in remote
     assert 'selectedSourceName()' in remote and 'xkcd_installed' in remote and 'smbc_installed' in remote
     assert 'renderComicSources(d)' in web and 'd.sources' in web and 'sourceFilters()' in remote
@@ -177,7 +177,7 @@ def test_western_comic_readers():
     service = (PROJECT_DIR / 'src/services/western_comics.zig').read_text()
     comics = _src('src/services/comics.zig')
     api = (PROJECT_DIR / 'src/services/remote_comics_api.zig').read_text()
-    client = (PROJECT_DIR / 'web/js/media.js').read_text()
+    client = ((PROJECT_DIR / 'web/js/media.js').read_text() + (PROJECT_DIR / 'web/js/comics.js').read_text())
     for source in ('latestcomics', 'ysk', 'xoxo', 'imagecomics', 'globalcomix'):
         assert f'Source.{source}' in comics
         assert f'{source}_installed' in api

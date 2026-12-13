@@ -892,7 +892,7 @@ def test_web_ui_security_boundaries():
     static = _src("src/services/remote_static.zig")
     scripts = "\n".join(_src(f"web/js/{name}") for name in (
         "core.js", "now-playing.js", "search.js", "catalog.js", "playback.js",
-        "integrations.js", "media.js", "discovery.js", "boot.js",
+        "integrations.js", "media.js", "comics.js", "discovery.js", "boot.js",
     ))
     checks = {
         "HttpOnly strict session cookie": all(x in remote for x in
@@ -917,7 +917,7 @@ def test_web_ui_security_boundaries():
 @test("Self-hosted credentials never enter request URLs", "Security")
 def test_self_hosted_credentials_use_post_bodies():
     core = _src("web/js/core.js")
-    media = _src("web/js/media.js") + _src("web/js/drama-vndb.js") + _src("web/js/source-details.js")
+    media = (_src("web/js/media.js") + _src("web/js/comics.js")) + _src("web/js/drama-vndb.js") + _src("web/js/source-details.js")
     discovery = _src("web/js/discovery.js")
     remote = _remote_api()
     checks = {
@@ -946,7 +946,7 @@ def test_self_hosted_credentials_use_post_bodies():
 def test_server_item_details_dialog():
     html = _src("web/index.html")
     css = _src("web/styles/app.css")
-    media = _src("web/js/media.js") + _src("web/js/drama-vndb.js") + _src("web/js/source-details.js")
+    media = (_src("web/js/media.js") + _src("web/js/comics.js")) + _src("web/js/drama-vndb.js") + _src("web/js/source-details.js")
     discovery = _src("web/js/discovery.js")
     plex = _src("src/services/plex.zig")
     plex_api = _src("src/services/remote_plex_api.zig")
@@ -1068,7 +1068,7 @@ def test_suwayomi_server_lifecycle():
 @test("Audiobookshelf and OPDS connections have durable web lifecycle controls", "Web UI")
 def test_reading_server_connection_lifecycle():
     remote = _remote_api()
-    media = _src("web/js/media.js") + _src("web/js/drama-vndb.js") + _src("web/js/source-details.js")
+    media = (_src("web/js/media.js") + _src("web/js/comics.js")) + _src("web/js/drama-vndb.js") + _src("web/js/source-details.js")
     html = _src("web/index.html")
     config = _src("src/core/config.zig")
     checks = {
@@ -1100,7 +1100,7 @@ def test_reading_server_connection_lifecycle():
 @test("Direct-url cards share play-here and queue behavior", "Web UI")
 def test_direct_url_play_and_queue_actions():
     discovery = _src("web/js/discovery.js")
-    media = _src("web/js/media.js") + _src("web/js/drama-vndb.js") + _src("web/js/source-details.js")
+    media = (_src("web/js/media.js") + _src("web/js/comics.js")) + _src("web/js/drama-vndb.js") + _src("web/js/source-details.js")
     remote = _remote_api()
     checks = {
         "AI play dispatch": "dispatchPlay(u, b.dataset.title" in discovery,

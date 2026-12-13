@@ -348,6 +348,25 @@ pub fn gaps(releases: []const Release, chain: []const usize, out: []Gap) []Gap {
     return out[0..n];
 }
 
+/// Whole chapters skipped between reading `current` and its next chapter
+/// `next` (21 → 24 skips 22–23; 21 → 22.5 skips 22; 21 → 21.5 skips none).
+pub fn gapBetween(current: u32, next: u32) ?Gap {
+    if (next <= current) return null;
+    const from = whole(current) + 1;
+    const to_plus = whole(next) + @intFromBool(!isWhole(next));
+    if (to_plus <= from) return null;
+    return .{ .from = from, .to = to_plus - 1 };
+}
+
+test "Browse regression chapter gap between a chapter and the next one read" {
+    try std.testing.expectEqual(@as(?Gap, null), gapBetween(21_000, 22_000));
+    try std.testing.expectEqual(@as(?Gap, null), gapBetween(21_000, 21_500));
+    try std.testing.expectEqual(@as(?Gap, .{ .from = 22, .to = 23 }), gapBetween(21_000, 24_000));
+    try std.testing.expectEqual(@as(?Gap, .{ .from = 22, .to = 22 }), gapBetween(21_000, 22_500));
+    try std.testing.expectEqual(@as(?Gap, .{ .from = 22, .to = 22 }), gapBetween(21_500, 23_000));
+    try std.testing.expectEqual(@as(?Gap, null), gapBetween(5_000, 3_000));
+}
+
 /// Chapters missing in total (summed over `found`).
 pub fn missingCount(found: []const Gap) u32 {
     var total: u32 = 0;

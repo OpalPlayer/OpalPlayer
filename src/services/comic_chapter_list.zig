@@ -185,6 +185,7 @@ fn freeLocked() void {
     published_reads = &.{};
     series_len = 0;
     open_row = null;
+    published_summary = .{};
 }
 
 pub fn clear() void {
@@ -265,6 +266,7 @@ pub fn publish(builder: *Builder, series: []const u8, open: usize) void {
     open_row = open;
     published_ms = io.milliTimestamp();
     setNeighboursLocked();
+    published_summary = computeSummaryLocked();
 }
 
 /// Read state for each of `rows`, from the saved reads of `series`. Rows with
@@ -384,9 +386,17 @@ pub const Summary = struct {
     read: usize = 0,
 };
 
+/// Totals for the published list, kept current by publish and markOpen so the
+/// toolbar can show them every frame without walking the list.
 pub fn summary() Summary {
     mutex.lock();
     defer mutex.unlock();
+    return published_summary;
+}
+
+var published_summary: Summary = .{};
+
+fn computeSummaryLocked() Summary {
     var s: Summary = .{ .total = published_chain.len };
     if (published_rows.len == 0) return s;
     const releases = alloc.alloc(chapters.Release, published_rows.len) catch return s;
@@ -402,6 +412,46 @@ pub fn summary() Summary {
     var gap_buf: [64]chapters.Gap = undefined;
     s.missing = chapters.missingCount(chapters.gaps(releases, published_chain, &gap_buf));
     return s;
+}
+
+pub const EndOfChapter = struct {
+    title: [160]u8 = undefined,
+    title_len: usize = 0,
+    /// The chapter after this one in reading order, when there is one.
+    next_title: [160]u8 = undefined,
+    next_title_len: usize = 0,
+    has_next: bool = false,
+    /// Whole chapters the source skips before the next one.
+    gap: ?chapters.Gap = null,
+
+    pub fn titleSlice(self: *const EndOfChapter) []const u8 {
+        return self.title[0..self.title_len];
+    }
+    pub fn nextTitleSlice(self: *const EndOfChapter) []const u8 {
+        return self.next_title[0..self.next_title_len];
+    }
+};
+
+/// What the end of the open chapter leads to: the next chapter's name and any
+/// chapters this source skips before it. False when `route` is not the open
+/// chapter of the published series.
+pub fn endOfChapter(route: []const u8, out: *EndOfChapter) bool {
+    mutex.lock();
+    defer mutex.unlock();
+    if (!sameSeriesLocked(chapters.splitRoute(route).series)) return false;
+    const open = open_row orelse return false;
+    out.* = .{};
+    out.title_len = copyInto(&out.title, published_rows[open].titleSlice());
+    const number = published_rows[open].number orelse return true;
+    if (published_rows[open].kind != .chapter and published_rows[open].kind != .volume) return true;
+    const releases = alloc.alloc(chapters.Release, published_rows.len) catch return true;
+    defer alloc.free(releases);
+    for (published_rows, releases) |*r, *rel| rel.* = r.release();
+    const next = chapters.neighbor(releases, published_chain, number, true) orelse return true;
+    out.has_next = true;
+    out.next_title_len = copyInto(&out.next_title, published_rows[next].titleSlice());
+    if (published_rows[next].number) |next_number| out.gap = chapters.gapBetween(number, next_number);
+    return true;
 }
 
 /// The chapter to continue the series with: the one read last if it was left
@@ -434,6 +484,7 @@ pub const OpenChapter = struct {
     key_len: usize = 0,
     title: [160]u8 = undefined,
     title_len: usize = 0,
+    number: ?u32 = null,
 
     pub fn seriesSlice(self: *const OpenChapter) []const u8 {
         return self.series[0..self.series_len];
@@ -460,6 +511,7 @@ pub fn openChapter(route: []const u8, out: *OpenChapter) bool {
     @memcpy(out.key[0..row.key_len], row.keySlice());
     out.title_len = row.title_len;
     @memcpy(out.title[0..row.title_len], row.titleSlice());
+    out.number = if (row.kind == .chapter) row.number else null;
     return true;
 }
 
@@ -492,6 +544,7 @@ pub fn markOpen(page: usize, pages: usize) void {
         const same = i == open or (number != null and r.kind == .chapter and r.number == number);
         if (same) o.* = read;
     }
+    published_summary = computeSummaryLocked();
 }
 
 // ── tests ──
@@ -604,6 +657,27 @@ test "Browse regression chapter list marks read chapters and continues after the
     try t.expectEqualStrings("madara:https://x.test/s/", open.seriesSlice());
     try t.expectEqualStrings("/s/ch-2/", open.keySlice());
     try t.expect(!openChapter("madara:https://x.test/other/", &open));
+}
+
+test "Browse regression chapter list end of a chapter names the next one and the chapters skipped" {
+    defer resetForTest();
+    var b: Builder = .{};
+    b.add(.{ .key = "9", .title = "Ch. 9 · Rain", .number = "9" });
+    b.add(.{ .key = "5", .title = "Ch. 5" });
+    b.add(.{ .key = "4", .title = "Ch. 4" });
+    publish(&b, "suwayomi:7", b.pick("5").?);
+    var end: EndOfChapter = .{};
+    try t.expect(endOfChapter("suwayomi:7#ch=5", &end));
+    try t.expectEqualStrings("Ch. 5", end.titleSlice());
+    try t.expect(end.has_next);
+    try t.expectEqualStrings("Ch. 9 · Rain", end.nextTitleSlice());
+    try t.expectEqual(@as(?chapters.Gap, .{ .from = 6, .to = 8 }), end.gap);
+    try t.expect(!endOfChapter("suwayomi:8", &end));
+
+    var again = cached("suwayomi:7").?;
+    publish(&again, "suwayomi:7", again.pick("9").?);
+    try t.expect(endOfChapter("suwayomi:7#ch=9", &end));
+    try t.expect(!end.has_next);
 }
 
 test "Browse regression chapter list titles keep one series name across chapters" {

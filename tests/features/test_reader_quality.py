@@ -159,7 +159,7 @@ def test_web_reader_parity():
     node = shutil.which("node")
     if not node:
         return "skip", "node not installed"
-    media = _src("web/js/media.js")
+    media = (_src("web/js/media.js") + _src("web/js/comics.js"))
     start = media.find("const comicView = ")
     end = media.find("function applyComicView(", start)
     if start < 0 or end < 0:
@@ -216,7 +216,7 @@ def test_reader_never_traps_or_forgets():
     comics = _src("src/services/comics.zig")
     pure = _src("src/services/reader_pure.zig")
     remote = _src("src/services/remote_comics_api.zig")
-    media = _src("web/js/media.js")
+    media = (_src("web/js/media.js") + _src("web/js/comics.js"))
     config = _src("src/core/config.zig")
     store = _src("src/services/library_store.zig")
     issue = comics.split("fn loadComicIssue(", 1)[-1].split("\n}\n", 1)[0]
