@@ -12,6 +12,11 @@ match the tag exactly.
 
 ## Unreleased
 
+- **One place for helper tools.** Settings → Tools lists yt-dlp, Deno, FFmpeg, gallery-dl, Java and Python: whether each was found, its version, and where. Install puts Opal's own verified copy in Opal's folder, and you can point Opal at a copy of your own. Nothing is downloaded until you press Install. See [docs/tools.md](docs/tools.md).
+- **Tools are found when Opal starts from a shortcut.** Clip export, Live TV recording, thumbnails and gallery downloads look in Opal's folder and the usual system folders, not only on `PATH`. The Windows build ships FFmpeg.
+- **Suwayomi starts without setup.** Start server downloads a Java runtime when the computer has none, checks the server download against a pinned SHA-256, and says when the port is taken. New installs keep the manga library in Opal's folder and listen on this computer only. A server you left running starts again with Opal.
+- **YouTube playback uses Deno when it is installed**, the JavaScript runtime yt-dlp recommends.
+
 ## v0.9.10 — 2026-12-06
 
 - **Pages that build their content with JavaScript.** On Apple silicon Macs, Opal ships a built-in Lightpanda renderer, on by default. When a Standard Ebooks or Wuxia novel listing comes back empty, Opal renders the page and reads it again. Turn it off under Settings → Network.

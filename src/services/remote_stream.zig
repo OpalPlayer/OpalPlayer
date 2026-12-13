@@ -313,49 +313,16 @@ fn headerValue(request: []const u8, name: []const u8) ?[]const u8 {
 //   * `veryfast` + CRF 23: this has to keep ahead of playback on a laptop, and
 //     an unwatchably-late perfect encode is worse than a good-enough live one.
 
-/// Where ffmpeg actually is. Resolved once and cached.
+/// Where ffmpeg actually is: an absolute path, or "" when it is not installed.
 ///
 /// A bare "ffmpeg" is not enough: an app launched from Finder inherits a
 /// minimal PATH (/usr/bin:/bin:/usr/sbin:/sbin) with no Homebrew in it, so the
 /// installed Opal.app would report "no ffmpeg" on a machine that plainly has
-/// it. Probe the usual install locations directly, then fall back to PATH for
-/// the dev/CLI case and for distros that put it somewhere else.
-var ffmpeg_checked: bool = false;
-var ffmpeg_path_buf: [128]u8 = std.mem.zeroes([128]u8);
-var ffmpeg_path_len: usize = 0;
-
-const FFMPEG_CANDIDATES = [_][]const u8{
-    "/opt/homebrew/bin/ffmpeg", // Apple Silicon Homebrew
-    "/usr/local/bin/ffmpeg", // Intel Homebrew / manual installs
-    "/opt/local/bin/ffmpeg", // MacPorts
-    "/usr/bin/ffmpeg", // Linux distro packages
-    "/snap/bin/ffmpeg",
-};
-
-/// Absolute path to ffmpeg, or "" when it could not be found.
+/// it. core/tools.zig is the one resolver for every feature: a user-set path,
+/// the copy shipped beside the Windows executable, the usual install locations
+/// (Homebrew, MacPorts, distro packages, snap), then PATH.
 pub fn ffmpegPath() []const u8 {
-    if (ffmpeg_checked) return ffmpeg_path_buf[0..ffmpeg_path_len];
-    ffmpeg_checked = true;
-
-    for (FFMPEG_CANDIDATES) |cand| {
-        _ = io_g.cwdStatFile(cand) catch continue;
-        const n = @min(cand.len, ffmpeg_path_buf.len);
-        @memcpy(ffmpeg_path_buf[0..n], cand[0..n]);
-        ffmpeg_path_len = n;
-        return ffmpeg_path_buf[0..n];
-    }
-
-    // Not in a known location — try PATH resolution as a last resort.
-    var child = io_g.Child.init(&.{ "ffmpeg", "-version" }, alloc);
-    child.stdin_behavior = .Ignore;
-    child.stdout_behavior = .Ignore;
-    child.stderr_behavior = .Ignore;
-    child.spawn() catch return "";
-    _ = child.wait() catch {};
-    const fallback = "ffmpeg";
-    @memcpy(ffmpeg_path_buf[0..fallback.len], fallback);
-    ffmpeg_path_len = fallback.len;
-    return ffmpeg_path_buf[0..fallback.len];
+    return @import("../core/tools.zig").path(.ffmpeg) orelse "";
 }
 
 pub fn haveFfmpeg() bool {

@@ -3511,6 +3511,18 @@ fn buildSupported(b: *std.Build) void {
         }),
     });
     test_step.dependOn(&b.addRunArtifact(test_helper_install_pure).step);
+    // Helper-tool registry (where each tool lives per platform, version
+    // parsing, pinned Java archives) and the embedded Suwayomi rules.
+    inline for (.{ "src/core/tools_pure.zig", "src/services/suwayomi_server_pure.zig" }) |tool_test_path| {
+        const tool_test = addBoundTest(b, .{
+            .root_module = b.createModule(.{
+                .root_source_file = b.path(tool_test_path),
+                .target = target,
+                .optimize = optimize,
+            }),
+        });
+        test_step.dependOn(&b.addRunArtifact(tool_test).step);
+    }
     const test_helper_install = addBoundTest(b, .{
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/core/helper_install.zig"),

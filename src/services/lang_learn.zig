@@ -71,7 +71,7 @@ pub fn startServer() void {
     for (script_paths) |script_path| {
         if (@import("../core/io_global.zig").cwdAccess(script_path, .{})) {
             var child = @import("../core/io_global.zig").Child.init(
-                &.{ "python3", script_path },
+                &.{ @import("../core/pybin.zig").python() orelse "python3", script_path },
                 @import("../core/alloc.zig").allocator,
             );
             child.spawn() catch {
@@ -495,7 +495,7 @@ fn asrWorker() void {
     const start_str = @import("opal-fmt").bufPrintZ(&start_buf, "{d:.1}", .{time_pos}) catch return;
 
     var extract_child = @import("../core/io_global.zig").Child.init(
-        &.{ "ffmpeg", "-y", "-ss", start_str, "-i", media_path, "-t", "5", "-ar", "16000", "-ac", "1", "-f", "wav", wav_path },
+        &.{ @import("../core/tools.zig").command(.ffmpeg), "-y", "-ss", start_str, "-i", media_path, "-t", "5", "-ar", "16000", "-ac", "1", "-f", "wav", wav_path },
         @import("../core/alloc.zig").allocator,
     );
     _ = extract_child.spawnAndWait() catch return;

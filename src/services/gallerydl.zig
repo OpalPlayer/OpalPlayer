@@ -15,6 +15,7 @@ const state = @import("../core/state.zig");
 const logs = @import("../core/logs.zig");
 const io_g = @import("../core/io_global.zig");
 const pure = @import("gallerydl_pure.zig");
+const tools = @import("../core/tools.zig");
 const history = @import("history.zig");
 
 const alloc = @import("../core/alloc.zig").allocator;
@@ -23,66 +24,18 @@ const alloc = @import("../core/alloc.zig").allocator;
 // Binary resolver (mirrors ytdlp.binary())
 // ══════════════════════════════════════════════════════════
 
-const CANDIDATES = [_][]const u8{
-    "/opt/homebrew/bin/gallery-dl",
-    "/usr/local/bin/gallery-dl",
-    "/usr/bin/gallery-dl",
-    // pipx / user installs
-    "/opt/homebrew/bin/gallery-dl.exe",
-};
-
-var resolved_buf: [512]u8 = undefined;
-var resolved_len: usize = 0;
-var resolved_done: bool = false;
-var resolved_found: bool = false;
-
-fn resolve() void {
-    if (resolved_done) return;
-    for (CANDIDATES) |c| {
-        if (io_g.cwdAccess(c, .{})) {
-            @memcpy(resolved_buf[0..c.len], c);
-            resolved_len = c.len;
-            resolved_found = true;
-            resolved_done = true;
-            return;
-        } else |_| {}
-    }
-    var config_buf: [512]u8 = undefined;
-    var private_buf: [1024]u8 = undefined;
-    const config = @import("../core/paths.zig").configDir(&config_buf);
-    for ([_][]const u8{ "tools/gallery-dl/bin/gallery-dl", "tools/gallery-dl/Scripts/gallery-dl.exe", "venv/bin/gallery-dl" }) |relative| {
-        const candidate = std.fmt.bufPrint(&private_buf, "{s}/{s}", .{ config, relative }) catch continue;
-        if (candidate.len >= resolved_buf.len) continue;
-        if (io_g.cwdAccess(candidate, .{})) {
-            @memcpy(resolved_buf[0..candidate.len], candidate);
-            resolved_len = candidate.len;
-            resolved_found = true;
-            resolved_done = true;
-            return;
-        } else |_| {}
-    }
-    // Not at a known absolute path — fall back to a bare PATH lookup, but mark
-    // it "not found" so available() reports the feature inert (the GUI process
-    // PATH usually lacks /opt/homebrew/bin, same caveat as yt-dlp).
-    const fallback = "gallery-dl";
-    @memcpy(resolved_buf[0..fallback.len], fallback);
-    resolved_len = fallback.len;
-    resolved_found = false;
-    resolved_done = true;
-}
-
-/// The gallery-dl executable to spawn (absolute path when found, else the bare
-/// name). Cached after the first call.
+/// The gallery-dl executable to spawn: the resolved absolute path, else the
+/// bare name. core/tools.zig resolves it the same way on every platform: a
+/// user-set path, the copy in Opal's Python environment (Settings › Tools
+/// installs it), the usual system locations, then PATH.
 pub fn binary() []const u8 {
-    resolve();
-    return resolved_buf[0..resolved_len];
+    return tools.command(.gallery_dl);
 }
 
-/// True when a gallery-dl binary was found at a known absolute path. When
-/// false the feature is inert and callers fall through to the existing path.
+/// True when gallery-dl is on this machine. When false the feature is inert
+/// and callers fall through to the existing path.
 pub fn available() bool {
-    resolve();
-    return resolved_found;
+    return tools.path(.gallery_dl) != null;
 }
 
 /// The dispatch gate: use gallery-dl only when the user hasn't disabled it AND

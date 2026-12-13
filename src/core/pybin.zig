@@ -74,8 +74,36 @@ pub fn python() ?[]const u8 {
             break;
         }
     }
+    // No system interpreter: Opal's own environment (Settings › Tools creates
+    // it, as does the browser engine install) still runs the search engines
+    // and the Jackett runner.
+    if (resolved_len == 0) {
+        var managed_buf: [512]u8 = undefined;
+        if (managedPython(&managed_buf)) |managed| {
+            if (works(managed)) {
+                @memcpy(resolved_buf[0..managed.len], managed);
+                resolved_len = managed.len;
+            }
+        }
+    }
     probed.store(true, .release);
+    probing.store(false, .release);
     return if (resolved_len > 0) resolved_buf[0..resolved_len] else null;
+}
+
+/// The interpreter of Opal's Python environment under the config directory.
+pub fn managedPython(buf: []u8) ?[]const u8 {
+    var cfg_buf: [512]u8 = undefined;
+    const cfg = @import("paths.zig").configDir(&cfg_buf);
+    return std.fmt.bufPrint(buf, if (is_windows) "{s}/venv/Scripts/python.exe" else "{s}/venv/bin/python3", .{cfg}) catch null;
+}
+
+/// Look again on the next call when no interpreter was found: one may have
+/// been installed since. A resolved interpreter is kept, so a path a caller
+/// still holds is never rewritten.
+pub fn recheck() void {
+    if (!probed.load(.acquire) or resolved_len > 0) return;
+    probed.store(false, .release);
 }
 
 /// Human-facing reason for the Settings/logs when nothing resolved.

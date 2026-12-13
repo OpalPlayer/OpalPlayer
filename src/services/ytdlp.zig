@@ -96,11 +96,28 @@ pub fn binary() []const u8 {
     return getPath() orelse "yt-dlp";
 }
 
+/// The `--js-runtimes` value: Deno by absolute path when Opal installed it or
+/// the system has it (yt-dlp's recommended runtime, and a desktop-launched app
+/// cannot rely on PATH), else Node.
 pub fn jsRuntime() []const u8 {
+    const S = struct {
+        var mutex: sync.Mutex = .{};
+        var buf: [704]u8 = undefined;
+        var len: usize = 0;
+    };
+    if (@import("../core/tools.zig").path(.deno)) |deno| {
+        S.mutex.lock();
+        defer S.mutex.unlock();
+        // Rewritten only when the path changes, so a slice a caller holds stays valid.
+        if (S.len > 5 and std.mem.eql(u8, S.buf[5..S.len], deno)) return S.buf[0..S.len];
+        if (std.fmt.bufPrint(&S.buf, "deno:{s}", .{deno})) |value| {
+            S.len = value.len;
+            return value;
+        } else |_| {}
+    }
     if (comptime builtin.os.tag == .macos) {
-        for ([_][]const u8{ "deno:/opt/homebrew/bin/deno", "deno:/usr/local/bin/deno", "node:/opt/homebrew/bin/node", "node:/usr/local/bin/node" }) |runtime| {
-            const path = runtime[5..];
-            if (io.cwdAccess(path, .{})) return runtime else |_| {}
+        for ([_][]const u8{ "node:/opt/homebrew/bin/node", "node:/usr/local/bin/node" }) |runtime| {
+            if (io.cwdAccess(runtime[5..], .{})) return runtime else |_| {}
         }
     }
     return "node"; // yt-dlp also enables Deno on PATH by default.

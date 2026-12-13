@@ -19,7 +19,10 @@ pub fn tickEarly() void {
     // Queue producers include playlist/AI/remote worker threads. Drain their
     // bounded commands here so live queue and player state stay UI-thread-owned.
     @import("services/queue.zig").drainUi();
-    if (!mobile and state.app.config_loaded.load(.acquire)) @import("services/jackett_server.zig").tick();
+    if (!mobile and state.app.config_loaded.load(.acquire)) {
+        @import("services/jackett_server.zig").tick();
+        @import("services/suwayomi_server.zig").tick();
+    }
     @import("services/resolver.zig").drainRemoteAction();
     @import("services/search.zig").updateGalleryRoute();
     @import("services/youtube.zig").updatePreviewRoute();

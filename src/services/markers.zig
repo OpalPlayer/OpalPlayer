@@ -383,10 +383,8 @@ fn resultSegs(r: mm.Result, out: *[2]policy.Seg) usize {
 // ── Audio extraction + fingerprints ────────────────────────────────────────
 
 fn ffprobePath(ffmpeg: []const u8, buf: []u8) []const u8 {
-    if (std.mem.endsWith(u8, ffmpeg, "ffmpeg")) {
-        return std.fmt.bufPrint(buf, "{s}ffprobe", .{ffmpeg[0 .. ffmpeg.len - "ffmpeg".len]}) catch "ffprobe";
-    }
-    return "ffprobe";
+    // Beside ffmpeg, keeping a Windows ".exe".
+    return @import("../core/tools_pure.zig").sibling(ffmpeg, "ffprobe", buf) orelse "ffprobe";
 }
 
 pub fn probeDuration(ffmpeg: []const u8, path: []const u8) f64 {

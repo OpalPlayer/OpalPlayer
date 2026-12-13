@@ -82,7 +82,7 @@ pub fn startGeneration(thumb: *ThumbnailState, file_path: []const u8, duration_s
     const fps_str = @import("opal-fmt").bufPrintZ(&fps_buf, "fps=1/{d},scale={d}:-1", .{ thumb_interval, thumb_width }) catch return;
 
     const argv = [_][]const u8{
-        "ffmpeg",
+        @import("../core/tools.zig").command(.ffmpeg),
         "-y",
         "-i",
         thumb.source_path_buf[0..copy_len],
