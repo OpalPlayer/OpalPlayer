@@ -89,6 +89,13 @@ test "Native Browse comic reader toolbar stays on one row and keeps navigation r
     const route = "mangadex:801513ba-a712-498c-8f57-cae55b38cc92";
     @memcpy(comic.url_buf[0..route.len], route);
     comic.url_len = route.len;
+    // The series' chapter list, as the MangaDex loader publishes it.
+    const chapter_list = @import("../../services/comic_chapter_list.zig");
+    var list: chapter_list.Builder = .{};
+    list.add(.{ .key = "c1", .title = "Ch. 1", .number = "1" });
+    list.add(.{ .key = "c2", .title = "Ch. 2", .number = "2" });
+    chapter_list.publish(&list, route, 0);
+    defer chapter_list.clear();
     comic.prev_url_len = 1;
     comic.next_url_len = 1;
     comic.page_count = 34;
