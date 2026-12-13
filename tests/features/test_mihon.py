@@ -115,7 +115,8 @@ def test_mihon():
             and "srv.startEmbedded()" in _src("src/services/plugins.zig")
             and "srv.stopEmbedded()" in _src("src/services/plugins.zig"),
         "killed on app shutdown": "suwayomi_server.zig" in _src("src/main.zig")
-            and ".stopEmbedded()" in _src("src/main.zig"),
+            and 'suwayomi_server.zig").shutdown()' in _src("src/main.zig")
+            and "pub fn shutdown() void {\n    killLaunched();" in _src("src/services/suwayomi_server.zig"),
         # Content bridge: an installed extension's source can be browsed — the
         # panel writes suwayomi/source + selects the Suwayomi source in Comics.
         "browse bridge in comics": "pub fn browseSuwayomiSource(" in comics

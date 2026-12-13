@@ -43,6 +43,7 @@ EXEMPT = {
     "src/services/voice_setup.zig": _ONE_SHOT + " (pinned sherpa-onnx models)",
     "src/services/scripts.zig": _ONE_SHOT + " (pinned mpv scripts)",
     "src/services/ytdlp.zig": _ONE_SHOT + " (yt-dlp binary update + checksum)",
+    "src/services/tool_install.zig": _ONE_SHOT + " (Deno and Java releases pinned by SHA-256, on Install)",
     "src/services/updater.zig": "one release check per launch or click, then the chosen asset download",
     "src/services/wallpaper_desktop.zig": _ONE_SHOT + " (the wallpaper the user picked)",
     "src/services/remote_stream.zig": "artwork proxy for the web UI; concurrency is bounded by core/poster.zig slots",

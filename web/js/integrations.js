@@ -357,8 +357,7 @@ async function loadTools() {
     else text += t.can_install ? 'not installed (' + t.install_size + ')' : (t.hint || 'not installed');
     if (t.install === 'failed' && t.message) text += ' — ' + t.message;
     label.textContent = text;
-    label.title = t.purpose + (t.path ? '
-' + t.path : '');
+    label.title = t.purpose + (t.path ? '\n' + t.path : '');
     row.append(label);
     if (t.state === 'installing' || t.state === 'checking') waiting = true;
     if (t.can_install && (t.state === 'missing' || t.state === 'unusable')) {
