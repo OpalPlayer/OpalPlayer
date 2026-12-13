@@ -21,7 +21,7 @@ pub fn render() void {
     var name_buf: [256]u8 = undefined;
     const name = core.openSeriesName(&name_buf);
     if (name.len == 0) return;
-    comic_info.ensure(name);
+    comic_info.ensure(name, info_pure.mangaRoute(state.app.comic.url_buf[0..state.app.comic.url_len]));
     const status = comic_info.snapshot(name, &info);
     if (status != .found and status != .loading) return;
 
@@ -36,7 +36,7 @@ pub fn render() void {
     defer box.deinit();
     const small = dvui.themeGet().font_body.withSize(theme.font_size.small);
     if (status == .loading) {
-        _ = dvui.label(@src(), "Looking up this series on AniList…", .{}, .{ .font = small, .color_text = .{ .color = theme.colors.text_tertiary } });
+        _ = dvui.label(@src(), "Looking up this series…", .{}, .{ .font = small, .color_text = .{ .color = theme.colors.text_tertiary } });
         return;
     }
 
@@ -54,10 +54,14 @@ pub fn render() void {
             parts += 1;
         }
         if (info.chapters) |c| {
-            w.print("{s}{d} chapters", .{ if (parts > 0) " · " else "", c }) catch {};
+            w.print("{s}{d} {s}", .{ if (parts > 0) " · " else "", c, info.provider.unit() }) catch {};
             parts += 1;
         }
-        if (info.score) |s| w.print("{s}{d}% on AniList", .{ if (parts > 0) " · " else "", s }) catch {};
+        if (info.publisher_len > 0) {
+            w.print("{s}{s}", .{ if (parts > 0) " · " else "", safeUtf8(info.publisherSlice()) }) catch {};
+            parts += 1;
+        }
+        if (info.score) |s| w.print("{s}{d}% on {s}", .{ if (parts > 0) " · " else "", s, info.provider.label() }) catch {};
         if (w.end > 0) _ = dvui.label(@src(), "{s}", .{meta_buf[0..w.end]}, .{ .font = small, .color_text = .{ .color = theme.colors.text_secondary } });
     }
     if (core.openSeriesSummary()) |summary| {

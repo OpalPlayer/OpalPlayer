@@ -23,6 +23,7 @@ const comic_handoff = @import("comic_handoff_pure.zig");
 const narration = @import("comic_narration.zig");
 const chapters = @import("comic_chapters_pure.zig");
 const chapter_list = @import("comic_chapter_list.zig");
+const prefetch = @import("comic_prefetch.zig");
 const comic_library = @import("comic_library.zig");
 const mangadex_source = @import("comic_sources/mangadex.zig");
 const heancms_source = @import("comic_sources/heancms.zig");
@@ -1345,6 +1346,13 @@ fn downloadPages(gen: u32) void {
     if (cm.dl_gen.load(.acquire) != gen or workers.isQuitting()) return;
     if (reader_pure.retryPassWorthwhile(cm.dl_progress.load(.acquire), cm.page_count)) downloadPass(gen);
     markMissingPages(gen);
+    // Every page is here: fetch the next chapter's while this one is read.
+    if (cm.dl_gen.load(.acquire) == gen and cm.page_count > 0 and cm.dl_progress.load(.acquire) >= cm.page_count) {
+        var next_buf: [512]u8 = undefined;
+        const n = @min(cm.next_url_len, cm.next_url.len, next_buf.len);
+        @memcpy(next_buf[0..n], cm.next_url[0..n]);
+        if (n > 0) prefetch.start(next_buf[0..n]);
+    }
 }
 
 /// Fetch one page again after it was reported missing (the reader's Retry).
@@ -1373,36 +1381,41 @@ fn markPageMissing(pg: usize, gen: u32) void {
     if (gen == state.app.comic.dl_gen.load(.acquire)) page_missing[pg] = true;
 }
 
+/// Download the chapter's pages with a pool of PAGE_WORKERS threads, each
+/// taking the next page in reading order as soon as it is free, so one slow
+/// page never holds up the ones after it.
 fn downloadPass(gen: u32) void {
-    // Download comic page images in PARALLEL — 8 concurrent threads
-    const BATCH = 8;
-    var threads: [BATCH]?std.Thread = @as([BATCH]?std.Thread, @splat(null));
-    var page_idx: usize = 0;
+    var next = std.atomic.Value(usize).init(0);
+    var threads: [pure.PAGE_WORKERS]?std.Thread = @splat(null);
+    for (&threads) |*t| t.* = workers.spawnLegacy(pageWorker, .{ &next, gen }) catch null;
+    var any = false;
+    for (threads) |t| if (t != null) {
+        any = true;
+    };
+    // No thread could start: download here, one page at a time.
+    if (!any) pageWorker(&next, gen);
+    for (&threads) |*t| if (t.*) |th| {
+        th.join();
+        t.* = null;
+    };
+}
 
-    while (page_idx < state.app.comic.page_count) {
-        // Superseded by a newer comic load → stop spawning work for this one.
-        if (state.app.comic.dl_gen.load(.acquire) != gen) return;
-        var active: usize = 0;
-
-        // Spawn batch of download threads
-        while (active < BATCH and page_idx < state.app.comic.page_count) {
-            if (state.app.comic.page_pixels[page_idx] != null or
-                state.app.comic.page_url_lens[page_idx] == 0)
-            {
-                page_idx += 1;
-                continue;
-            }
-            threads[active] = @import("../core/workers.zig").spawnLegacy(downloadSinglePage, .{ page_idx, gen }) catch null;
-            active += 1;
-            page_idx += 1;
-        }
-
-        // Wait for all threads in this batch
-        for (0..active) |t| {
-            if (threads[t]) |th| th.join();
-            threads[t] = null;
-        }
+fn pageWorker(next: *std.atomic.Value(usize), gen: u32) void {
+    while (true) {
+        if (state.app.comic.dl_gen.load(.acquire) != gen or workers.isQuitting()) return;
+        const i = next.fetchAdd(1, .acq_rel);
+        if (i >= state.app.comic.page_count) return;
+        if (state.app.comic.page_pixels[i] != null or state.app.comic.page_url_lens[i] == 0) continue;
+        downloadSinglePage(i, gen);
     }
+}
+
+/// Wait for a page request's turn on its host (pure.pageRate).
+pub fn throttlePage(url: []const u8) void {
+    const rate = pure.pageRate(url) orelse return;
+    var key_buf: [48]u8 = undefined;
+    const key = pure.pageRateKey(url, &key_buf) orelse return;
+    @import("../core/rate_limit.zig").acquire(key, rate);
 }
 
 fn downloadSinglePage(i: usize, gen: u32) void {
@@ -1450,10 +1463,22 @@ fn downloadSinglePage(i: usize, gen: u32) void {
     }
     const accept_hdr = [_]@import("reliable_fetch.zig").Header{.{ .name = "Accept", .value = "image/avif,image/webp,image/png,image/jpeg,*/*" }};
 
+    // The next chapter's pages may already be here (comic_prefetch).
+    if (prefetch.take(state.app.comic.url_buf[0..state.app.comic.url_len], i, state.app.comic.page_count)) |ready| {
+        if (state.app.comic.dl_gen.load(.acquire) != gen or workers.isQuitting()) {
+            alloc.free(ready);
+            return;
+        }
+        state.app.comic.page_pixels[i] = ready;
+        _ = state.app.comic.dl_progress.fetchAdd(1, .acq_rel);
+        state.wakeUi();
+        return;
+    }
+
     const max_img = 5 * 1024 * 1024;
     const tmp_buf = alloc.alloc(u8, max_img) catch return;
     defer alloc.free(tmp_buf);
-    @import("../core/rate_limit.zig").acquireUrl(url, 2.0);
+    throttlePage(url);
     const fetch = @import("reliable_fetch.zig");
     const opts: fetch.Opts = .{
         .user_agent = ua,
@@ -1469,7 +1494,7 @@ fn downloadSinglePage(i: usize, gen: u32) void {
         mangadex_source.manga_dex_saver_gen.load(.acquire) == gen and mangadex_source.manga_dex_saver_lens[i] > 0)
     {
         const saver_url = mangadex_source.manga_dex_saver_urls[i][0..mangadex_source.manga_dex_saver_lens[i]];
-        @import("../core/rate_limit.zig").acquireUrl(saver_url, 2.0);
+        throttlePage(saver_url);
         body = fetch.fetch(saver_url, tmp_buf, opts) orelse return;
     }
 

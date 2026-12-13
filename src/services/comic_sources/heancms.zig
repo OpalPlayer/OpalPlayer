@@ -199,6 +199,32 @@ fn addIkenChapters(list: *chapter_list.Builder, json: []const u8) ?usize {
 ///      chapter list, published to the shared list (drawer, next/previous by
 ///      number, read marks); kept for stepping chapter to chapter
 ///   3. /api/chapter?postId={id}&chapterId={cid}        → images[].url
+/// An Iken (HeanCms) series' chapter list alone (the Reading shelf's refresh).
+pub fn fetchList(slug: []const u8, list: *chapter_list.Builder) bool {
+    var api_buf: [256]u8 = undefined;
+    const api = heancmsApiHost(&api_buf) orelse return false;
+    var url_buf: [512]u8 = undefined;
+    const buf = alloc.alloc(u8, 512 * 1024) catch return false;
+    defer alloc.free(buf);
+    const post_url = heancms.buildIkenPostUrl(&url_buf, api, slug) orelse return false;
+    var n = core.fetchUrl(post_url, buf);
+    if (n == 0 or workers.isQuitting() or !heancms.isIkenPost(buf[0..n])) return false;
+    const series = heancms.parseIkenDetail(buf[0..n]) orelse return false;
+    var id_buf: [24]u8 = undefined;
+    if (series.id.len > id_buf.len) return false;
+    @memcpy(id_buf[0..series.id.len], series.id);
+    const post_id = id_buf[0..series.id.len];
+    var skip: usize = 0;
+    while (true) {
+        const chap_url = heancms.buildIkenChapterListPageUrl(&url_buf, api, post_id, skip) orelse return false;
+        n = core.fetchUrl(chap_url, buf);
+        if (n == 0 or workers.isQuitting()) return false;
+        const count = addIkenChapters(list, buf[0..n]) orelse return false;
+        skip = heancms.ikenNextSkip(skip, count, heancms.ikenTotalChapterCount(buf[0..n]), false) orelse break;
+    }
+    return list.rows.items.len > 0;
+}
+
 fn loadIkenPages(api: []const u8, cdn: []const u8, slug: []const u8, chapter_id: ?[]const u8, failure: *core.LoadFailure) ?bool {
     var url_buf: [512]u8 = undefined;
     const buf = alloc.alloc(u8, 512 * 1024) catch return false;

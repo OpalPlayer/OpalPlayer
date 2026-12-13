@@ -1,7 +1,7 @@
 //! The Reading shelf: series read recently (comic_library), and a background
 //! refresh of their chapter lists so new chapters show without opening each
-//! series. MangaDex and Suwayomi lists can be fetched on their own; other
-//! sources update when a chapter of the series is opened.
+//! series. MangaDex, Suwayomi, Madara, MangaThemesia and HeanCms (Iken) lists
+//! are fetched on their own; other sources update when the series is opened.
 const std = @import("std");
 const alloc = @import("../core/alloc.zig").allocator;
 const io = @import("../core/io_global.zig");
@@ -12,6 +12,11 @@ const pure = @import("comics_pure.zig");
 const suwayomi = @import("manga_suwayomi_pure.zig");
 const mangadex_source = @import("comic_sources/mangadex.zig");
 const suwayomi_source = @import("comic_sources/suwayomi.zig");
+const wp_manga_source = @import("comic_sources/wp_manga.zig");
+const heancms_source = @import("comic_sources/heancms.zig");
+const madara = @import("manga_madara_pure.zig");
+const mt = @import("manga_themesia_pure.zig");
+const heancms = @import("manga_heancms_pure.zig");
 
 /// Series the shelf shows.
 pub const SHELF_MAX = 24;
@@ -27,7 +32,9 @@ var last_auto_ms: i64 = 0;
 
 /// The series' source can list its chapters without opening one.
 pub fn refreshable(route: []const u8) bool {
-    return pure.mangaIdFromRoute(route) != null or suwayomi.mangaIdFromRoute(route) != null;
+    return pure.mangaIdFromRoute(route) != null or suwayomi.mangaIdFromRoute(route) != null or
+        madara.mangaUrlFromRoute(route) != null or std.mem.startsWith(u8, route, mt.SCHEME) or
+        heancms.slugFromRoute(route) != null;
 }
 
 pub fn refreshing() bool {
@@ -72,6 +79,12 @@ fn refreshWorker(force: bool) void {
             mangadex_source.fetchList(id, &list)
         else if (suwayomi.mangaIdFromRoute(route)) |id|
             suwayomi_source.fetchList(id, &list)
+        else if (madara.mangaUrlFromRoute(route)) |manga_url|
+            wp_manga_source.fetchMadaraList(manga_url, &list)
+        else if (std.mem.startsWith(u8, route, mt.SCHEME))
+            wp_manga_source.fetchThemesiaList(route[mt.SCHEME.len..], &list)
+        else if (heancms.slugFromRoute(route)) |slug|
+            heancms_source.fetchList(slug, &list)
         else
             false;
         if (!ok) {
@@ -108,6 +121,6 @@ test "Comic shelf: the caption says where the reading stands" {
 test "Comic shelf: only sources that list chapters on their own refresh" {
     try std.testing.expect(refreshable("mangadex:a96676e5-8ae2-425e-b549-7f15dd34a6d8"));
     try std.testing.expect(refreshable("suwayomi:42"));
-    try std.testing.expect(!refreshable("madara:https://x.test/manga/s/"));
+    try std.testing.expect(refreshable("madara:https://x.test/manga/s/"));
     try std.testing.expect(!refreshable("https://readallcomics.example/series"));
 }

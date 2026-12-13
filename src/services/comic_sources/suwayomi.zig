@@ -156,6 +156,31 @@ fn collectChapters(base: []const u8, manga_id: []const u8, list: *chapter_list.B
     return true;
 }
 
+/// A chapter's page image URLs, in reading order, for preloading the next
+/// chapter (comic_prefetch). Returns how many of `urls` were filled.
+pub fn chapterPageUrls(manga_id: []const u8, chapter_index: []const u8, urls: [][512]u8, lens: []usize) usize {
+    var base_buf: [256]u8 = undefined;
+    const base_raw = suwayomiBase() orelse return 0;
+    const bn = @min(base_raw.len, base_buf.len);
+    @memcpy(base_buf[0..bn], base_raw[0..bn]);
+    const base = base_buf[0..bn];
+    var cm_url_buf: [320]u8 = undefined;
+    const cm_url = suwayomi.buildChapterUrl(&cm_url_buf, base, manga_id, chapter_index) orelse return 0;
+    const cm_buf = alloc.alloc(u8, 64 * 1024) catch return 0;
+    defer alloc.free(cm_buf);
+    const cm_n = core.fetchUrl(cm_url, cm_buf);
+    if (cm_n == 0 or workers.isQuitting()) return 0;
+    const pages = suwayomi.pageCount(cm_buf[0..cm_n]);
+    var count: usize = 0;
+    var p: u32 = 0;
+    while (p < pages and count < urls.len) : (p += 1) {
+        const url = suwayomi.buildPageUrl(&urls[count], base, manga_id, chapter_index, p) orelse continue;
+        lens[count] = url.len;
+        count += 1;
+    }
+    return count;
+}
+
 /// The series' chapter list alone (the Reading shelf's refresh).
 pub fn fetchList(manga_id: []const u8, list: *chapter_list.Builder) bool {
     var base_buf: [256]u8 = undefined;

@@ -28,6 +28,7 @@ test "Browse regression modules" {
     _ = @import("services/comic_library.zig");
     _ = @import("services/comic_shelf.zig");
     _ = @import("services/comic_info_pure.zig");
+    _ = @import("services/comic_prefetch.zig");
     _ = @import("services/comic_sources/expanded.zig");
     _ = @import("services/comic_sources/heancms.zig");
     _ = @import("services/comic_sources/mangadex.zig");
@@ -1089,6 +1090,7 @@ pub fn appDeinit() void {
     @import("ui/anime_images.zig").deinit();
     @import("ui/home.zig").deinitLibraryArt();
     @import("ui/comics/reading_shelf.zig").deinitArt();
+    @import("services/comic_prefetch.zig").clear();
     @import("ui/home_calendar.zig").deinit();
     @import("ui/podcasts_ui.zig").deinitPosters();
     @import("services/tv_library.zig").deinitPosters();

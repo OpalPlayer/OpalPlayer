@@ -64,6 +64,28 @@ fn collectFeedRows(manga_id: []const u8, list: *chapter_list.Builder) ?bool {
     return list.len() > 0;
 }
 
+/// A chapter's page image URLs, in reading order, for preloading the next
+/// chapter (comic_prefetch). Returns how many of `urls` were filled.
+pub fn chapterPageUrls(chap_id: []const u8, urls: [][512]u8, lens: []usize) usize {
+    var ah_url_buf: [160]u8 = undefined;
+    const ah_url = pure.buildAtHomeUrl(&ah_url_buf, chap_id) orelse return 0;
+    const ah_buf = alloc.alloc(u8, 128 * 1024) catch return 0;
+    defer alloc.free(ah_buf);
+    const ah_n = core.fetchUrl(ah_url, ah_buf);
+    if (ah_n == 0 or workers.isQuitting()) return 0;
+    var base_buf: [256]u8 = undefined;
+    const at_home = pure.parseAtHome(ah_buf[0..ah_n], &base_buf) orelse return 0;
+    var count: usize = 0;
+    var it = pure.StrIter{ .buf = at_home.files };
+    while (it.next()) |file| {
+        if (count >= urls.len) break;
+        const url = pure.buildPageUrl(&urls[count], at_home.base_url, at_home.hash, file) orelse continue;
+        lens[count] = url.len;
+        count += 1;
+    }
+    return count;
+}
+
 /// The series' chapter list alone (the Reading shelf's refresh). False when
 /// the feed could not be read or lists nothing MangaDex hosts.
 pub fn fetchList(manga_id: []const u8, list: *chapter_list.Builder) bool {

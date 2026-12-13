@@ -151,7 +151,7 @@ function renderComicChapters(d){
   if (about) about.onclick = () => toggleComicAbout(about);
 }
 
-// "About this series" (AniList), the same block as the desktop drawer's.
+// "About this series" (AniList, or ComicVine with a key), as the desktop drawer's.
 async function toggleComicAbout(button){
   let panel = $('cx-about');
   if (panel && !panel.hidden) { panel.hidden = true; button.setAttribute('aria-expanded', 'false'); return; }
@@ -165,7 +165,7 @@ async function toggleComicAbout(button){
   panel.hidden = false;
   button.setAttribute('aria-expanded', 'true');
   const generation = comicGeneration;
-  panel.textContent = 'Looking up this series on AniList…';
+  panel.textContent = 'Looking up this series…';
   for (let tries = 0; tries < 20; tries++) {
     let d;
     try { d = await api('/comics/info'); } catch { break; }
@@ -174,11 +174,11 @@ async function toggleComicAbout(button){
     renderComicAbout(panel, d);
     return;
   }
-  panel.textContent = 'Could not reach AniList. Try again later.';
+  panel.textContent = 'Could not look up this series. Try again later.';
 }
 function renderComicAbout(panel, d){
-  if (d.status !== 'found') { panel.textContent = 'AniList has no series by this name.'; return; }
-  const meta = [d.series_status, d.year, d.chapters ? `${d.chapters} chapters` : '', d.score ? `${d.score}% on AniList` : ''].filter(Boolean).join(' · ');
+  if (d.status !== 'found') { panel.textContent = 'No series by this name was found.'; return; }
+  const meta = [d.series_status, d.year, d.chapters ? `${d.chapters} ${d.unit || 'chapters'}` : '', d.publisher, d.score ? `${d.score}% on ${d.provider || 'AniList'}` : ''].filter(Boolean).join(' · ');
   const row = (heading, rows, withRelation) => rows && rows.length ? `<h4>${esc(heading)}</h4><div class="cx-about-row">${rows.map((r, i) =>
     `<button class="more" data-about-${withRelation ? 'related' : 'recommended'}="${i}">${esc(`${withRelation ? `${r.relation}${r.anime ? ' (anime)' : ''}: ` : ''}${r.title}${!withRelation && r.anime ? ' (anime)' : ''}`)}</button>`).join('')}</div>` : '';
   panel.innerHTML = `<h3>${esc(d.title)}</h3>${meta ? `<p class="cx-about-meta">${esc(meta)}</p>` : ''}
