@@ -7,6 +7,7 @@ web reader gets the same chapter list as the desktop drawer; stepping on does
 not fetch the series list again; each chapter keeps its own reading position.
 The profile is isolated; nothing is read from or written to the user's Opal."""
 import argparse
+import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -44,6 +45,28 @@ class Fixture(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
 
+    def do_POST(self):
+        # AniList stand-in: the series asked about, finished at 6 chapters.
+        if urlsplit(self.path).path != '/graphql':
+            self.send_error(404)
+            return
+        asked = json.loads(self.rfile.read(int(self.headers.get('Content-Length', '0'))))['variables']['s']
+        self.server.anilist_requests += 1
+        media = {
+            'siteUrl': 'https://anilist.co/manga/7', 'title': {'romaji': asked, 'english': None}, 'synonyms': [],
+            'description': 'A band forms.<br><br>Then it <i>plays</i> &amp; tours.', 'genres': ['Drama', 'Music'],
+            'status': 'FINISHED', 'chapters': 6, 'volumes': 1, 'averageScore': 81, 'startDate': {'year': 2001},
+            'relations': {'edges': [{'relationType': 'ADAPTATION', 'node': {'type': 'ANIME', 'title': {'romaji': 'The Anime', 'english': None}}},
+                                    {'relationType': 'SEQUEL', 'node': {'type': 'MANGA', 'title': {'romaji': 'The Sequel', 'english': None}}}]},
+            'recommendations': {'nodes': [{'mediaRecommendation': {'type': 'MANGA', 'title': {'romaji': 'Another Band', 'english': None}}}]},
+        }
+        body = json.dumps({'data': {'Media': media}}).encode()
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def do_GET(self):
         path = urlsplit(self.path).path
         prefix = f'/api/v1/manga/{MANGA}/'
@@ -74,6 +97,7 @@ class ChapterNavigation(unittest.TestCase):
         self.fixture.list_requests = 0
         # Per test, so one can add a chapter as a source would.
         self.fixture.chapters = [dict(c) for c in CHAPTERS]
+        self.fixture.anilist_requests = 0
         threading.Thread(target=self.fixture.serve_forever, daemon=True).start()
         self.addCleanup(self.fixture.server_close)
         self.addCleanup(self.fixture.shutdown)
@@ -83,6 +107,9 @@ class ChapterNavigation(unittest.TestCase):
         sources = profile / 'plugins' / 'sources'
         sources.mkdir(parents=True)
         base = f'http://127.0.0.1:{self.fixture.server_port}'
+        # "About this series" asks the fixture, not AniList.
+        os.environ['OPAL_ANILIST_URL'] = base + '/graphql'
+        self.addCleanup(os.environ.pop, 'OPAL_ANILIST_URL', None)
         (sources / 'suwayomi.json').write_text(json.dumps({'base': base, 'source': '1', '_v': '1.0.0'}))
         with live.database(profile / 'opal.db') as db:
             db.execute("CREATE TABLE config(key TEXT PRIMARY KEY,value TEXT NOT NULL DEFAULT '')")
@@ -247,6 +274,27 @@ class ChapterNavigation(unittest.TestCase):
         self.assertEqual(self.open(series + '#ch=3')['series']['find_chapter'], 3)
         self.assertEqual(self.open(series + '#ch=4')['series']['find_chapter'], 5)
         self.assertNotIn('find_chapter', self.open(series)['series'])
+
+    def test_about_this_series_comes_from_anilist_and_compares_chapter_counts(self):
+        series = f'suwayomi:{MANGA}'
+        # Opened from a card: its title names the series.
+        self.api('comics/load?' + urlencode({'url': series, 'title': 'Beck'}))
+        opened = self.until('comics', lambda d: d['url'] == series and not d['loading'] and d['downloaded'] == d['pages'] > 0)
+        self.assertEqual(opened['title'], 'Beck · Chapter 1')
+        about = self.until('comics/info', lambda d: d['status'] != 'loading')
+        self.assertEqual(about['status'], 'found')
+        self.assertEqual((about['series_status'], about['year'], about['chapters'], about['score']), ('Completed', 2001, 6, 81))
+        self.assertEqual(about['genres'], 'Drama, Music')
+        self.assertEqual(about['synopsis'], 'A band forms.\n\nThen it plays & tours.')
+        # The source lists 4 of the series' 6 chapters.
+        self.assertEqual(about['coverage'], 'AniList lists 6 chapters; this source has 4.')
+        self.assertEqual([(r['relation'], r['title'], r['anime']) for r in about['related']],
+                         [('Adaptation', 'The Anime', True), ('Sequel', 'The Sequel', False)])
+        self.assertEqual([r['title'] for r in about['recommended']], ['Another Band'])
+        # Asked once per series: the next chapter reuses it.
+        self.open(series + '#ch=2')
+        self.assertEqual(self.api('comics/info')['status'], 'found')
+        self.assertEqual(self.fixture.anilist_requests, 1)
 
     def test_a_chapter_the_list_no_longer_has_fetches_the_list_again(self):
         series = f'suwayomi:{MANGA}'

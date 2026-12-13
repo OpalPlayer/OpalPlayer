@@ -677,6 +677,19 @@ test('comic chapter end offers the skipped or newer chapter on other sources', (
   assert.doesNotMatch(f.$('cx-end').innerHTML, /data-comic-end-find/);
 });
 
+test('comic About panel shows AniList facts, coverage and related titles', () => {
+  const f = fixture('media.js');
+  f.run(`globalThis.aboutPanel = document.createElement('section')`);
+  f.run(`renderComicAbout(aboutPanel, {status:'found', title:'Beck', series_status:'Completed', year:1999, chapters:103, score:84, genres:'Drama, Music', synopsis:'A band forms.', coverage:'AniList lists 103 chapters; this source has 3.', related:[{relation:'Adaptation', title:'Beck', anime:true}], recommended:[{relation:'', title:'Solanin', anime:false}]})`);
+  const html = f.run('aboutPanel.innerHTML');
+  assert.match(html, /Completed · 1999 · 103 chapters · 84% on AniList/);
+  assert.match(html, /AniList lists 103 chapters; this source has 3\./);
+  assert.match(html, /Adaptation \(anime\): Beck/);
+  assert.match(html, /data-about-recommended="0">Solanin/);
+  f.run(`renderComicAbout(aboutPanel, {status:'not_found'})`);
+  assert.match(f.run('aboutPanel.textContent'), /no series by this name/);
+});
+
 test('radio responses cannot overwrite a newer search generation', async () => {
   const f = fixture('media.js', 'discovery.js');
   const first = f.run('loadRadio()');

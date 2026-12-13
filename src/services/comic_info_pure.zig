@@ -1,0 +1,402 @@
+//! What AniList knows about a manga series: the request, and the answer read
+//! into fixed buffers for the reader's "About this series" block. Pure: no
+//! I/O, testable on any target.
+const std = @import("std");
+
+pub const MAX_RELATED = 8;
+pub const MAX_RECOMMENDED = 6;
+
+pub const Related = struct {
+    /// "Sequel", "Prequel", "Side story", "Adaptation", ...
+    relation: [32]u8 = undefined,
+    relation_len: usize = 0,
+    title: [160]u8 = undefined,
+    title_len: usize = 0,
+    /// An anime (or other non-reading media) rather than a manga or novel.
+    anime: bool = false,
+
+    pub fn relationSlice(self: *const Related) []const u8 {
+        return self.relation[0..self.relation_len];
+    }
+    pub fn titleSlice(self: *const Related) []const u8 {
+        return self.title[0..self.title_len];
+    }
+};
+
+pub const Info = struct {
+    title: [256]u8 = undefined,
+    title_len: usize = 0,
+    synopsis: [2048]u8 = undefined,
+    synopsis_len: usize = 0,
+    /// "Action, Drama, Music"
+    genres: [192]u8 = undefined,
+    genres_len: usize = 0,
+    /// "Completed", "Ongoing", "On hiatus", "Cancelled", "Not yet published"
+    status: []const u8 = "",
+    year: ?u16 = null,
+    /// Average score out of 100.
+    score: ?u8 = null,
+    /// Chapters and volumes, known once a series has finished.
+    chapters: ?u32 = null,
+    volumes: ?u32 = null,
+    url: [128]u8 = undefined,
+    url_len: usize = 0,
+    related: [MAX_RELATED]Related = undefined,
+    related_len: usize = 0,
+    recommended: [MAX_RECOMMENDED]Related = undefined,
+    recommended_len: usize = 0,
+
+    pub fn titleSlice(self: *const Info) []const u8 {
+        return self.title[0..self.title_len];
+    }
+    pub fn synopsisSlice(self: *const Info) []const u8 {
+        return self.synopsis[0..self.synopsis_len];
+    }
+    pub fn genresSlice(self: *const Info) []const u8 {
+        return self.genres[0..self.genres_len];
+    }
+    pub fn urlSlice(self: *const Info) []const u8 {
+        return self.url[0..self.url_len];
+    }
+    pub fn relatedSlice(self: *const Info) []const Related {
+        return self.related[0..self.related_len];
+    }
+    pub fn recommendedSlice(self: *const Info) []const Related {
+        return self.recommended[0..self.recommended_len];
+    }
+};
+
+const QUERY =
+    "query($s:String,$adult:Boolean){Media(search:$s,type:MANGA,isAdult:$adult,sort:SEARCH_MATCH){" ++
+    "siteUrl title{romaji english} synonyms description(asHtml:false) genres status chapters volumes averageScore startDate{year} " ++
+    "relations{edges{relationType(version:2) node{type title{romaji english}}}} " ++
+    "recommendations(perPage:6,sort:RATING_DESC){nodes{mediaRecommendation{type title{romaji english}}}}}}";
+
+/// The POST body asking AniList for `name`. `hide_adult` leaves adult titles
+/// out (the app's adult-content filter). Null when `out` is too small.
+pub fn buildRequest(out: []u8, name: []const u8, hide_adult: bool) ?[]const u8 {
+    var w = std.Io.Writer.fixed(out);
+    w.writeAll("{\"query\":\"" ++ QUERY ++ "\",\"variables\":{\"s\":\"") catch return null;
+    writeJsonEscaped(&w, name) catch return null;
+    w.writeAll("\"") catch return null;
+    if (hide_adult) w.writeAll(",\"adult\":false") catch return null;
+    w.writeAll("}}") catch return null;
+    return out[0..w.end];
+}
+
+fn writeJsonEscaped(w: *std.Io.Writer, text: []const u8) !void {
+    for (text) |ch| switch (ch) {
+        '"' => try w.writeAll("\\\""),
+        '\\' => try w.writeAll("\\\\"),
+        '\n' => try w.writeAll("\\n"),
+        '\r', '\t' => try w.writeAll(" "),
+        0...8, 11, 12, 14...31 => {},
+        else => try w.writeByte(ch),
+    };
+}
+
+/// Lowercase letters and digits only: "Beck: Mongolian Chop Squad!" →
+/// "beckmongolianchopsquad".
+fn normalized(text: []const u8, out: []u8) []const u8 {
+    var n: usize = 0;
+    for (text) |ch| {
+        if (n == out.len) break;
+        if (std.ascii.isAlphanumeric(ch)) {
+            out[n] = std.ascii.toLower(ch);
+            n += 1;
+        } else if (ch >= 0x80) {
+            // Keep non-ASCII bytes (Japanese, accented titles) as they are.
+            out[n] = ch;
+            n += 1;
+        }
+    }
+    return out[0..n];
+}
+
+/// AniList's answer is the series asked about: one name contains the other
+/// once punctuation and case are gone ("Beck" and "BECK: Mongolian Chop
+/// Squad"), with at least four characters in common.
+pub fn titleMatches(asked: []const u8, candidate: []const u8) bool {
+    var a_buf: [256]u8 = undefined;
+    var b_buf: [256]u8 = undefined;
+    const a = normalized(asked, &a_buf);
+    const b = normalized(candidate, &b_buf);
+    if (a.len < 4 or b.len < 4) return a.len > 0 and std.mem.eql(u8, a, b);
+    return std.mem.indexOf(u8, a, b) != null or std.mem.indexOf(u8, b, a) != null;
+}
+
+fn str(o: std.json.ObjectMap, key: []const u8) []const u8 {
+    const v = o.get(key) orelse return "";
+    return if (v == .string) v.string else "";
+}
+
+fn int(o: std.json.ObjectMap, key: []const u8) ?i64 {
+    const v = o.get(key) orelse return null;
+    return if (v == .integer) v.integer else null;
+}
+
+fn obj(o: std.json.ObjectMap, key: []const u8) ?std.json.ObjectMap {
+    const v = o.get(key) orelse return null;
+    return if (v == .object) v.object else null;
+}
+
+fn arr(o: std.json.ObjectMap, key: []const u8) []const std.json.Value {
+    const v = o.get(key) orelse return &.{};
+    return if (v == .array) v.array.items else &.{};
+}
+
+/// English title when AniList has one, else romaji.
+fn bestTitle(media: std.json.ObjectMap) []const u8 {
+    const t = obj(media, "title") orelse return "";
+    const english = str(t, "english");
+    return if (english.len > 0) english else str(t, "romaji");
+}
+
+fn copyInto(dest: []u8, src: []const u8) usize {
+    var n = @min(dest.len, src.len);
+    // Never cut a UTF-8 sequence in half.
+    while (n > 0 and n < src.len and (src[n] & 0xC0) == 0x80) n -= 1;
+    @memcpy(dest[0..n], src[0..n]);
+    return n;
+}
+
+fn statusLabel(status: []const u8) []const u8 {
+    const map = [_][2][]const u8{
+        .{ "FINISHED", "Completed" },
+        .{ "RELEASING", "Ongoing" },
+        .{ "HIATUS", "On hiatus" },
+        .{ "CANCELLED", "Cancelled" },
+        .{ "NOT_YET_RELEASED", "Not yet published" },
+    };
+    for (map) |m| if (std.mem.eql(u8, m[0], status)) return m[1];
+    return "";
+}
+
+fn relationLabel(kind: []const u8) []const u8 {
+    const map = [_][2][]const u8{
+        .{ "SEQUEL", "Sequel" },
+        .{ "PREQUEL", "Prequel" },
+        .{ "SIDE_STORY", "Side story" },
+        .{ "SPIN_OFF", "Spin-off" },
+        .{ "ALTERNATIVE", "Alternative" },
+        .{ "ADAPTATION", "Adaptation" },
+        .{ "SOURCE", "Source" },
+        .{ "PARENT", "Main story" },
+        .{ "SUMMARY", "Summary" },
+    };
+    for (map) |m| if (std.mem.eql(u8, m[0], kind)) return m[1];
+    return "";
+}
+
+/// Read AniList's answer for `asked`. False when it has no series by that
+/// name (no media, or a title that is not the series asked about).
+pub fn parse(allocator: std.mem.Allocator, json: []const u8, asked: []const u8, out: *Info) bool {
+    out.* = .{};
+    const doc = std.json.parseFromSlice(std.json.Value, allocator, json, .{ .ignore_unknown_fields = true }) catch return false;
+    defer doc.deinit();
+    if (doc.value != .object) return false;
+    const data = obj(doc.value.object, "data") orelse return false;
+    const media = obj(data, "Media") orelse return false;
+
+    // The answer must be the series asked about, by any of its names.
+    var matched = false;
+    if (obj(media, "title")) |t| {
+        matched = titleMatches(asked, str(t, "english")) or titleMatches(asked, str(t, "romaji"));
+    }
+    for (arr(media, "synonyms")) |s| {
+        if (matched) break;
+        if (s == .string) matched = titleMatches(asked, s.string);
+    }
+    if (!matched) return false;
+
+    out.title_len = copyInto(&out.title, bestTitle(media));
+    out.synopsis_len = cleanSynopsis(str(media, "description"), &out.synopsis);
+    {
+        var w = std.Io.Writer.fixed(&out.genres);
+        for (arr(media, "genres"), 0..) |g, i| {
+            if (g != .string) continue;
+            if (i > 0) w.writeAll(", ") catch break;
+            w.writeAll(g.string) catch break;
+        }
+        out.genres_len = w.end;
+    }
+    out.status = statusLabel(str(media, "status"));
+    if (int(media, "chapters")) |n| if (n > 0) {
+        out.chapters = @intCast(@min(n, std.math.maxInt(u32)));
+    };
+    if (int(media, "volumes")) |n| if (n > 0) {
+        out.volumes = @intCast(@min(n, std.math.maxInt(u32)));
+    };
+    if (int(media, "averageScore")) |n| if (n > 0 and n <= 100) {
+        out.score = @intCast(n);
+    };
+    if (obj(media, "startDate")) |d| if (int(d, "year")) |y| if (y > 0 and y < 10000) {
+        out.year = @intCast(y);
+    };
+    out.url_len = copyInto(&out.url, str(media, "siteUrl"));
+
+    if (obj(media, "relations")) |relations| for (arr(relations, "edges")) |edge| {
+        if (out.related_len == MAX_RELATED) break;
+        if (edge != .object) continue;
+        const label = relationLabel(str(edge.object, "relationType"));
+        const node = obj(edge.object, "node") orelse continue;
+        const title = bestTitle(node);
+        if (label.len == 0 or title.len == 0) continue;
+        const r = &out.related[out.related_len];
+        r.* = .{};
+        r.relation_len = copyInto(&r.relation, label);
+        r.title_len = copyInto(&r.title, title);
+        r.anime = std.mem.eql(u8, str(node, "type"), "ANIME");
+        out.related_len += 1;
+    };
+    if (obj(media, "recommendations")) |recs| for (arr(recs, "nodes")) |node_value| {
+        if (out.recommended_len == MAX_RECOMMENDED) break;
+        if (node_value != .object) continue;
+        const rec = obj(node_value.object, "mediaRecommendation") orelse continue;
+        const title = bestTitle(rec);
+        if (title.len == 0) continue;
+        const r = &out.recommended[out.recommended_len];
+        r.* = .{};
+        r.title_len = copyInto(&r.title, title);
+        r.anime = std.mem.eql(u8, str(rec, "type"), "ANIME");
+        out.recommended_len += 1;
+    };
+    return true;
+}
+
+/// AniList descriptions carry a little HTML even as plain text: line breaks,
+/// italics, entities. Keep the words and paragraph breaks.
+pub fn cleanSynopsis(raw: []const u8, out: []u8) usize {
+    var n: usize = 0;
+    var i: usize = 0;
+    var newlines: u8 = 0;
+    while (i < raw.len and n < out.len) {
+        const ch = raw[i];
+        if (ch == '<') {
+            const end = std.mem.indexOfScalarPos(u8, raw, i, '>') orelse raw.len;
+            const tag = raw[i..@min(end + 1, raw.len)];
+            if (std.ascii.startsWithIgnoreCase(tag, "<br")) {
+                if (newlines < 2 and n > 0) {
+                    out[n] = '\n';
+                    n += 1;
+                    newlines += 1;
+                }
+            }
+            i = end + 1;
+            continue;
+        }
+        if (ch == '&') {
+            const entities = [_][2][]const u8{ .{ "&quot;", "\"" }, .{ "&amp;", "&" }, .{ "&#039;", "'" }, .{ "&apos;", "'" }, .{ "&lt;", "<" }, .{ "&gt;", ">" }, .{ "&mdash;", "\u{2014}" }, .{ "&ndash;", "\u{2013}" }, .{ "&rsquo;", "\u{2019}" }, .{ "&hellip;", "\u{2026}" } };
+            var replaced = false;
+            for (entities) |e| if (std.mem.startsWith(u8, raw[i..], e[0])) {
+                if (n + e[1].len > out.len) return n;
+                @memcpy(out[n..][0..e[1].len], e[1]);
+                n += e[1].len;
+                i += e[0].len;
+                replaced = true;
+                newlines = 0;
+                break;
+            };
+            if (replaced) continue;
+        }
+        if (ch == '\r') {
+            i += 1;
+            continue;
+        }
+        if (ch == '\n') {
+            if (newlines < 2 and n > 0) {
+                out[n] = '\n';
+                n += 1;
+                newlines += 1;
+            }
+            i += 1;
+            continue;
+        }
+        out[n] = ch;
+        n += 1;
+        newlines = 0;
+        i += 1;
+    }
+    while (n > 0 and (out[n - 1] == '\n' or out[n - 1] == ' ')) n -= 1;
+    // Never end on half a UTF-8 sequence.
+    while (n > 0 and (out[n - 1] & 0xC0) == 0x80) {
+        var start = n - 1;
+        while (start > 0 and (out[start] & 0xC0) == 0x80) start -= 1;
+        const need = std.unicode.utf8ByteSequenceLength(out[start]) catch break;
+        if (start + need <= n) break;
+        n = start;
+    }
+    return n;
+}
+
+/// "AniList lists 280 chapters; this source has 250." when a finished
+/// series has more chapters than this source lists. Null otherwise.
+pub fn coverageLine(out: []u8, anilist_chapters: ?u32, finished: bool, source_chapters: usize) ?[]const u8 {
+    const total = anilist_chapters orelse return null;
+    if (!finished or source_chapters == 0 or source_chapters >= total) return null;
+    return std.fmt.bufPrint(out, "AniList lists {d} chapters; this source has {d}.", .{ total, source_chapters }) catch null;
+}
+
+test "Comic info: the request carries the name and the adult filter" {
+    var buf: [2048]u8 = undefined;
+    const body = buildRequest(&buf, "Beck \"Mongolian\" Chop", true).?;
+    try std.testing.expect(std.mem.indexOf(u8, body, "\"s\":\"Beck \\\"Mongolian\\\" Chop\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, body, "\"adult\":false") != null);
+    const parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, body, .{});
+    defer parsed.deinit();
+    try std.testing.expect(std.mem.indexOf(u8, buildRequest(&buf, "Beck", false).?, "adult\":false") == null);
+}
+
+test "Comic info: a title matches by any of its names, not by chance" {
+    try std.testing.expect(titleMatches("Beck", "BECK: Mongolian Chop Squad"));
+    try std.testing.expect(titleMatches("Beck - Mongolian Chop Squad", "BECK: Mongolian Chop Squad"));
+    try std.testing.expect(!titleMatches("Berserk", "Beck"));
+    try std.testing.expect(!titleMatches("One", "One Piece"));
+    try std.testing.expect(titleMatches("One", "ONE"));
+    try std.testing.expect(!titleMatches("", ""));
+}
+
+test "Comic info: AniList's answer becomes the About block" {
+    const json =
+        \\{"data":{"Media":{"siteUrl":"https://anilist.co/manga/1","title":{"romaji":"BECK","english":null},
+        \\"synonyms":["Beck: Mongolian Chop Squad"],"description":"Yukio is bored.<br><br>Then he meets <i>Ryusuke</i> &amp; his dog.<br>",
+        \\"genres":["Comedy","Drama","Music"],"status":"FINISHED","chapters":103,"volumes":34,"averageScore":84,"startDate":{"year":1999},
+        \\"relations":{"edges":[{"relationType":"ADAPTATION","node":{"type":"ANIME","title":{"romaji":"BECK","english":"Beck: Mongolian Chop Squad"}}},
+        \\{"relationType":"CHARACTER","node":{"type":"MANGA","title":{"romaji":"X"}}}]},
+        \\"recommendations":{"nodes":[{"mediaRecommendation":{"type":"MANGA","title":{"romaji":"Nodame Cantabile","english":null}}},{"mediaRecommendation":null}]}}}}
+    ;
+    var info: Info = .{};
+    try std.testing.expect(parse(std.testing.allocator, json, "Beck - Mongolian Chop Squad", &info));
+    try std.testing.expectEqualStrings("BECK", info.titleSlice());
+    try std.testing.expectEqualStrings("Yukio is bored.\n\nThen he meets Ryusuke & his dog.", info.synopsisSlice());
+    try std.testing.expectEqualStrings("Comedy, Drama, Music", info.genresSlice());
+    try std.testing.expectEqualStrings("Completed", info.status);
+    try std.testing.expectEqual(@as(?u32, 103), info.chapters);
+    try std.testing.expectEqual(@as(?u8, 84), info.score);
+    try std.testing.expectEqual(@as(?u16, 1999), info.year);
+    // CHARACTER relations are not stories to read; only the adaptation stays.
+    try std.testing.expectEqual(@as(usize, 1), info.related_len);
+    try std.testing.expectEqualStrings("Adaptation", info.related[0].relationSlice());
+    try std.testing.expect(info.related[0].anime);
+    try std.testing.expectEqual(@as(usize, 1), info.recommended_len);
+    try std.testing.expectEqualStrings("Nodame Cantabile", info.recommended[0].titleSlice());
+
+    // A different series by a similar name is not shown as this one.
+    try std.testing.expect(!parse(std.testing.allocator, json, "Berserk", &info));
+    try std.testing.expect(!parse(std.testing.allocator, "{\"data\":{\"Media\":null}}", "Beck", &info));
+    try std.testing.expect(!parse(std.testing.allocator, "not json", "Beck", &info));
+}
+
+test "Comic info: the synopsis keeps whole characters" {
+    var small: [5]u8 = undefined;
+    const n = cleanSynopsis("abc\u{2014}def", &small);
+    try std.testing.expectEqualStrings("abc", small[0..n]);
+}
+
+test "Comic info: a finished series longer than this source says so" {
+    var buf: [96]u8 = undefined;
+    try std.testing.expectEqualStrings("AniList lists 280 chapters; this source has 250.", coverageLine(&buf, 280, true, 250).?);
+    try std.testing.expect(coverageLine(&buf, 280, false, 250) == null);
+    try std.testing.expect(coverageLine(&buf, 280, true, 280) == null);
+    try std.testing.expect(coverageLine(&buf, null, true, 10) == null);
+}

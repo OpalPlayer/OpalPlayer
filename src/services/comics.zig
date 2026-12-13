@@ -83,11 +83,24 @@ pub fn findElsewhere(chapter: ?u32) void {
     var name_buf: [256]u8 = undefined;
     const name = openSeriesName(&name_buf);
     if (name.len == 0) return;
-    var query_buf: [256]u8 = undefined;
-    const query = query_buf[0..name.len];
-    @memcpy(query, name);
     wanted_pending.store(if (chapter) |n| n +| 1 else 0, .release);
+    searchAllSources(name);
     found_chapter = chapter;
+}
+
+/// Search every installed source for a series by name (a related title in
+/// "About this series"). UI thread.
+pub fn searchSeries(name: []const u8) void {
+    if (name.len == 0) return;
+    wanted_pending.store(0, .release);
+    searchAllSources(name);
+}
+
+fn searchAllSources(name: []const u8) void {
+    var query_buf: [256]u8 = undefined;
+    const query = query_buf[0..@min(name.len, query_buf.len)];
+    @memcpy(query, name[0..query.len]);
+    found_chapter = null;
     closeComic();
     mihon.close();
     @memset(&state.app.comic.search_buf, 0);
@@ -100,6 +113,7 @@ pub fn findElsewhere(chapter: ?u32) void {
     target.series.set(query);
     target.title.set(query);
     browser_lookup = .{ .target = target, .generation = search_gen.load(.acquire) };
+    state.navigateToTabNow(.Comics);
 }
 
 /// The chapter a "find elsewhere" search is for, while its results show.
@@ -257,8 +271,27 @@ pub fn requestLoad(url: []const u8) void {
 /// A card picked while another comic was still loading. The pick is queued
 /// (last one wins) with the card's own title, because the loader it replaces
 /// may still write its title into the shared buffer before it stops.
-const QueuedCard = struct { title: [256]u8 = undefined, title_len: usize = 0 };
+const QueuedCard = struct {
+    title: [256]u8 = undefined,
+    title_len: usize = 0,
+    /// From the web reader: no cover was staged with the pick.
+    remote: bool = false,
+};
 var queued_card: ?QueuedCard = null; // guarded by comic_command_mutex
+
+/// A card picked in the web reader: its title names the series (the reader
+/// header, Continue, "About this series", "Find on other sources"), as a
+/// desktop card click stages it.
+pub fn requestLoadTitled(url: []const u8, title: []const u8) void {
+    requestLoad(url);
+    if (title.len == 0) return;
+    comic_command_mutex.lock();
+    defer comic_command_mutex.unlock();
+    var card: QueuedCard = .{ .remote = true };
+    card.title_len = @min(title.len, card.title.len);
+    @memcpy(card.title[0..card.title_len], title[0..card.title_len]);
+    queued_card = card;
+}
 
 fn queueCardLoad(url: []const u8) void {
     requestLoad(url);
@@ -355,6 +388,7 @@ pub fn drainPendingLoad() void {
     if (load and n > 0 and n < url.len) {
         if (card) |picked| {
             // A queued card pick: its title, and the cover staged at the click.
+            if (picked.remote and !sameSeriesAsOpen(url[0..n])) reader_cover_len = 0;
             @memcpy(state.app.comic.title[0..picked.title_len], picked.title[0..picked.title_len]);
             state.app.comic.title_len = picked.title_len;
             loadComicIssue(url[0..n], null);

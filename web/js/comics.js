@@ -61,7 +61,7 @@ function renderComicShelf(items){
   shelf.innerHTML = html;
   shelf.querySelectorAll('[data-shelf-open]').forEach(button => {
     const item = items[Number(button.dataset.shelfOpen)];
-    button.onclick = () => openComic(item.continue_url);
+    button.onclick = () => openComic(item.continue_url, false, item.title);
   });
   shelf.querySelectorAll('[data-shelf-hide]').forEach(button => {
     const item = items[Number(button.dataset.shelfHide)];
@@ -105,7 +105,7 @@ function renderComics(rows, loading = false){
       ${r.cover ? `<img src="${esc(r.cover)}" alt="" loading="lazy" decoding="async">` : ''}
       <div class="jf-card-actions">
         <button class="comic-details" data-details="${i}" aria-label="Details">${mediaIcon('info')}</button>
-        <button class="play" data-cx="${encodeURIComponent(r.url)}" aria-label="Read ${esc(r.title)}">Read</button>
+        <button class="play" data-cx="${encodeURIComponent(r.url)}" data-row="${i}" aria-label="Read ${esc(r.title)}">Read</button>
       </div>
       <div class="cap" title="${esc(r.title)}">${esc(r.title)}</div>
     </div>`).join('') || (loading ? browseLoadingHtml('poster') : '<div class="empty">No comics found. Try another title or source.</div>');
@@ -114,7 +114,7 @@ function renderComics(rows, loading = false){
   $('cx-results').innerHTML = html;
   $('cx-results').querySelectorAll('button[data-cx]').forEach(b => {
     // A series read before continues where the reading stopped.
-    b.onclick = () => openComic(decodeURIComponent(b.dataset.cx), true);
+    b.onclick = () => openComic(decodeURIComponent(b.dataset.cx), true, rows[Number(b.dataset.row)]?.title || '');
   });
   $('cx-results').querySelectorAll('.comic-details').forEach(button => {
     const comic = rows[Number(button.dataset.details)] || {};
@@ -136,7 +136,8 @@ function renderComicChapters(d){
   const stats = series && series.chapters ? `<span class="cx-series-stats">${comicSeriesStats(series)}</span>` : '';
   const html = `${d.prev_url ? '<button class="more" data-comic-prev>Previous chapter</button>' : ''}
     ${chapters.length ? `<label>Chapter <select data-comic-chapter aria-label="Choose chapter">${chapters.map(row => `<option value="${esc(row.url)}"${row.selected ? ' selected' : ''}>${esc(comicChapterLabel(row))}</option>`).join('')}</select></label>` : ''}
-    ${d.next_url ? '<button class="more" data-comic-next>Next chapter</button>' : ''}${stats}`;
+    ${d.next_url ? '<button class="more" data-comic-next>Next chapter</button>' : ''}${stats}
+    ${series && series.chapters ? '<button class="more" data-comic-about aria-expanded="false">About this series</button>' : ''}`;
   if (controls.dataset.signature === html) return;
   controls.dataset.signature = html;
   controls.innerHTML = html;
@@ -146,6 +147,50 @@ function renderComicChapters(d){
   if (previous) previous.onclick = () => openComic(d.prev_url);
   if (next) next.onclick = () => openComic(d.next_url);
   if (select) select.onchange = () => openComic(select.value);
+  const about = controls.querySelector('[data-comic-about]');
+  if (about) about.onclick = () => toggleComicAbout(about);
+}
+
+// "About this series" (AniList), the same block as the desktop drawer's.
+async function toggleComicAbout(button){
+  let panel = $('cx-about');
+  if (panel && !panel.hidden) { panel.hidden = true; button.setAttribute('aria-expanded', 'false'); return; }
+  if (!panel) {
+    panel = document.createElement('section');
+    panel.id = 'cx-about';
+    panel.className = 'cx-about';
+    panel.setAttribute('aria-label', 'About this series');
+    $('cx-pages').before(panel);
+  }
+  panel.hidden = false;
+  button.setAttribute('aria-expanded', 'true');
+  const generation = comicGeneration;
+  panel.textContent = 'Looking up this series on AniList…';
+  for (let tries = 0; tries < 20; tries++) {
+    let d;
+    try { d = await api('/comics/info'); } catch { break; }
+    if (generation !== comicGeneration) return;
+    if (d.status === 'loading') { await new Promise(r => setTimeout(r, 700)); continue; }
+    renderComicAbout(panel, d);
+    return;
+  }
+  panel.textContent = 'Could not reach AniList. Try again later.';
+}
+function renderComicAbout(panel, d){
+  if (d.status !== 'found') { panel.textContent = 'AniList has no series by this name.'; return; }
+  const meta = [d.series_status, d.year, d.chapters ? `${d.chapters} chapters` : '', d.score ? `${d.score}% on AniList` : ''].filter(Boolean).join(' · ');
+  const row = (heading, rows, withRelation) => rows && rows.length ? `<h4>${esc(heading)}</h4><div class="cx-about-row">${rows.map((r, i) =>
+    `<button class="more" data-about-${withRelation ? 'related' : 'recommended'}="${i}">${esc(`${withRelation ? `${r.relation}${r.anime ? ' (anime)' : ''}: ` : ''}${r.title}${!withRelation && r.anime ? ' (anime)' : ''}`)}</button>`).join('')}</div>` : '';
+  panel.innerHTML = `<h3>${esc(d.title)}</h3>${meta ? `<p class="cx-about-meta">${esc(meta)}</p>` : ''}
+    ${d.genres ? `<p class="cx-about-meta">${esc(d.genres)}</p>` : ''}${d.coverage ? `<p class="cx-end-gap">${esc(d.coverage)}</p>` : ''}
+    ${d.synopsis ? `<p class="cx-about-synopsis">${esc(d.synopsis)}</p>` : ''}
+    ${row('Related', d.related, true)}${row('Readers also like', d.recommended, false)}`;
+  const pick = r => {
+    if (r.anime) { closeComic(); openPage('search'); $('q').value = r.title; runSearch(); return; }
+    closeComic(); $('cx-q').value = r.title; if ($('cx-source')) $('cx-source').value = 'all'; runComics(true);
+  };
+  panel.querySelectorAll('[data-about-related]').forEach(b => { b.onclick = () => pick(d.related[Number(b.dataset.aboutRelated)]); });
+  panel.querySelectorAll('[data-about-recommended]').forEach(b => { b.onclick = () => pick(d.recommended[Number(b.dataset.aboutRecommended)]); });
 }
 
 // Same marks as the desktop drawer: "Ch. 6 · Read", "Ch. 7 · 12/40".
@@ -210,15 +255,16 @@ async function findComicElsewhere(chapter){
   pollComics(++comicSearchGeneration);
 }
 
-async function openComic(url, resume = false){
+async function openComic(url, resume = false, title = ''){
   const generation = ++comicGeneration;
   clearInterval(cxPages);
   $('cx-pages').innerHTML = '';
   if ($('cx-end')) { $('cx-end').hidden = true; delete $('cx-end').dataset.signature; }
+  if ($('cx-about')) $('cx-about').hidden = true;
   comicPageSlots.clear(); comicSeen.disconnect();
   comicView.synced = false;
   if ($('cx-chapter-controls')) { $('cx-chapter-controls').innerHTML = ''; delete $('cx-chapter-controls').dataset.signature; }
-  try { await api('/comics/load?url=' + encodeURIComponent(url) + (resume ? '&continue=1' : '')); }
+  try { await api('/comics/load?url=' + encodeURIComponent(url) + (resume ? '&continue=1' : '') + (title ? '&title=' + encodeURIComponent(title) : '')); }
   catch { if (generation === comicGeneration) $('cx-progress').textContent = 'Could not open comic. Try again.'; return; }
   if (generation !== comicGeneration) return;
   $('cx-results').style.display = 'none';
