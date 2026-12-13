@@ -42,6 +42,25 @@ pub fn archivedRecording(enclosure: []const u8, buf: []u8) ?[]const u8 {
     return std.fmt.bufPrint(buf, "https://archive.org/download/linuxoutlaws/{s}", .{filename}) catch null;
 }
 
+/// Only skip contacting a retired publisher when we have the exact recording.
+/// Manual source selection keeps the enclosure first and exposes the archive.
+pub fn preferArchive(enclosure: []const u8, alternate: []const u8, automatic: bool) bool {
+    if (!automatic or alternate.len == 0) return false;
+    var buf: [160]u8 = undefined;
+    const exact = archivedRecording(enclosure, &buf) orelse return false;
+    return std.mem.eql(u8, alternate, exact);
+}
+
+test "archived audio replaces only a verified retired enclosure in automatic mode" {
+    const original = "http://content.sixgun.org/linuxoutlaws370a.mp3";
+    const archive = "https://web.archive.org/web/20191015030938id_/http://content.sixgun.org/linuxoutlaws370a.mp3";
+    try std.testing.expect(preferArchive(original, archive, true));
+    try std.testing.expect(!preferArchive(original, archive, false));
+    try std.testing.expect(!preferArchive(original, "https://archive.org/download/linuxoutlaws/linuxoutlaws370.mp3", true));
+    try std.testing.expect(!preferArchive("https://cdn.example/audio.mp3", archive, true));
+    try std.testing.expect(!preferArchive(original ++ "?token=secret", archive, true));
+}
+
 test "retired Linux Outlaws enclosures use the archived recording for the exact episode" {
     var buf: [160]u8 = undefined;
     try std.testing.expectEqualStrings("https://archive.org/download/linuxoutlaws/linuxoutlaws370.mp3", archivedRecording("http://content.sixgun.org/linuxoutlaws370.mp3", &buf).?);

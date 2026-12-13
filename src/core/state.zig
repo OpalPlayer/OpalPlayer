@@ -402,6 +402,9 @@ pub const AppState = struct {
     // auto-persisted 0 and are deliberately ignored — apfel-migration pattern).
     hwdec_enabled: bool = true,
     show_cell_overlay: bool = true,
+    /// Explicitly hide the player controls to inspect a paused video frame.
+    /// Cleared by user input or leaving the paused video, never persisted.
+    frame_focus: bool = false,
     hovered_cell_idx: ?usize = null,
     // Show the complete frame by default. Cropping is an explicit choice.
     video_fill_mode: VideoFillMode = .fit,

@@ -964,7 +964,11 @@ static int browser_event_filter(void *unused, SDL_Event *event) {
 }
 static void install_keyboard_filter(void) {
     if (keyboard_filter_installed) return;
-    SDL_GetEventFilter(&previous_event_filter, &previous_event_userdata);
+    if (!SDL_GetEventFilter(&previous_event_filter, &previous_event_userdata) ||
+        previous_event_filter == browser_event_filter) {
+        previous_event_filter = NULL;
+        previous_event_userdata = NULL;
+    }
     SDL_SetEventFilter(browser_event_filter, NULL);
     keyboard_filter_installed = 1;
 }

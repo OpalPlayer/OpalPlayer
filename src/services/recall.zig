@@ -279,6 +279,8 @@ pub fn search(query_raw: []const u8, out: *Results, opts: Options) void {
     const query = std.mem.trim(u8, query_raw, " \t\r\n");
     if (query.len == 0 or query.len > 500) return;
     out.parsed = pure.parse(query);
+    const explicit = pure.explicitSearch(query);
+    if (explicit != null and out.parsed.text().len == 0) return;
     const c = &out.parsed.constraints;
     out.indexed_docs = index.doc_count.load(.acquire);
     out.indexed_moments = index.moment_count.load(.acquire);
@@ -292,9 +294,10 @@ pub fn search(query_raw: []const u8, out: *Results, opts: Options) void {
 
     // Text to search: the residual, else what the "like" seed is about.
     var text = out.parsed.text();
-    if (text.len == 0) if (seed) |*s| {
-        text = s.body[0..s.body_len];
-    };
+    if (text.len == 0) {
+        if (seed) |*s| text = s.body[0..s.body_len];
+        if (text.len == 0) text = c.likeTitle();
+    }
     out.term_count = pure.terms(text, &out.term_buf, &out.terms);
 
     // Query vector: the seed's stored embedding, else embed the text.
@@ -326,11 +329,11 @@ pub fn search(query_raw: []const u8, out: *Results, opts: Options) void {
     const now = @import("../core/io_global.zig").timestamp();
 
     // ── Docs ──
-    {
+    if (explicit != .scene) {
         var pool = Pool{ .items = items };
         gatherText(&pool, .docs, fts_on, text, out.termList(), FTS_LIMIT, exclude);
         if (qvec.len > 0) gatherVector(&pool, .docs, qvec, VEC_LIMIT, exclude);
-        const browse = out.term_count == 0 and qvec.len == 0;
+        const browse = out.term_count == 0 and qvec.len == 0 and c.like_len == 0;
         if (browse and c.active()) {
             // Constraint-only query ("unwatched movies under 2 hours"): rank the
             // newest docs by state alone.
@@ -375,7 +378,7 @@ pub fn search(query_raw: []const u8, out: *Results, opts: Options) void {
             live += 1;
         }
         const kept = pure.fuse(items[0..live], c, now, false);
-        loadMoments(out, items[0..@min(kept, MAX_MOMENTS)]);
+        loadMoments(out, items[0..kept]);
     }
 }
 
@@ -410,12 +413,19 @@ fn loadMoments(out: *Results, ranked: []const pure.Candidate) void {
         m.* = .{ .id = cand.id, .doc_id = db.columnInt64(stmt, 0), .score = cand.score };
         m.start_secs = @as(f64, @floatFromInt(db.columnInt64(stmt, 1))) / 1000.0;
         m.end_secs = @as(f64, @floatFromInt(db.columnInt64(stmt, 2))) / 1000.0;
+        // Sliding subtitle windows can return the same line several times.
+        // Keep the highest ranked match and fill the slot with a distinct hit.
+        const duplicate = for (out.moments[0..out.moment_count]) |*prev| {
+            if (prev.doc_id == m.doc_id and @abs(prev.start_secs - m.start_secs) < 8) break true;
+        } else false;
+        if (duplicate) continue;
         var ranges: [8]pure.Range = undefined;
         const snip = pure.snippet(colText(stmt, 3), out.termList(), 220, &m.snippet, &ranges);
         m.snippet_len = snip.text.len;
         copy(&m.title, &m.title_len, colText(stmt, 4));
         m.kind = pure.kindFromName(colText(stmt, 5));
         out.moment_count += 1;
+        if (out.moment_count == MAX_MOMENTS) break;
     }
 }
 
@@ -611,6 +621,10 @@ fn fixTerms(r: *Results) void {
 }
 
 /// UI thread: copy the published results for `query` (exact match) into `out`.
+pub fn searching() bool {
+    return ui_busy.load(.acquire);
+}
+
 pub fn snapshot(query: []const u8, out: *Results) bool {
     ui_mutex.lock();
     defer ui_mutex.unlock();

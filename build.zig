@@ -38,6 +38,7 @@ fn buildSupported(b: *std.Build) void {
     // Expose the headless flag to the app as a `build_options` import.
     const build_options = b.addOptions();
     build_options.addOption(bool, "headless", headless);
+    build_options.addOption(bool, "dev_plugins", b.option(bool, "dev-plugins", "Seed bundled source plugins for a standalone development build") orelse false);
     // -Dfixture-seams: honour OPAL_ALLOW_LOOPBACK_DOWNLOAD outside Debug, for
     // CI's ReleaseSafe hermetic fixture binary. Release artifacts leave it off.
     build_options.addOption(bool, "fixture_seams", b.option(bool, "fixture-seams", "Honour test-only loopback fixture env vars in non-Debug builds (CI only)") orelse false);
@@ -73,6 +74,9 @@ fn buildSupported(b: *std.Build) void {
         }),
     });
     exe.use_llvm = true;
+    // WebView2 invokes nested COM callbacks on the SDL thread. Reserve the
+    // same stack for the real app and its native keyboard/DOM fixtures.
+    if (target.result.os.tag == .windows) exe.stack_size = 32 * 1024 * 1024;
     const native_bindings: Translator = .init(b.dependency("translate_c", .{}), .{
         .name = "opal-native-c",
         .c_source_file = b.path("src/core/native_bindings.h"),
@@ -427,6 +431,7 @@ fn buildSupported(b: *std.Build) void {
     if (b.graph.environ_map.get("OPAL_UBOL_TEST_PACKAGE")) |package| run_privacy_tests.setEnvironmentVariable("OPAL_UBOL_TEST_PACKAGE", package);
     b.step("test-native-browser-privacy", "Verify actual WebKit extensions and browser protections").dependOn(&run_privacy_tests.step);
     const native_browser_tests = addBoundTest(b, .{ .root_module = exe.root_module, .filters = &.{"Native embedded browser"} });
+    native_browser_tests.stack_size = exe.stack_size;
     const run_native_browser_tests = b.addRunArtifact(native_browser_tests);
     if (is_windows) run_native_browser_tests.setEnvironmentVariable("PATH", b.fmt("{s};{s}", .{ msys_path_prefix, b.graph.environ_map.get("PATH") orelse "" }));
     b.step("test-native-browser", "Verify the embedded browser (WebKit on macOS, WebView2 on Windows, WebKitGTK under X11 on Linux) and the macOS desktop wallpaper").dependOn(&run_native_browser_tests.step);
@@ -466,6 +471,7 @@ fn buildSupported(b: *std.Build) void {
         "Native updater", "Native toast", "Native Search", "Native YouTube feed", "Native WebP", "Native media offline", "Native shell offline", "Native global modals", "Native activity offline", "Native agent tasks offline", "Native operator activity offline", "Native agents overview offline", "Native browser hub", "Native embedded browser", "Native browser protections", "Native Browse", "Browse fanout", "Native torrent handoff", "Native TV episodes",
     } });
     const run_native_suite = b.addRunArtifact(native_suite);
+    native_suite.stack_size = exe.stack_size;
     // The OpenGL readback fixture exercises the opt-in GPU renderer on Linux.
     if (target.result.os.tag == .linux) run_native_suite.setEnvironmentVariable("OPAL_VIDEO_RENDER", "gpu");
     if (is_windows) run_native_suite.setEnvironmentVariable("PATH", b.fmt("{s};{s}", .{ msys_path_prefix, b.graph.environ_map.get("PATH") orelse "" }));
@@ -829,6 +835,8 @@ fn buildSupported(b: *std.Build) void {
 
     const run_cmd = b.addRunArtifact(exe);
     run_cmd.step.dependOn(b.getInstallStep());
+    if (!headless and b.graph.environ_map.get("OPAL_DEV_PLUGINS") == null)
+        run_cmd.setEnvironmentVariable("OPAL_DEV_PLUGINS", "1");
     // opal.exe imports libmpv-2.dll / libsqlite3-0.dll, and torrent_wrapper.dll
     // pulls in libtorrent, boost, openssl and libstdc++ — all MSYS2 DLLs. A GUI
     // (subsystem:windows) exe that can't resolve them dies in a modal loader
@@ -2901,6 +2909,8 @@ fn buildSupported(b: *std.Build) void {
     test_step.dependOn(&b.addRunArtifact(test_android).step);
     const test_mobile_layout = addBoundTest(b, .{ .root_module = b.createModule(.{ .root_source_file = b.path("src/ui/mobile_layout_pure.zig"), .target = target, .optimize = optimize }) });
     test_step.dependOn(&b.addRunArtifact(test_mobile_layout).step);
+    const test_skip_overlay_layout = addBoundTest(b, .{ .root_module = b.createModule(.{ .root_source_file = b.path("src/ui/skip_overlay_pure.zig"), .target = target, .optimize = optimize }) });
+    test_step.dependOn(&b.addRunArtifact(test_skip_overlay_layout).step);
     // Live TV recording (#240): due/missed windows, late-start length, ffmpeg
     // argv (no header injection), local file names, persisted job list.
     const test_recorder_pure = addBoundTest(b, .{ .root_module = b.createModule(.{ .root_source_file = b.path("src/services/recorder_pure.zig"), .target = target, .optimize = optimize }) });

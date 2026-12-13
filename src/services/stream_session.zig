@@ -115,7 +115,9 @@ fn verify(sid: []const u8, token: []const u8) pure.Verdict {
 
 // ── Encoder detection (once) ──────────────────────────────────────────────
 
-var encoder_checked = false; // under `mutex`
+// Keep potentially slow hardware probes off the session lifetime lock.
+var encoder_mutex: sync.Mutex = .{};
+var encoder_checked = false;
 var encoder_choice: pure.Encoder = .libx264;
 
 fn deviceExists(p: []const u8) bool {
@@ -123,23 +125,38 @@ fn deviceExists(p: []const u8) bool {
     return true;
 }
 
-fn encoder() pure.Encoder {
-    mutex.lock();
-    if (encoder_checked) {
-        const e = encoder_choice;
-        mutex.unlock();
-        return e;
+fn probeWindowsEncoder(ffmpeg: []const u8, listing: []const u8) pure.Encoder {
+    // Driver support varies independently of FFmpeg's compiled encoder list.
+    // Encode a synthetic frame before advertising a hardware backend.
+    for (pure.windows_encoders) |enc| {
+        if (workers.isQuitting()) break;
+        if (!pure.encoderListed(listing, enc)) continue;
+        var diagnostics: [2048]u8 = undefined;
+        const result = bounded.run(&.{
+            ffmpeg, "-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=s=320x240:r=25",
+            "-frames:v", "1", "-vf", "format=nv12", "-c:v", pure.encoderName(enc),
+            "-b:v", "1000k", "-f", "null", "-",
+        }, &diagnostics, .{ .timeout_ms = 2500 });
+        if (result.ok()) return enc;
     }
-    mutex.unlock();
+    return .libx264;
+}
+
+fn encoder() pure.Encoder {
+    encoder_mutex.lock();
+    defer encoder_mutex.unlock();
+    if (encoder_checked) return encoder_choice;
     const out = alloc.alloc(u8, 256 * 1024) catch return .libx264;
     defer alloc.free(out);
     const ffmpeg = @import("remote_stream.zig").ffmpegPath();
     const r = bounded.run(&.{ ffmpeg, "-hide_banner", "-encoders" }, out, .{ .timeout_ms = 10_000 });
-    const choice = pure.chooseEncoder(builtin.os.tag, r.output, deviceExists(pure.VAAPI_DEVICE), deviceExists("/dev/nvidia0"));
-    mutex.lock();
+    if (!r.ok()) return .libx264;
+    const choice = if (builtin.os.tag == .windows)
+        probeWindowsEncoder(ffmpeg, r.output)
+    else
+        pure.chooseEncoder(builtin.os.tag, r.output, deviceExists(pure.VAAPI_DEVICE), deviceExists("/dev/nvidia0"));
     encoder_choice = choice;
     encoder_checked = true;
-    mutex.unlock();
     return choice;
 }
 
@@ -208,7 +225,7 @@ fn reapLocked(now_ms: i64) void {
 }
 
 pub fn create(opts: CreateOptions, out: *Created) CreateError!void {
-    if (opts.abs_path.len == 0 or opts.abs_path[0] != '/' or opts.abs_path.len > 2047) return error.NotFound;
+    if (!pure.localAbsolute(opts.abs_path) or opts.abs_path.len > 2047) return error.NotFound;
     {
         const f = io_g.openFileAbsolute(opts.abs_path, .{}) catch return error.NotFound;
         f.close(io_g.io());
@@ -221,7 +238,7 @@ pub fn create(opts: CreateOptions, out: *Created) CreateError!void {
         plan = pure.decide(p, opts.caps, opts.quality);
         duration = p.duration;
     }
-    const enc: pure.Encoder = if (plan.mode == .transcode) encoder() else .libx264;
+    const enc: pure.Encoder = if (plan.mode == .transcode and plan.has_video and !plan.copy_video) encoder() else .libx264;
 
     var id_bytes: [pure.SID_LEN / 2]u8 = undefined;
     if (!io_g.randomSecure(&id_bytes)) return error.NoEntropy;
@@ -309,11 +326,25 @@ fn release(slot: *Slot) void {
 
 fn encodeWorker(slot: *Slot, enc: pure.Encoder) void {
     defer slot.running.store(false, .release);
+    if (runEncode(slot, enc) or slot.stop.load(.acquire) or workers.isQuitting()) return;
+
+    // A real input can exceed a GPU's codec, resolution or session limit even
+    // after a successful probe. Never replace a playlist a client already saw.
+    if (enc != .libx264 and slot.plan.has_video and !slot.plan.copy_video) {
+        var path_buf: [2048]u8 = undefined;
+        const playlist = std.fmt.bufPrint(&path_buf, "{s}/{s}", .{slot.dirPath(), pure.PLAYLIST}) catch "";
+        if (playlist.len > 0 and !deviceExists(playlist)) {
+            logs.pushLog("warn", "stream", "Hardware encoding failed before startup. Trying software encoding.", false);
+            if (runEncode(slot, .libx264) or slot.stop.load(.acquire) or workers.isQuitting()) return;
+        }
+    }
+    slot.failed.store(true, .release);
+    logs.pushLog("warn", "stream", "stream: ffmpeg failed for this file", true);
+}
+
+fn runEncode(slot: *Slot, enc: pure.Encoder) bool {
     var args: pure.ArgBuf = .{};
-    const argv = pure.buildFfmpegArgs(&args, @import("remote_stream.zig").ffmpegPath(), slot.path[0..slot.path_len], slot.plan, enc, slot.start_secs) catch {
-        slot.failed.store(true, .release);
-        return;
-    };
+    const argv = pure.buildFfmpegArgs(&args, @import("remote_stream.zig").ffmpegPath(), slot.path[0..slot.path_len], slot.plan, enc, slot.start_secs) catch return false;
     var proc = bounded.StreamProcess.init(argv, .{
         .timeout_ms = ENCODE_TIMEOUT_MS,
         .max_output_bytes = 1024 * 1024,
@@ -321,16 +352,8 @@ fn encodeWorker(slot: *Slot, enc: pure.Encoder) void {
         .cancel_flag = workers.quittingSignal(),
         .abort_flag = &slot.stop,
     });
-    proc.start() catch {
-        slot.failed.store(true, .release);
-        logs.pushLog("warn", "stream", "stream: could not start ffmpeg", true);
-        return;
-    };
-    const res = proc.finish();
-    if (!res.ok() and !slot.stop.load(.acquire) and !workers.isQuitting()) {
-        slot.failed.store(true, .release);
-        logs.pushLog("warn", "stream", "stream: ffmpeg failed for this file", true);
-    }
+    proc.start() catch return false;
+    return proc.finish().ok();
 }
 
 fn find(sid: []const u8) ?*Slot {
@@ -472,6 +495,7 @@ fn sendError(stream: std.Io.net.Stream, e: CreateError) void {
 /// The desktop's current item when it is a local file: absolute path, title
 /// and position. Pauses it when asked ("take over on this device").
 pub const CurrentLocal = struct {
+    load_serial: u64 = 0,
     path: [2048]u8 = undefined,
     path_len: usize = 0,
     title: [pure.TITLE_MAX]u8 = undefined,
@@ -483,7 +507,7 @@ pub const CurrentLocal = struct {
 pub fn currentLocal(out: *CurrentLocal, pause: bool) bool {
     const h = @import("handoff.zig");
     var cur: h.Current = .{};
-    if (!h.snapshotCurrent(&cur, pause)) return false;
+    if (!h.snapshotCurrent(&cur, false)) return false;
     const local = h.localPathOf(cur.source()) orelse return false;
     if (local.len > out.path.len) return false;
     @memcpy(out.path[0..local.len], local);
@@ -492,6 +516,8 @@ pub fn currentLocal(out: *CurrentLocal, pause: bool) bool {
     out.title_len = cur.title_len;
     out.position = cur.position;
     out.duration = cur.duration;
+    out.load_serial = cur.load_serial;
+    if (pause) h.pauseIfCurrent(cur.load_serial);
     return true;
 }
 
@@ -501,6 +527,7 @@ fn createRoute(stream: std.Io.net.Stream, query: []const u8, body: []const u8) v
     var abs_path: []const u8 = "";
     var title: []const u8 = "";
     var start: f64 = 0;
+    var source_serial: ?u64 = null;
     var dec: [128]u8 = undefined;
     if (wire.formParam(body, query, "start", &dec)) |s| start = std.fmt.parseFloat(f64, s) catch 0;
     const want_pause = std.mem.eql(u8, wire.formParam(body, query, "pause_source", &dec) orelse "", "1");
@@ -513,7 +540,7 @@ fn createRoute(stream: std.Io.net.Stream, query: []const u8, body: []const u8) v
         title = got.title;
     } else if (std.mem.eql(u8, wire.formParam(body, query, "current", &dec) orelse "", "1")) {
         var cur: CurrentLocal = .{};
-        if (!currentLocal(&cur, want_pause)) {
+        if (!currentLocal(&cur, false)) {
             wire.sendJsonStatus(stream, "409 Conflict", "{\"error\":\"the desktop is not playing a local file\"}");
             return;
         }
@@ -521,6 +548,7 @@ fn createRoute(stream: std.Io.net.Stream, query: []const u8, body: []const u8) v
         abs_path = path_buf[0..cur.path_len];
         @memcpy(title_buf[0..cur.title_len], cur.title[0..cur.title_len]);
         title = title_buf[0..cur.title_len];
+        if (want_pause) source_serial = cur.load_serial;
         if (start <= 0) start = cur.position;
     } else {
         wire.sendJsonStatus(stream, "400 Bad Request", "{\"error\":\"pass id= or current=1\"}");
@@ -535,6 +563,7 @@ fn createRoute(stream: std.Io.net.Stream, query: []const u8, body: []const u8) v
     var created: Created = .{};
     create(.{ .abs_path = abs_path, .title = title, .quality = quality, .caps = caps, .start_secs = start_secs }, &created) catch |e| return sendError(stream, e);
 
+    if (source_serial) |serial| @import("handoff.zig").pauseIfCurrent(serial);
     var json: [1400]u8 = undefined;
     var w = std.Io.Writer.fixed(&json);
     w.print("{{\"ok\":true,\"sid\":\"{s}\",\"mode\":\"{s}\",\"quality\":\"{s}\",\"url\":\"/api/stream/{s}/{s}/{s}\",\"offset\":{d},\"start\":{d},\"duration\":{d:.3},\"encoder\":\"{s}\",\"title\":\"", .{

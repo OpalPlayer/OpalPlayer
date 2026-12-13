@@ -10,6 +10,7 @@ const ttsSpeedSegment = settings.ttsSpeedSegment;
 const ttsVoiceSegment = settings.ttsVoiceSegment;
 
 pub fn renderLangLearnTab() void {
+    @import("../locale_picker.zig").render();
     // Language Learning Mode toggle — flips a bool then runs onToggle.
     {
         const before = state.app.lang_learn_enabled;

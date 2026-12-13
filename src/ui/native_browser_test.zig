@@ -444,7 +444,7 @@ test "Native embedded browser renders HTML and extracts actual DOM text" {
     // Blank tabs use Opal's native dashboard, with the WebKit child hidden.
     try std.testing.expectEqual(@as(c_int, 0), opal_browser_test_visible());
     try std.testing.expect(@import("browser_start.zig").rendered_for_test);
-    try std.testing.expectEqual(@as(c_int, 1), native.api.opal_browser_test_attached());
+    if (native.api.opal_browser_test_attached() != 1) return error.BrowserNotAttachedToSdl;
     const Fixture = struct {
         const html = "<html><head><title>Opal embedded fixture</title></head><body><input value='Native typing'><button onclick=\"document.body.dataset.clicked='yes'\">Click</button><p>Native WebKit page</p><script>document.querySelector('button').click();document.title += document.body.dataset.clicked === 'yes' ? ' interactive' : ' broken';</script></body></html>";
         fn serve(listener: *std.Io.net.Server) void {
@@ -527,7 +527,7 @@ test "Native embedded browser renders HTML and extracts actual DOM text" {
     try frame(&window, 9, false);
     try std.testing.expectEqual(@as(c_int, 0), opal_browser_test_visible());
     try frame(&window, 10, true);
-    try std.testing.expectEqual(@as(c_int, 1), opal_browser_test_visible());
+    if (opal_browser_test_visible() != 1) return error.BrowserHiddenAfterReturning;
     state.app.command_palette_open = true;
     try frame(&window, 11, true);
     try std.testing.expectEqual(@as(c_int, 0), opal_browser_test_visible());
@@ -537,9 +537,9 @@ test "Native embedded browser renders HTML and extracts actual DOM text" {
     // while the surrounding webpage remains visible and keeps its viewport.
     const pixels = window.rect_pixels;
     native.api.opal_browser_occlude_popup(pixels.w - 300, pixels.h - 250, 280, 200, pixels.w, pixels.h);
-    try std.testing.expectEqual(@as(c_int, 1), opal_browser_test_visible());
-    try std.testing.expectEqual(@as(c_int, 1), opal_browser_test_popup_hole());
-    try std.testing.expectEqual(@as(c_int, 1), opal_browser_test_popup_passthrough());
+    if (opal_browser_test_visible() != 1) return error.BrowserHiddenUnderPopup;
+    if (opal_browser_test_popup_hole() != 1) return error.BrowserCoversPopup;
+    if (opal_browser_test_popup_passthrough() != 1) return error.BrowserInterceptsPopupClicks;
     native.api.opal_browser_occlude_popup(0, 0, 0, 0, pixels.w, pixels.h);
     try std.testing.expectEqual(@as(c_int, 0), opal_browser_test_popup_hole());
 

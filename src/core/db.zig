@@ -36,7 +36,7 @@ pub fn init() void {
     var path_buf: [512]u8 = undefined;
     const db_path = paths.zigzagDbFile(&path_buf);
 
-    var cpath_buf: [512]u8 = undefined;
+    var cpath_buf: [paths.profile_path_capacity]u8 = undefined;
     const cpath = @import("opal-fmt").bufPrintZ(&cpath_buf, "{s}", .{db_path}) catch return;
 
     // SQLITE_OPEN_FULLMUTEX = serialized threading mode: SQLite takes its own
@@ -128,7 +128,7 @@ pub fn releaseReader(r: Reader) void {
 fn openReader() ?*Sqlite3 {
     var path_buf: [512]u8 = undefined;
     const db_path = paths.zigzagDbFile(&path_buf);
-    var cpath_buf: [512]u8 = undefined;
+    var cpath_buf: [paths.profile_path_capacity]u8 = undefined;
     const cpath = @import("opal-fmt").bufPrintZ(&cpath_buf, "{s}", .{db_path}) catch return null;
     var handle: ?*Sqlite3 = null;
     // NOMUTEX: a slot is only ever used by the thread that claimed it.

@@ -75,8 +75,11 @@ pub fn renderStorageTab() void {
             var r = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
             defer r.deinit();
             if (components.confirmDangerButton(@src(), "Clear Watch History", 0)) {
-                watch.clearAll();
-                state.showToast("Watch history cleared — restore below");
+                if (watch.clearAll()) {
+                    state.showToast("Watch history cleared — restore below");
+                } else |err| {
+                    state.showToastTyped(if (err == error.NoHistory) "No history to clear" else "Could not clear watch history", .err);
+                }
             }
         }
         // One-level undo: clearAll() snapshots into watch_history_backup.
@@ -89,8 +92,11 @@ pub fn renderStorageTab() void {
                 .padding = .{ .x = theme.spacing.md, .y = theme.spacing.xs, .w = theme.spacing.md, .h = theme.spacing.xs },
                 .margin = .{ .x = 0, .y = theme.spacing.xs, .w = 0, .h = 0 },
             })) {
-                watch.restoreBackup();
-                state.showToast("Watch history restored");
+                if (watch.restoreBackup()) {
+                    state.showToast("Watch history restored");
+                } else |err| {
+                    state.showToastTyped(if (err == error.NoHistory) "No history to restore" else "Could not restore watch history", .err);
+                }
             }
         }
     }

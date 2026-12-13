@@ -941,6 +941,11 @@ pub fn renderGrid() !void {
                     const img_rs = img_wd.borderRectScale().r;
                     const footer_mod = @import("footer.zig");
                     const cell_clicks_blocked = state.app.pending_magnet_tid >= 0 or state.app.settings_open or footer_mod.pickerOpen();
+                    const ip = @import("input_pure.zig");
+                    const DblClick = dvui.dataGetPtrDefault(null, img_wd.id, "video-click", ip.VideoClick, .{});
+                    const now_ms = @import("../core/io_global.zig").milliTimestamp();
+                    DblClick.validate(@intFromPtr(p), p.load_serial);
+                    if (cell_clicks_blocked) DblClick.* = .{};
                     const SurfaceGesture = struct {
                         var armed_cell: ?usize = null;
                         const drag_name = "opal-player-window-move";
@@ -960,6 +965,7 @@ pub fn renderGrid() !void {
                                 if (me.action == .motion) {
                                     if (dvui.dragging(me, SurfaceGesture.drag_name) != null) {
                                         SurfaceGesture.armed_cell = null;
+                                        DblClick.* = .{};
                                         dvui.captureMouse(null, e.num);
                                         dvui.dragEnd(.left);
                                         e.handle(@src(), &img_wd);
@@ -970,26 +976,21 @@ pub fn renderGrid() !void {
                                     dvui.captureMouse(null, e.num);
                                     dvui.dragEnd(.left);
                                     state.app.active_player_idx = i;
-                                    // Double-click → fullscreen, single → pause.
-                                    // Shares input_pure.DoubleTap with the F F
-                                    // keyboard gesture so there is one window
-                                    // and one set of edge cases (target change,
-                                    // triple-click, backwards clock) rather than
-                                    // two hand-rolled copies.
-                                    const DblClick = struct {
-                                        var gesture: @import("input_pure.zig").DoubleTap = .{};
-                                    };
-                                    const ip = @import("input_pure.zig");
-                                    const now_ms = @import("../core/io_global.zig").milliTimestamp();
-                                    if (DblClick.gesture.tap(now_ms, i, ip.DOUBLE_TAP_MS)) {
+                                    if (DblClick.gesture.tap(now_ms, @intFromPtr(p), ip.DOUBLE_TAP_MS)) {
+                                        // Only a slow pair reached the single-click deadline.
+                                        if (DblClick.restorePause()) |paused| {
+                                            _ = c.mpv.mpv_command_string(p.mpv_ctx, if (paused) "set pause yes" else "set pause no");
+                                        }
+                                        DblClick.* = .{};
                                         if (state.app.fullscreen_player_idx == null) {
                                             state.app.fullscreen_player_idx = i;
                                         } else {
                                             state.app.fullscreen_player_idx = null;
                                         }
                                     } else {
-                                        // Single click: toggle pause
-                                        p.togglePause();
+                                        DblClick.arm(p.load_serial, p.cached_paused);
+                                        // Paused video receives no frame callbacks.
+                                        dvui.timer(dvui.Id.extendId(img_wd.id, @src(), 0), ip.VideoClick.grace_ms * 1000);
                                     }
                                     e.handle(@src(), &img_wd);
                                 }
@@ -1011,6 +1012,10 @@ pub fn renderGrid() !void {
                             }
                         }
                     }
+
+                    // Resolve releases first so a second click queued on the
+                    // deadline frame wins. Wait for an in-progress press too.
+                    if (SurfaceGesture.armed_cell != i and DblClick.due(now_ms, p.cached_paused)) p.togglePause();
 
                     // The dedicated Player page already has a media-close action
                     // in its bottom transport row. Keeping this cell-close chip
@@ -1760,8 +1765,11 @@ fn renderContinueWatching() void {
         // Two-step confirm — this was a bare one-click DELETE of the entire
         // watch history, sitting right next to the resume cards.
         if (components.confirmDangerButton(@src(), "Clear", 43900)) {
-            watch_history.clearAll();
-            state.showToast("Watch history cleared");
+            if (watch_history.clearAll()) {
+                state.showToast("Watch history cleared");
+            } else |err| {
+                state.showToastTyped(if (err == error.NoHistory) "No history to clear" else "Could not clear watch history", .err);
+            }
             return;
         }
     }

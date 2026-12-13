@@ -409,7 +409,7 @@ pub const Thumb = struct {
     w: u32 = 0,
     h: u32 = 0,
     fetching: bool = false,
-    failed: bool = false,
+    attempted: bool = false,
     used: u64 = 0,
 };
 var thumbs: [64]Thumb = @splat(.{});
@@ -428,9 +428,9 @@ pub fn thumbFor(url: []const u8) ?@import("dvui").Texture {
         if (t.key == key) {
             t.used = thumb_clock;
             _ = poster.uploadIfReady(&t.pixels, t.w, t.h, &t.tex);
-            if (t.tex == null and t.pixels == null and !t.fetching and !t.failed) {
+            if (t.tex == null and t.pixels == null and !t.fetching and !t.attempted) {
                 poster.fetchAsync(url, &t.pixels, &t.w, &t.h, &t.fetching);
-                if (!t.fetching) t.failed = true;
+                t.attempted = t.fetching;
             }
             return t.tex;
         }
@@ -441,7 +441,7 @@ pub fn thumbFor(url: []const u8) ?@import("dvui").Texture {
     poster.deinitPoster(&slot.pixels, &slot.tex);
     slot.* = .{ .key = key, .used = thumb_clock };
     poster.fetchAsync(url, &slot.pixels, &slot.w, &slot.h, &slot.fetching);
-    if (!slot.fetching) slot.failed = true;
+    slot.attempted = slot.fetching;
     return null;
 }
 

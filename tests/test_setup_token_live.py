@@ -146,6 +146,37 @@ def register(
     )
 
 
+class WindowsFixtureJob:
+    """Track this fixture's process tree across profile-switch restarts."""
+
+    def __init__(self, process):
+        import ctypes
+        from ctypes import wintypes as w
+
+        api = ctypes.WinDLL("kernel32", use_last_error=True)
+        api.CreateJobObjectW.argtypes = [w.LPVOID, w.LPCWSTR]
+        api.CreateJobObjectW.restype = w.HANDLE
+        api.AssignProcessToJobObject.argtypes = [w.HANDLE, w.HANDLE]
+        api.TerminateJobObject.argtypes = [w.HANDLE, w.UINT]
+        api.CloseHandle.argtypes = [w.HANDLE]
+        self.api = api
+        self.handle = api.CreateJobObjectW(None, None)
+        if not self.handle:
+            raise ctypes.WinError(ctypes.get_last_error())
+        if not api.AssignProcessToJobObject(self.handle, int(process._handle)):
+            error = ctypes.WinError(ctypes.get_last_error())
+            api.CloseHandle(self.handle)
+            raise error
+
+    def stop(self):
+        import ctypes
+        try:
+            if not self.api.TerminateJobObject(self.handle, 0):
+                raise ctypes.WinError(ctypes.get_last_error())
+        finally:
+            self.api.CloseHandle(self.handle)
+
+
 class IsolatedOpal:
     def __init__(self, testcase: unittest.TestCase):
         self.testcase = testcase
@@ -155,6 +186,7 @@ class IsolatedOpal:
         self.setup_path = self.config_root / "opal" / "setup.token"
         self.log = tempfile.TemporaryFile(mode="w+b")
         self.process: subprocess.Popen[bytes] | None = None
+        self.job: WindowsFixtureJob | None = None
         self.setup_token: str | None = None
 
     def preseed_setup_file(self, contents: str) -> None:
@@ -215,6 +247,12 @@ class IsolatedOpal:
             start_new_session=os.name == "posix",
             creationflags=(subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW) if os.name == "nt" else 0,
         )
+        if os.name == "nt":
+            try:
+                self.job = WindowsFixtureJob(self.process)
+            except OSError:
+                self.stop_process()
+                raise
 
         deadline = time.monotonic() + 30
         last_error: Exception | None = None
@@ -283,9 +321,24 @@ class IsolatedOpal:
     def stop(self) -> None:
         self.stop_process()
         self.log.close()
-        self.temp.cleanup()
+        # Windows releases handles asynchronously after terminating descendants.
+        for attempt in range(31):
+            try:
+                self.temp.cleanup()
+                break
+            except PermissionError:
+                if os.name != "nt" or attempt == 30:
+                    raise
+                time.sleep(0.1)
 
     def stop_process(self) -> None:
+        if self.job is not None:
+            self.job.stop()
+            self.job = None
+            if self.process is not None:
+                self.process.wait(timeout=5)
+            self.process = None
+            return
         if self.process is not None and self.process.poll() is None:
             if os.name == "nt":
                 # Kill only this owned child and its descendants. Windows has

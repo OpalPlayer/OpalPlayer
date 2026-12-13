@@ -40,6 +40,7 @@ const reliable_fetch = @import("reliable_fetch.zig");
 // ── Current item ──────────────────────────────────────────────────────────
 
 pub const Current = struct {
+    load_serial: u64 = 0,
     url: [pure.SOURCE_MAX]u8 = undefined,
     url_len: usize = 0,
     title: [pure.TITLE_MAX]u8 = undefined,
@@ -74,6 +75,7 @@ pub fn snapshotCurrent(out: *Current, pause: bool) bool {
     const tn = @min(title.len, out.title.len);
     @memcpy(out.title[0..tn], title[0..tn]);
     out.title_len = tn;
+    out.load_serial = p.load_serial;
     const snap = p.playbackSnapshot();
     out.position = if (std.math.isFinite(snap.time_pos) and snap.time_pos > 0) snap.time_pos else 0;
     out.duration = if (std.math.isFinite(snap.duration) and snap.duration > 0) snap.duration else 0;
@@ -81,11 +83,13 @@ pub fn snapshotCurrent(out: *Current, pause: bool) bool {
     return true;
 }
 
-fn pauseActive() void {
+pub fn pauseIfCurrent(load_serial: ?u64) void {
     state.players_mutex.lock();
     defer state.players_mutex.unlock();
     if (state.app.active_player_idx >= state.app.players.items.len) return;
-    _ = c.mpv.mpv_set_property_string(state.app.players.items[state.app.active_player_idx].mpv_ctx, "pause", "yes");
+    const p = state.app.players.items[state.app.active_player_idx];
+    if (pure.shouldPauseAfterHandoff(load_serial, p.load_serial))
+        _ = c.mpv.mpv_set_property_string(p.mpv_ctx, "pause", "yes");
 }
 
 /// Absolute filesystem path when `src` is a local file, else null.
@@ -267,7 +271,7 @@ pub fn handleApi(stream: std.Io.net.Stream, method: []const u8, api_path: []cons
     if (std.mem.eql(u8, api_path, "/handoff/offer")) {
         if (!wire.requireMethod(stream, method, "GET")) return true;
         var cur: Current = .{};
-        if (!snapshotCurrent(&cur, std.mem.eql(u8, wire.queryParam(query, "pause") orelse "", "1"))) {
+        if (!snapshotCurrent(&cur, false)) {
             sendOfferError(stream, error.NothingPlaying);
             return true;
         }
@@ -277,6 +281,7 @@ pub fn handleApi(stream: std.Io.net.Stream, method: []const u8, api_path: []cons
             sendOfferError(stream, e);
             return true;
         };
+        if (std.mem.eql(u8, wire.queryParam(query, "pause") orelse "", "1")) pauseIfCurrent(cur.load_serial);
         writeOffer(stream, &offer);
         return true;
     }
@@ -299,6 +304,7 @@ pub fn handleApi(stream: std.Io.net.Stream, method: []const u8, api_path: []cons
         var offer: pure.Handoff = .{};
         var host_buf: [80]u8 = undefined;
         const host = hostForPeer(peer, &host_buf);
+        var load_serial: ?u64 = null;
         var dec: [64]u8 = undefined;
         if (wire.formParam(body, query, "id", &dec)) |id_text| {
             var path_buf: [2048]u8 = undefined;
@@ -319,6 +325,7 @@ pub fn handleApi(stream: std.Io.net.Stream, method: []const u8, api_path: []cons
                 sendOfferError(stream, error.NothingPlaying);
                 return true;
             }
+            load_serial = cur.load_serial;
             buildOffer(cur.source(), cur.title[0..cur.title_len], cur.position, cur.duration, host, &offer) catch |e| {
                 sendOfferError(stream, e);
                 return true;
@@ -328,7 +335,7 @@ pub fn handleApi(stream: std.Io.net.Stream, method: []const u8, api_path: []cons
             sendPeerError(stream, e);
             return true;
         };
-        pauseActive();
+        pauseIfCurrent(load_serial);
         writeOffer(stream, &offer);
         return true;
     }
@@ -415,7 +422,7 @@ const Job = struct {
             error.Unreachable => "That device refused or is unreachable",
             error.BadOffer => "Could not hand this item off",
         });
-        pauseActive();
+        pauseIfCurrent(cur.load_serial);
         S.say("Continuing on the other device");
     }
 };

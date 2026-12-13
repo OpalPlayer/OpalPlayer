@@ -651,21 +651,37 @@ pub fn checkBackup() void {
 /// Clear all watch history (both DB and in-memory) — but snapshot it first so
 /// a confirmed-but-regretted clear is recoverable via restoreBackup(). One
 /// level of undo: a second clear overwrites the previous snapshot.
-pub fn clearAll() void {
-    db.exec("DROP TABLE IF EXISTS watch_history_backup");
-    db.exec("CREATE TABLE watch_history_backup AS SELECT * FROM watch_history");
-    db.exec("DELETE FROM watch_history");
-    @import("../services/library_store.zig").removeKind("watch");
+pub fn clearAll() !void {
+    var tx = try db.beginTransaction();
+    defer tx.deinit();
+    // Clearing twice must not replace the last recoverable snapshot with nothing.
+    if (backup_available) {
+        const check = db.prepare("SELECT 1 FROM watch_history LIMIT 1") orelse return error.SqlFailed;
+        defer db.finalize(check);
+        if (db.step(check) != db.c.SQLITE_ROW) return error.NoHistory;
+    }
+    try db.execChecked("DROP TABLE IF EXISTS watch_history_backup");
+    try db.execChecked("CREATE TABLE watch_history_backup AS SELECT * FROM watch_history");
+    try db.execChecked("DELETE FROM watch_history");
+    try @import("../services/library_store.zig").removeKind("watch");
+    try tx.commit();
     backup_available = true;
     init();
 }
 
 /// Restore the snapshot taken by the last clearAll().
-pub fn restoreBackup() void {
-    if (!backup_available) return;
-    db.exec("INSERT INTO watch_history SELECT * FROM watch_history_backup");
-    db.exec("DROP TABLE watch_history_backup");
-    @import("../services/library_store.zig").restoreWatchHistory();
+pub fn restoreBackup() !void {
+    if (!backup_available) return error.NoHistory;
+    var tx = try db.beginTransaction();
+    defer tx.deinit();
+    // Replaying an item after a clear creates a newer row. Keep that progress
+    // and restore every other row, even if a migrated DB orders columns differently.
+    const columns = "name, percent, link, position_secs, duration_secs, file_key, catalog_tmdb_id, updated_at";
+    try db.execChecked("INSERT INTO watch_history (" ++ columns ++ ") SELECT " ++ columns ++
+        " FROM watch_history_backup WHERE true ON CONFLICT(name) DO NOTHING");
+    try @import("../services/library_store.zig").restoreWatchHistory();
+    try db.execChecked("DROP TABLE watch_history_backup");
+    try tx.commit();
     backup_available = false;
     load();
 }

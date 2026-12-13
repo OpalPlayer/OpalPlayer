@@ -324,6 +324,7 @@ pub fn classifyOmnibox(input: []const u8) OmniboxIntent {
     if (s.len == 0) return .empty;
     if (s.len > 1 and s[0] == '?') return .memory;
     if (s[0] == '>') return .assistant;
+    if (@import("recall_pure.zig").explicitSearch(s) != null) return .search;
     if (hasScheme(s) or isExplicitPath(s) or looksLikeHost(s)) return .open;
     // Bare local filenames such as movie.mkv have a dot and resemble hosts, but
     // the content router knows their extension and should send them to mpv.
@@ -569,6 +570,8 @@ test "omnibox classifies links paths questions and searches" {
     try std.testing.expectEqual(OmniboxIntent.assistant, classifyOmnibox(">summarize this"));
     try std.testing.expectEqual(OmniboxIntent.assistant, classifyOmnibox("what should I watch?"));
     try std.testing.expectEqual(OmniboxIntent.search, classifyOmnibox("reacher season four"));
+    try std.testing.expectEqual(OmniboxIntent.search, classifyOmnibox("scene: are you there?"));
+    try std.testing.expectEqual(OmniboxIntent.search, classifyOmnibox("semantic: my movie.mp4"));
 }
 
 test "resolveOpenTarget preserves files and prefixes bare hosts" {

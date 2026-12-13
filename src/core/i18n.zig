@@ -18,7 +18,7 @@ var pref_buf: [16]u8 = @splat(0);
 var pref_len: usize = 0;
 
 pub fn t(key: Key) []const u8 {
-    return pure.resolved[current.load(.acquire)][@intFromEnum(key)];
+    return pure.resolved[current.load(.acquire)][@backingInt(key)];
 }
 
 /// Format a translated template (`{0}`, `{1}`, ...) into `buf`.
@@ -66,6 +66,10 @@ pub fn apply() void {
 
 var platform_buf: [32]u8 = undefined;
 
+pub fn systemIndex() usize {
+    return pure.negotiate(&tags, systemLocale());
+}
+
 fn systemLocale() []const u8 {
     var env: [3]?[]const u8 = undefined;
     for ([_][*:0]const u8{ "LC_ALL", "LC_MESSAGES", "LANG" }, 0..) |name, i| env[i] = io.getenv(name);
@@ -74,6 +78,17 @@ fn systemLocale() []const u8 {
 
 /// First entry of the user's preferred languages ("es-ES"), or "".
 fn platformLocale() []const u8 {
+    if (comptime builtin.os.tag == .windows) {
+        const win = struct {
+            extern "kernel32" fn GetUserDefaultLocaleName([*]u16, c_int) callconv(.winapi) c_int;
+        };
+        var wide: [85]u16 = undefined;
+        const n = win.GetUserDefaultLocaleName(&wide, wide.len);
+        if (n <= 1 or n > platform_buf.len + 1) return "";
+        const len: usize = @intCast(n - 1);
+        for (wide[0..len], 0..) |ch, i| platform_buf[i] = std.math.cast(u8, ch) orelse return "";
+        return platform_buf[0..len];
+    }
     if (comptime !builtin.os.tag.isDarwin()) return "";
     const langs = Cf.CFLocaleCopyPreferredLanguages() orelse return "";
     defer Cf.CFRelease(langs);

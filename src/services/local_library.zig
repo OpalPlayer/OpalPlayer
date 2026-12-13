@@ -80,7 +80,7 @@ fn scanWorker() void {
     // SQLite transactions are connection scoped. A scan must never begin or
     // commit a transaction on the connection shared with config and Home.
     var dbpath: [512]u8 = undefined;
-    var cpath: [512]u8 = undefined;
+    var cpath: [@import("../core/paths.zig").profile_path_capacity]u8 = undefined;
     const path = @import("../core/paths.zig").zigzagDbFile(&dbpath);
     const zpath = @import("opal-fmt").bufPrintZ(&cpath, "{s}", .{path}) catch return;
     var connection: ?*db.Sqlite3 = null;

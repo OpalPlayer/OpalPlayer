@@ -243,7 +243,6 @@ pub fn transportBusy(t: Transport) bool {
 /// subtitles, close) always fit.
 pub const CONTROL_CONTENT_HEIGHT: f32 = 36;
 pub const CONTROL_VERTICAL_PADDING: f32 = 2;
-pub const BACKDROP_SLICE_HEIGHT: f32 = 11;
 
 pub const BarLayout = struct {
     /// The 120px volume track (the mute button always stays).
@@ -708,8 +707,6 @@ test "compact title respects measured width and UTF8 boundaries" {
 
 test "single compact control strip stays forty logical points tall" {
     try expect(CONTROL_CONTENT_HEIGHT + 2 * CONTROL_VERTICAL_PADDING == 40);
-    // Decorative scrim must not impose the old three-row panel height.
-    try expect(6 * BACKDROP_SLICE_HEIGHT <= 26 + CONTROL_CONTENT_HEIGHT + 2 * CONTROL_VERTICAL_PADDING);
     for ([_]f32{ 320, 400, 460 }) |width| {
         const fit = barLayout(width);
         try expect(!fit.volume_slider and !fit.skip_buttons);
@@ -771,4 +768,26 @@ pub fn showMediaTitleInControls(is_macos: bool) bool {
 test "macOS controls omit duplicate window title and other desktops retain context" {
     try std.testing.expect(!showMediaTitleInControls(true));
     try std.testing.expect(showMediaTitleInControls(false));
+}
+
+/// Remove decorative emoji prefixes unsupported by the player font. Preserve
+/// the original if there is no readable title left, and keep interior symbols.
+pub fn displayTitle(title: []const u8) []const u8 {
+    var text = std.mem.trim(u8, title, " \t\r\n");
+    while (text.len > 0) {
+        const n = std.unicode.utf8ByteSequenceLength(text[0]) catch break;
+        if (n > text.len) break;
+        const cp = std.unicode.utf8Decode(text[0..n]) catch break;
+        switch (cp) {
+            0x1f300...0x1faff, 0xfe0f, 0x200d, 0xfffd => text = std.mem.trimStart(u8, text[n..], " \t"),
+            else => break,
+        }
+    }
+    return if (text.len > 0) text else title;
+}
+
+test "player titles keep meaningful text and strip unsupported opening decoration" {
+    try expectEqualStrings("Trending Mix", displayTitle(" \u{1f525}\u{1f3b5} Trending Mix "));
+    try expectEqualStrings("東京 \u{1f3b5}", displayTitle("東京 \u{1f3b5}"));
+    try expectEqualStrings("\u{1f3b5}", displayTitle("\u{1f3b5}"));
 }

@@ -32,6 +32,11 @@ var more = true;
 var preview: ?usize = null;
 var actual_size = false;
 var show_filmstrip = true;
+var focus_preview = false;
+
+pub fn focusedPreview() bool {
+    return focus_preview and preview != null and state.app.router.current == .browse and state.app.browse_source == .Wallpapers;
+}
 const full_image = @import("../ui/wallpaper_image.zig");
 const desktop = @import("wallpaper_desktop.zig");
 var motion: @import("../ui/media_preview.zig").Player = .{};
@@ -345,6 +350,27 @@ pub fn renderContent() void {
     desktop.poll();
     if (!loaded) search("");
     if (preview == null) full_image.releaseIfClosed();
+    if (focusedPreview()) {
+        mutex.lock();
+        const index = @min(preview.?, count -| 1);
+        const row = if (count != 0) rows.items[index] else pure.Row{};
+        const total = count;
+        mutex.unlock();
+        if (total == 0) return closeGallery();
+        var stage = dvui.overlay(@src(), .{ .expand = .both });
+        defer stage.deinit();
+        renderCanvas(row, index, total, false, if (row.media == .image) full_image.get(row.original.text(), row.page.text()) else null);
+        var exit = dvui.box(@src(), .{}, .{
+            .gravity_x = 1,
+            .margin = dvui.Rect.all(10),
+            .background = true,
+            .color_fill = .{ .color = theme.playerGlass(184) },
+            .corners = dvui.CornerRect.all(theme.radius.pill),
+        });
+        defer exit.deinit();
+        if (components.iconButton(@src(), icons.tvg.lucide.@"minimize-2", "Exit immersive preview · Esc", false)) focus_preview = false;
+        return;
+    }
     var toolbar = filters.begin(@src());
     if (preview != null) {
         renderGallery(&toolbar);
@@ -494,6 +520,7 @@ fn openGallery(index: usize) void {
 }
 fn closeGallery() void {
     motion.deinit();
+    focus_preview = false;
     preview = null;
     full_image.reset();
     if (selected == .saved) start(false);
@@ -511,7 +538,12 @@ pub fn galleryKey(key: dvui.enums.Key) bool {
     switch (key) {
         .left => moveGallery(-1),
         .right => moveGallery(1),
-        .escape => closeGallery(),
+        .escape => if (focus_preview) {
+            focus_preview = false;
+        } else closeGallery(),
+        .f => {
+            focus_preview = !focus_preview;
+        },
         .home => openGallery(0),
         .end => {
             mutex.lock();
@@ -548,12 +580,16 @@ fn renderGallery(toolbar: anytype) void {
     if (components.iconButton(@src(), icons.tvg.lucide.@"chevron-left", "Previous · Left arrow", false)) moveGallery(-1);
     _ = dvui.label(@src(), "{d} / {d}", .{ index + 1, total }, .{ .gravity_y = 0.5, .color_text = .{ .color = theme.colors.text_secondary } });
     if (components.iconButton(@src(), icons.tvg.lucide.@"chevron-right", "Next · Right arrow", false)) moveGallery(1);
-    if (row.media == .image and components.iconButton(@src(), icons.tvg.lucide.@"maximize-2", "Fit / actual size · scroll to pan", actual_size)) {
+    if (components.iconButton(@src(), icons.tvg.lucide.@"maximize-2", "Immersive preview · F", false)) {
+        focus_preview = true;
+        dvui.focusWidget(null, null, null);
+    }
+    if (row.media == .image and components.iconButton(@src(), if (actual_size) icons.tvg.lucide.@"zoom-out" else icons.tvg.lucide.@"zoom-in", "Fit / actual size · scroll to pan", actual_size)) {
         actual_size = !actual_size;
         dvui.focusWidget(null, null, null);
     }
     if (row.media != .image and components.iconButton(@src(), if (motion.paused) icons.tvg.lucide.play else icons.tvg.lucide.pause, "Play / pause motion preview", false)) motion.togglePause();
-    if (components.actionButton(@src(), if (row.media == .image) "Apply wallpaper" else "Apply live wallpaper", .primary, 95500)) desktop.request(row, fill_desktop);
+    if (components.actionButton(@src(), if (toolbar.compact) "Apply" else if (row.media == .image) "Apply wallpaper" else "Apply live wallpaper", .primary, 95500)) desktop.request(row, fill_desktop);
     if (components.iconButton(@src(), icons.tvg.lucide.settings, "Wallpaper placement options", apply_options)) apply_options = !apply_options;
     if (components.iconButton(@src(), icons.tvg.lucide.heart, "Save wallpaper (S)", favoriteIndex(&row) != null)) toggleFavorite(row);
     if (components.iconButton(@src(), icons.tvg.lucide.images, "Show thumbnail strip", show_filmstrip)) {
@@ -564,7 +600,14 @@ fn renderGallery(toolbar: anytype) void {
         download(row);
         dvui.focusWidget(null, null, null);
     }
-    if (components.iconButton(@src(), icons.tvg.lucide.@"external-link", "Open source / photographer", false)) @import("../ui/settings.zig").openExternal(row.page.text());
+    // A single metadata label shares the scrollable toolbar. Keep the
+    // original title and credit accessible even on narrow windows.
+    var info_buf: [384]u8 = undefined;
+    const title = if (row.title.len != 0) row.title.text() else "Wallpaper";
+    const info = if (row.author.len == 0) title else std.fmt.bufPrint(&info_buf, "{s} · {s}", .{ title, row.author.text() }) catch title;
+    var link_buf: [448]u8 = undefined;
+    const link_tip = if (toolbar.compact) std.fmt.bufPrint(&link_buf, "{s} · Open source", .{info}) catch info else "Open source / photographer";
+    if (components.iconButton(@src(), icons.tvg.lucide.@"external-link", link_tip, false)) @import("../ui/settings.zig").openExternal(row.page.text());
     if (preview == null or preview.? != index) {
         toolbar.deinit();
         return;
@@ -575,27 +618,30 @@ fn renderGallery(toolbar: anytype) void {
             if (components.iconButton(@src(), icons.tvg.lucide.@"refresh-cw", "Original unavailable · retry", false)) full_image.reset();
         } else dvui.spinner(@src(), .{ .gravity_y = 0.5, .min_size_content = theme.iconSize(.sm) });
     }
-    toolbar.deinit();
-    {
-        var details = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .padding = dvui.Rect.all(8) });
-        defer details.deinit();
-        var title_buf: [384]u8 = undefined;
-        const title = components.twoLineTitle(if (row.title.len > 0) row.title.text() else "Wallpaper", dvui.themeGet().font_body, @max(80, details.data().contentRect().w), &title_buf);
-        _ = dvui.label(@src(), "{s}", .{title}, .{ .expand = .horizontal, .color_text = .{ .color = theme.colors.text_primary } });
-        if (row.author.len > 0) {
-            var author_buf: [256]u8 = undefined;
-            const font = dvui.themeGet().font_body.withSize(theme.font_size.small);
-            const author = components.twoLineTitle(row.author.text(), font, @max(80, details.data().contentRect().w), &author_buf);
-            _ = dvui.label(@src(), "{s}", .{author}, .{ .expand = .horizontal, .font = font, .color_text = .{ .color = theme.colors.text_secondary } });
-        }
+    if (!toolbar.compact) {
+        const font = theme.mediaTitleFont(info, dvui.themeGet().font_body.withSize(theme.font_size.small));
+        var clipped: [388]u8 = undefined;
+        const budget = std.math.clamp(toolbar.scroll.data().contentRect().w - 660, 140, 420);
+        var wd: dvui.WidgetData = undefined;
+        _ = dvui.label(@src(), "{s}", .{components.elideMiddle(info, font, budget, &clipped)}, .{
+            .data_out = &wd,
+            .font = font,
+            .gravity_y = 0.5,
+            .margin = .{ .x = 8 },
+            .color_text = .{ .color = theme.colors.text_secondary },
+        });
+        components.tip(@src(), wd, info);
     }
+    toolbar.deinit();
     if (apply_options) {
         var apply_bar = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .padding = dvui.Rect.all(8) });
         if (filters.item(@src(), .{ .id = 95501, .label = "Fill desktop", .presentation = .label, .active = fill_desktop })) fill_desktop = true;
         if (filters.item(@src(), .{ .id = 95502, .label = "Fit desktop", .presentation = .label, .active = !fill_desktop })) fill_desktop = false;
         apply_bar.deinit();
     }
-    if (desktop.label().len > 0) {
+    // desktop.poll already announces completed actions with a toast.
+    const status = desktop.snapshot();
+    if (status != .idle and status != .applied and status != .stopped) {
         var status_bar = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .padding = dvui.Rect.all(8) });
         components.bodyText(@src(), desktop.label(), theme.colors.text_secondary);
         if (desktop.snapshot() == .active or desktop.snapshot() == .downloading or desktop.snapshot() == .applying) {
@@ -603,10 +649,14 @@ fn renderGallery(toolbar: anytype) void {
         }
         status_bar.deinit();
     }
+    renderCanvas(row, index, total, show_filmstrip, original);
+}
+
+fn renderCanvas(row: pure.Row, index: usize, total: usize, strip_enabled: bool, original: ?dvui.Texture) void {
     // Render the small cached image immediately, then replace it with the original.
     var canvas = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .both, .background = true, .color_fill = .{ .color = dvui.Color.black } });
     {
-        const view_height = @max(1, canvas.data().contentRect().h - @as(f32, if (show_filmstrip) 80 else 0));
+        const view_height = @max(1, canvas.data().contentRect().h - @as(f32, if (strip_enabled) 52 else 0));
         var view = dvui.scrollArea(@src(), .{ .horizontal = .auto, .vertical = .auto }, .{
             .expand = .horizontal,
             .min_size_content = .{ .h = view_height },
@@ -631,21 +681,21 @@ fn renderGallery(toolbar: anytype) void {
         } else dvui.icon(@src(), "Wallpaper", icons.tvg.lucide.image, .{}, .{ .gravity_x = 0.5, .gravity_y = 0.5, .color_text = .{ .color = theme.colors.text_tertiary } });
         view.deinit();
     }
-    if (show_filmstrip) {
-        var strip = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_x = 0.5, .padding = dvui.Rect.all(8) });
-        const slots: usize = @max(1, @as(usize, @intFromFloat(@max(100, canvas.data().contentRect().w - 16) / 100)));
+    if (strip_enabled) {
+        var strip = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_x = 0.5, .padding = dvui.Rect.all(4) });
+        const slots: usize = @max(1, @as(usize, @intFromFloat(@max(72, canvas.data().contentRect().w - 8) / 72)));
         const first = @min(index -| (slots / 2), total -| slots);
         for (first..@min(total, first + slots)) |i| {
             mutex.lock();
             const item = rows.items[i];
             mutex.unlock();
             var thumb: dvui.ButtonWidget = undefined;
-            thumb.init(@src(), .{}, .{ .id_extra = i, .min_size_content = .{ .w = 84, .h = 48 }, .max_size_content = .{ .w = 84, .h = 48 }, .padding = dvui.Rect.all(2), .margin = dvui.Rect.all(2), .border = dvui.Rect.all(2), .color_border = .{ .color = if (i == index) theme.colors.accent else theme.colors.bg_elevated } });
+            thumb.init(@src(), .{}, .{ .id_extra = i, .min_size_content = .{ .w = 64, .h = 36 }, .max_size_content = .{ .w = 64, .h = 36 }, .padding = dvui.Rect.all(0), .margin = dvui.Rect.all(2), .border = dvui.Rect.all(2), .color_border = .{ .color = if (i == index) theme.colors.accent else theme.colors.bg_elevated } });
             thumb.processEvents();
             thumb.drawBackground();
             if (images.get(item.preview.text())) |texture| {
-                const crop = @import("../ui/search_gallery_pure.zig").coverCrop(.{ .w = @floatFromInt(texture.width), .h = @floatFromInt(texture.height) }, .{ .w = 84, .h = 48 });
-                _ = dvui.image(@src(), .{ .source = .{ .texture = texture }, .uv = .{ .x = crop.x, .y = crop.y, .w = crop.w, .h = crop.h } }, .{ .min_size_content = .{ .w = 84, .h = 48 }, .max_size_content = .{ .w = 84, .h = 48 } });
+                const crop = @import("../ui/search_gallery_pure.zig").coverCrop(.{ .w = @floatFromInt(texture.width), .h = @floatFromInt(texture.height) }, .{ .w = 64, .h = 36 });
+                _ = dvui.image(@src(), .{ .source = .{ .texture = texture }, .uv = .{ .x = crop.x, .y = crop.y, .w = crop.w, .h = crop.h } }, .{ .min_size_content = .{ .w = 64, .h = 36 }, .max_size_content = .{ .w = 64, .h = 36 } });
             }
             if (thumb.clicked()) openGallery(i);
             thumb.drawFocus();
@@ -802,6 +852,7 @@ pub fn renderConnections() void {
 }
 pub fn setNativeFixtureForTest() void {
     if (!@import("builtin").is_test) @compileError("test only");
+    focus_preview = false;
     preview = null;
     apply_options = false;
     configured = true;
@@ -816,6 +867,8 @@ pub fn setNativeFixtureForTest() void {
     failures = 0;
     for (rows.items[0..count], 0..) |*row, i| {
         row.* = .{ .width = 3840, .height = 2160 };
+        row.title.set("3840 × 2160");
+        row.author.set("Wallhaven");
         var url: [128]u8 = undefined;
         row.preview.set(std.fmt.bufPrint(&url, "https://fixture.test/wallpaper-{d}.jpg", .{i}) catch unreachable);
         row.original.set(row.preview.text());

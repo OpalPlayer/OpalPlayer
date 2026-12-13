@@ -83,6 +83,40 @@ Streaming is split across subscriptions, servers and add-on stacks. Opal puts th
 
 [Source coverage](docs/browse-sources.md) · [Roadmap](ROADMAP.md)
 
+### Search your library and dialogue
+
+Use **All content** in the desktop search bar. Type `scene: blue sky` to find
+timestamped matches in indexed subtitles. Choose **Play at** to jump to a
+match. Type `semantic: quiet coastal mysteries` to search indexed titles and
+scenes by meaning. Opal uses keyword matching when local embeddings are
+unavailable. Both prefixes bypass the usual source search.
+
+### Playback and sources
+
+Choose **Settings → General → Interface language** to preview language names
+and sample labels before switching. **System** follows your device locale.
+Opal includes 22 language packs for shared interface strings. Some screens
+still contain English text. The picker uses [Flagpedia country icons](https://flagpedia.net/download/api)
+stored locally, so opening it works offline.
+
+To inspect a paused video frame on desktop, open **More (⋮) → Hide controls**.
+Move the pointer or press a key to bring the controls back. During playback,
+small pointer movements leave the picture clear and **Tab** reveals the controls.
+Double-click the video to enter or leave fullscreen.
+
+In **Wallpapers**, open an image or motion preview and press **F** to hide
+the surrounding interface. Use **←** and **→** to browse, **S** to save a
+favorite, and **Esc** to return to the toolbar and thumbnails.
+
+Under **Settings → Playback → Skip intros & credits**, choose **Show button**
+or **Auto-skip**. Automatic skipping uses your category choices and requires
+a confident marker. Press **Tab** while watching Live TV to toggle channel details.
+
+In **Plugins → Sources**, select **Install all plugins** or filter the list and
+choose **Install matching**. Review the count before confirming. **Cancel**
+keeps sources already installed. A request in progress can take a few seconds
+to stop. Use **Retry failed** to retry only the sources that failed.
+
 ## See it
 
 <table>
@@ -213,6 +247,14 @@ git clone --recurse-submodules https://github.com/OpalPlayer/OpalPlayer.git
 cd OpalPlayer
 zig build run
 ```
+
+Desktop development launches with `zig build run` or `./dev.sh` install the
+bundled source plugins in the active configuration. Each new source is added
+once, so removing it later sticks. This does not install executable add-ons.
+Set `OPAL_DEV_PLUGINS=0` to skip automatic installation. Use
+`zig build -Ddev-plugins=true` for a standalone development binary with the
+same default. Normal packaged builds keep manual installation. Use a separate
+development configuration if you also run a release against the same account.
 
 <details>
 <summary><b>Linux and development</b></summary>

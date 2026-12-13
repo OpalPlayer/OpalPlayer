@@ -107,7 +107,8 @@ pub fn merge(lists: [3][]const Seg, out: []Seg) usize {
     for (lists) |list| {
         var here: std.EnumSet(Category) = .empty;
         for (list) |s| {
-            if (!skippable(s.category) or !(s.end > s.start)) continue;
+            if (!skippable(s.category) or !(s.start >= 0 and s.end > s.start) or
+                !std.math.isFinite(s.end) or !(s.confidence >= DISPLAY_MIN_CONFIDENCE and s.confidence <= 1)) continue;
             if (claimed.contains(s.category)) continue;
             const clash = for (out[0..n]) |o| {
                 if (overlaps(o, s)) break true;
@@ -150,10 +151,12 @@ pub const Context = struct {
 };
 
 pub fn decide(pos: f64, segs: []const Seg, ctx: Context) ?Decision {
-    if (ctx.mode == .off) return null;
+    if (ctx.mode == .off or !std.math.isFinite(pos) or pos < 0) return null;
     for (segs, 0..) |s, i| {
         if (pos < s.start or pos >= s.end) continue;
-        if (!skippable(s.category) or s.confidence < DISPLAY_MIN_CONFIDENCE) return null;
+        if (!skippable(s.category) or !(s.confidence >= DISPLAY_MIN_CONFIDENCE and s.confidence <= 1) or
+            !std.math.isFinite(s.end) or s.start < 0) continue;
+        if (ctx.duration > 0 and s.end > ctx.duration + 1) continue;
         const near_eof = ctx.duration > 0 and s.end >= ctx.duration - NEXT_EPISODE_SLACK_S;
         const action: Action = if ((s.category == .credits or s.category == .preview) and near_eof and ctx.has_next)
             .next_episode
@@ -162,7 +165,7 @@ pub fn decide(pos: f64, segs: []const Seg, ctx: Context) ?Decision {
         const latched = ctx.latch >= 0 and @as(usize, @intCast(ctx.latch)) == i;
         return .{
             .index = i,
-            .target = s.end,
+            .target = if (ctx.duration > 0) @min(s.end, ctx.duration) else s.end,
             .category = s.category,
             .source = s.source,
             .action = action,
@@ -194,6 +197,19 @@ pub fn kindName(c: Category) []const u8 {
 // Tests
 // ══════════════════════════════════════════════════════════════════════════
 const testing = std.testing;
+
+test "bad metadata cannot trigger a skip or hide a valid fallback" {
+    const invalid = [_]Seg{
+        .{ .category = .intro, .start = 0, .end = std.math.inf(f64), .source = .anime_skip },
+        .{ .category = .intro, .start = 0, .end = 60, .confidence = 0.1, .source = .anime_skip },
+    };
+    const valid = [_]Seg{.{ .category = .intro, .start = 0, .end = 45, .source = .chapters }};
+    var out: [4]Seg = undefined;
+    try std.testing.expectEqual(@as(usize, 1), merge(.{ &invalid, &valid, &.{} }, &out));
+    try std.testing.expectEqual(Source.chapters, out[0].source);
+    try std.testing.expect(decide(5, &valid, .{ .mode = .auto, .prefs = .{}, .duration = 20 }) == null);
+    try std.testing.expect(decide(std.math.nan(f64), &valid, .{ .mode = .auto, .prefs = .{} }) == null);
+}
 
 test "mode migration keeps the legacy anime toggle's behaviour" {
     try testing.expectEqual(Mode.auto, legacyMode(true));

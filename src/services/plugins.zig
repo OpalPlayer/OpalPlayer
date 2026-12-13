@@ -165,6 +165,33 @@ pub fn verifySourceLayoutForTest() !void {
     }
 }
 var source_catalog: [source_repo.MAX]source_repo.Plugin = undefined;
+// Each row otherwise stats a file on every frame, even while just scrolling.
+// Keep external edits visible on the next refresh and invalidate immediately
+// after a catalog change, write or removal. The worker still checks disk.
+const InstalledCache = struct {
+    flags: [source_repo.MAX]bool = @splat(false),
+    count: usize = 0,
+    checked_ms: ?i64 = null,
+    catalog_generation: u64 = 0,
+    last: source_repo.InstallSnapshot = .{},
+
+    fn current(self: *const InstalledCache, now_ms: i64, generation: u64, op: source_repo.InstallSnapshot) bool {
+        const checked = self.checked_ms orelse return false;
+        return generation == self.catalog_generation and now_ms >= checked and now_ms - checked < 1000 and
+            op.stage == self.last.stage and op.installed == self.last.installed and op.batch_id == self.last.batch_id and
+            std.mem.eql(u8, op.idSlice(), self.last.idSlice());
+    }
+};
+var installed_cache: InstalledCache = .{};
+test "Native Browse installed source cache expires and tracks writes and catalog changes" {
+    var cache = InstalledCache{ .checked_ms = 123, .catalog_generation = 2 };
+    try std.testing.expect(cache.current(124, 2, .{}));
+    try std.testing.expect(!cache.current(1123, 2, .{}));
+    try std.testing.expect(!cache.current(124, 3, .{}));
+    try std.testing.expect(!cache.current(124, 2, .{ .stage = .removed }));
+    cache.last = .{ .stage = .writing, .batch_id = 4 };
+    try std.testing.expect(!cache.current(124, 2, .{ .stage = .writing, .batch_id = 4, .installed = 1 }));
+}
 var bulk_plan: source_repo.InstallPlan = .{};
 var bulk_filter: @TypeOf(src_filter_buf) = undefined;
 var bulk_category: @TypeOf(src_category) = null;
@@ -1520,19 +1547,28 @@ fn renderSourcePlugins() void {
     }
 
     const pp = @import("plugins_pure.zig");
-    const source_count = pr.snapshotCopy(&source_catalog);
+    const generation = pr.catalogGeneration();
+    const operation = pr.installStatus();
+    const now_ms = @import("../core/io_global.zig").monotonicMilliTimestamp();
+    const refresh = !installed_cache.current(now_ms, generation, operation) or @import("builtin").is_test;
+    if (refresh) {
+        installed_cache.count = pr.snapshotCopy(&source_catalog);
+        installed_cache.checked_ms = now_ms;
+        installed_cache.last = operation;
+        installed_cache.catalog_generation = generation;
+    }
+    const source_count = installed_cache.count;
 
     var card = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .padding = dvui.Rect.all(10) });
     defer card.deinit();
-    var installed_flags: [pr.MAX]bool = @splat(false);
+    const installed_flags = &installed_cache.flags;
     var installed_count: usize = 0;
     for (source_catalog[0..source_count], 0..) |*plugin, i| {
-        installed_flags[i] = if (@import("builtin").is_test and source_fixture) i % 3 != 1 else pr.isInstalled(plugin.idSlice());
+        if (refresh) installed_flags[i] = if (@import("builtin").is_test and source_fixture) i % 3 != 1 else pr.isInstalled(plugin.idSlice());
         if (installed_flags[i]) installed_count += 1;
     }
     if (@import("builtin").is_test) source_rect_count = 0;
 
-    const operation = pr.installStatus();
     const busy = operation.stage == .fetching or operation.stage == .writing;
     const filters = @import("../ui/browse_filters.zig");
     // Row 1: page navigation, search, catalog actions (right-aligned).
@@ -1556,7 +1592,7 @@ fn renderSourcePlugins() void {
         if (components.iconButton(@src(), icons.tvg.lucide.@"refresh-cw", if (catalog_state == .err) "Refresh failed · saved catalog shown · retry" else "Refresh catalog", false)) _ = pr.refresh();
         if (components.iconButton(@src(), icons.tvg.lucide.settings, "Advanced repositories", Advanced.open)) Advanced.open = !Advanced.open;
     }
-    if (source_count == 0) {
+    if (source_count == 0 and operation.total == 0) {
         dvui.labelNoFmt(@src(), "No sources available", .{}, .{ .color_text = .{ .color = theme.colors.text_tertiary } });
         return;
     }
@@ -1650,9 +1686,25 @@ fn renderSourcePlugins() void {
         defer result.deinit();
         if (busy) {
             dvui.spinner(@src(), .{ .min_size_content = theme.iconSize(.sm) });
-            _ = dvui.label(@src(), "Installing plugins  {d} / {d}", .{ operation.completed, operation.total }, .{ .color_text = .{ .color = theme.colors.accent } });
+            const verb: []const u8 = if (operation.cancel_requested) "Stopping" else "Installing plugins";
+            _ = dvui.label(@src(), "{s}  {d} / {d}", .{ verb, operation.completed, operation.total }, .{ .color_text = .{ .color = theme.colors.accent } });
+            if (!operation.cancel_requested and components.actionButton(@src(), "Cancel", .secondary, 83110)) pr.cancelBatch(operation.batch_id);
         } else {
-            _ = dvui.label(@src(), "{d} installed  ·  {d} skipped  ·  {d} failed", .{ operation.installed, operation.completed - operation.failed - operation.installed, operation.failed }, .{ .color_text = .{ .color = theme.colors.text_secondary } });
+            if (operation.stage == .cancelled) {
+                _ = dvui.label(@src(), "Cancelled  ·  {d} remaining", .{operation.total - operation.completed}, .{ .color_text = .{ .color = theme.colors.text_primary } });
+            }
+            _ = dvui.label(@src(), "{d} installed  ·  {d} skipped", .{ operation.installed, operation.completed - operation.failed - operation.installed }, .{ .color_text = .{ .color = theme.colors.text_secondary } });
+            if (operation.failed > 0) {
+                var retry_buf: [48]u8 = undefined;
+                const retry = std.fmt.bufPrint(&retry_buf, "Retry {d} failed", .{operation.failed}) catch "Retry failed";
+                if (components.actionButton(@src(), retry, .primary, 83111)) {
+                    switch (pr.retryFailed(operation.batch_id)) {
+                        .accepted => {},
+                        .busy, .unchanged => state.showToastTyped("Source operation changed. Check the latest results.", .info),
+                        else => state.showToastTyped("Could not retry installation.", .err),
+                    }
+                }
+            }
             if (operation.failed > 0 and components.actionButton(@src(), "View logs", .secondary, 83109)) state.navigateToTab(.Logs);
         }
     }

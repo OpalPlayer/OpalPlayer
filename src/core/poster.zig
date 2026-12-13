@@ -25,6 +25,17 @@ pub const decodeCover = @import("image_decode.zig").cover;
 /// fill grids ~2x faster while using far less memory than 8 unscaled slots.
 var in_flight: std.atomic.Value(u32) = std.atomic.Value(u32).init(0);
 const MAX_CONCURRENT: u32 = 16;
+const ArtworkRequests = @import("artwork_requests_pure.zig").Requests(MAX_CONCURRENT);
+var artwork_requests: ArtworkRequests = .{};
+var artwork_lock: @import("sync.zig").Mutex = .{};
+
+fn releaseArtwork(slot: ?usize) void {
+    if (slot) |index| {
+        artwork_lock.lock();
+        defer artwork_lock.unlock();
+        artwork_requests.release(index);
+    }
+}
 
 /// Shared global cap for providers that decode posters in their OWN worker
 /// (jellyfin auth-in-URL, plugins via curl) instead of fetchAsync. Claim a slot
@@ -199,7 +210,7 @@ fn cacheSelect(stmt: *db.Stmt, key: i64) ?[]u8 {
     db.bindInt64(stmt, 1, key);
     if (db.step(stmt) == db.c.SQLITE_ROW) {
         if (db.columnBlob(stmt, 0)) |blob| {
-            if (blob.len == 0) return null;
+            if (blob.len == 0 or blob.len > 512 * 1024) return null;
             const copy = c_alloc.alloc(u8, blob.len) catch return null;
             @memcpy(copy, blob);
             return copy;
@@ -311,32 +322,70 @@ pub const PosterRequest = struct {
     fetching_flag: *bool,
 };
 
-/// Fetch a poster image from URL in a background thread.
-/// Sets fetching_flag while working, writes pixels/w/h on success.
-//
-// Legacy callers must keep output fields alive while the worker runs. New
-// callers should stage their outputs and use fetchAsyncPublished's atomic
-// completion handoff, as the catalog does, before reading or recycling them.
+const Pending = @import("poster_pending.zig").Pending;
+var pending: [MAX_CONCURRENT]Pending = @splat(.{});
+
+/// Only the UI thread touches live rows. Retire a row with deinitPoster
+/// before reusing or freeing it. The worker owns only fixed staging storage.
 pub fn fetchAsync(url: []const u8, pixels_out: *?[]u8, w_out: *u32, h_out: *u32, fetching_flag: *bool) void {
-    _ = fetchAsyncPublished(url, pixels_out, w_out, h_out, fetching_flag, null);
+    if (fetching_flag.* or pixels_out.* != null) return;
+    for (&pending) |*job| {
+        if (job.active) continue;
+        if (startFetch(url, &job.pixels, &job.w, &job.h, &job.fetching, &job.done, false)) {
+            job.attach(pixels_out, w_out, h_out, fetching_flag);
+        }
+        return;
+    }
+}
+
+pub fn collectPending() void {
+    for (&pending) |*job| job.collect(c_alloc);
+}
+
+/// Called after the worker barrier. Destinations may already be retired.
+pub fn shutdown() void {
+    for (&pending) |*job| {
+        job.destination = null;
+        job.collect(c_alloc);
+    }
+    memCacheClear();
 }
 
 /// Optional completion handoff for callers that stage images outside live rows.
 /// Output storage must survive until completion is acquired by the caller.
 pub fn fetchAsyncPublished(url: []const u8, pixels_out: *?[]u8, w_out: *u32, h_out: *u32, fetching_flag: *bool, completion: ?*std.atomic.Value(bool)) bool {
+    return startFetch(url, pixels_out, w_out, h_out, fetching_flag, completion, completion != null);
+}
+
+fn startFetch(url: []const u8, pixels_out: *?[]u8, w_out: *u32, h_out: *u32, fetching_flag: *bool, completion: ?*std.atomic.Value(bool), deduplicate: bool) bool {
     if (fetching_flag.*) return false;
     // Bound the URL and copy it by value into the worker args (CLAUDE.md:
     // never pass a slice into a mutable array to a detached thread). Callers
     // pass item.poster_url[0..len] — a slice into a results[] buffer that a
     // fetch worker may rewrite mid-flight. Copy the bytes so each worker owns
     // its URL and there's no shared-slice race.
-    if (url.len > 1024) return false;
+    if (url.len == 0 or url.len > 1024) return false;
     // Don't set fetching_flag when over the cap — leave the card unfetched so
     // it retries on a later frame once an in-flight slot frees.
     if (!tryClaimSlot()) return false;
+    // Published requests (Home, anime and TMDB) already retry when admission
+    // fails. Let one worker warm the shared cache for duplicate cards instead
+    // of filling the pool with identical HTTP requests. Legacy callers can
+    // treat a refusal as permanent, so leave their admission unchanged.
+    var slot: ?usize = null;
+    if (deduplicate) {
+        const key = cacheKey(url);
+        artwork_lock.lock();
+        slot = artwork_requests.claim(key);
+        artwork_lock.unlock();
+        if (slot == null) {
+            releaseSlot();
+            return false;
+        }
+    }
     fetching_flag.* = true;
 
-    const Args = struct { url_buf: [1024]u8, url_len: usize, pix: *?[]u8, w: *u32, h: *u32, flag: *bool, completion: ?*std.atomic.Value(bool) };
+    const Args = struct { url_buf: [1024]u8, url_len: usize, pix: *?[]u8, w: *u32, h: *u32, flag: *bool, completion: ?*std.atomic.Value(bool), slot: ?usize };
 
     var url_buf: [1024]u8 = undefined;
     @memcpy(url_buf[0..url.len], url);
@@ -349,6 +398,7 @@ pub fn fetchAsyncPublished(url: []const u8, pixels_out: *?[]u8, w_out: *u32, h_o
                 @import("state.zig").wakeUi();
             }
             defer releaseSlot();
+            defer releaseArtwork(args.slot);
 
             const workers = @import("workers.zig");
             if (workers.isQuitting()) return;
@@ -420,15 +470,11 @@ pub fn fetchAsyncPublished(url: []const u8, pixels_out: *?[]u8, w_out: *u32, h_o
             args.w.* = target.w;
             args.h.* = target.h;
             args.pix.* = p_slice;
-            // Wake the UI thread so the poster shows immediately. Browse/TMDB
-            // grids have no timer, so without this the decoded poster only
-            // "pops in" on the next incidental repaint (mouse move, etc.). The
-            // *Window form of refresh is thread-safe and its lock also publishes
-            // the w/h/pix writes above with proper ordering for uploadIfReady.
-            if (@import("state.zig").app.dvui_win) |win| dvui.refresh(win, @src(), null);
+            // The deferred wake runs once, after the result is published.
         }
-    }.worker, .{Args{ .url_buf = url_buf, .url_len = url.len, .pix = pixels_out, .w = w_out, .h = h_out, .flag = fetching_flag, .completion = completion }}) catch {
+    }.worker, .{Args{ .url_buf = url_buf, .url_len = url.len, .pix = pixels_out, .w = w_out, .h = h_out, .flag = fetching_flag, .completion = completion, .slot = slot }}) catch {
         fetching_flag.* = false;
+        releaseArtwork(slot);
         releaseSlot(); // spawn failed — release the slot we reserved
         return false;
     };
@@ -489,6 +535,7 @@ pub fn uploadIfReady(pixels: *?[]u8, w: u32, h: u32, tex: *?dvui.Texture) bool {
 
 /// Free a poster texture and associated memory.
 pub fn deinitPoster(pixels: *?[]u8, tex: *?dvui.Texture) void {
+    for (&pending) |*job| job.detach(pixels);
     if (tex.*) |t| {
         // textureDestroyLater needs a frame in progress. Shutdown teardown
         // (search.deinitGallery) runs after the last frame, when dvui has no

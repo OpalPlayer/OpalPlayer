@@ -569,9 +569,8 @@ pub fn coreInit() !void {
             // Build/refresh the recursive local-media index off the startup and
             // search hot paths. Queries use the previous durable snapshot now.
             @import("services/local_library.zig").scanAsync();
-            // Load installed source endpoints (OpalPlayer/plugins). No file → every
-            // gated source stays inert until the user installs it.
-            @import("core/source_config.zig").reload();
+            // coreInit already read this profile before the first frame.
+            // Source installs, migrations and removals reload on changes.
             @import("services/plugin_repo.zig").init(); // load saved GitHub token
             {
                 // Bring already-installed sources up to the bundled manifest.
@@ -600,6 +599,12 @@ pub fn coreInit() !void {
                 // served under a 200) were still live add-ons in existing
                 // profiles after both were dropped from the shipped list.
                 _ = pr.retireDeadSources();
+                if (!mobile and !state.app.is_headless and !builtin.is_test) {
+                    const opts = @import("build_options");
+                    const dev_build = @hasDecl(opts, "dev_plugins") and opts.dev_plugins;
+                    if (pr.devDefaultsEnabled(dev_build, @import("core/io_global.zig").getenv("OPAL_DEV_PLUGINS")))
+                        pr.installDevDefaults();
+                }
             }
             @import("services/trakt.zig").init(); // load saved Trakt credentials/token
             @import("services/anilist.zig").init(); // load encrypted AniList token + retry queued progress
@@ -1039,6 +1044,7 @@ pub fn appDeinit() void {
     @import("services/browser_privacy.zig").shutdown();
     @import("services/wallpaper_desktop.zig").deinitNative();
     workers.beginShutdownAndDrain(800);
+    @import("core/poster.zig").shutdown();
     @import("services/podcasts.zig").closeEpisodes();
     @import("ui/local_library_ui.zig").deinit();
     @import("services/source_request.zig").deinit();
@@ -1354,6 +1360,7 @@ fn appFrame() !dvui.App.Result {
     // Profile switch: quit normally; appDeinit re-executes into the new profile.
     if (@import("services/profiles.zig").restartRequested()) return .close;
     if (@import("services/updater.zig").restartRequested()) return .close;
+    @import("core/poster.zig").collectPending();
     @import("services/updater.zig").tick();
 
     // A true startup_frame_submitted means the preceding callback returned,
@@ -1699,14 +1706,43 @@ fn appFrame() !dvui.App.Result {
     @import("macos/app_menu.zig").frameTick();
     input.processGlobalInputs();
 
-    // Track mouse motion — feeds the shared chrome idle clock.
+    // Keep hover coordinates precise while filtering tiny pointer tremors
+    // out of the shared chrome clock. Keep a stationary drag visible too.
+    const Chrome = struct {
+        var pointer: @import("ui/mobile_layout_pure.zig").ChromePointer = .{};
+    };
+    const in_player = state.app.router.current == .player;
+    var reveal = in_player and dvui.captureMouseGet(null) != null;
     for (dvui.events()) |*e| {
-        if (e.evt == .mouse and (e.evt.mouse.action == .motion or e.evt.mouse.action == .press or e.evt.mouse.action == .release)) {
-            state.app.last_mouse_x = e.evt.mouse.p.x;
-            state.app.last_mouse_y = e.evt.mouse.p.y;
-            state.app.last_mouse_move_ms = @import("core/io_global.zig").milliTimestamp();
+        if (e.evt == .mouse) {
+            const mouse = e.evt.mouse;
+            switch (mouse.action) {
+                .motion, .press, .release => {
+                    state.app.last_mouse_x = mouse.p.x;
+                    state.app.last_mouse_y = mouse.p.y;
+                    if (Chrome.pointer.activity(mouse.p.x, mouse.p.y, !in_player or mouse.action != .motion)) {
+                        reveal = true;
+                        if (mouse.action != .release) state.app.frame_focus = false;
+                    }
+                },
+                else => {},
+            }
+        } else if (in_player and e.evt == .key and e.evt.key.action == .down) {
+            // Reveal focusable controls before DVUI resolves Tab/Shift+Tab.
+            if (e.evt.key.code == .tab or state.app.frame_focus) reveal = true;
+            state.app.frame_focus = false;
         }
     }
+    if (state.app.frame_focus) {
+        const idx = state.app.active_player_idx;
+        if (!in_player or idx >= state.app.players.items.len or
+            !state.app.players.items[idx].cached_paused or state.app.players.items[idx].texture == null)
+        {
+            state.app.frame_focus = false;
+            reveal = true;
+        }
+    }
+    if (reveal) state.app.last_mouse_move_ms = @import("core/io_global.zig").milliTimestamp();
 
     // Control-overlay visibility follows the same WALL-CLOCK idle threshold as
     // every other chrome layer (chrome_autohide). The old version counted
@@ -1728,7 +1764,7 @@ fn appFrame() !dvui.App.Result {
         if (!hold and state.app.active_player_idx < state.app.players.items.len) {
             hold = state.app.players.items[state.app.active_player_idx].cached_paused;
         }
-        state.app.show_cell_overlay = hold or idle_ms < autohide.DEFAULT_THRESHOLD_MS + autohide.FADE_MS;
+        state.app.show_cell_overlay = !state.app.frame_focus and (hold or idle_ms < autohide.DEFAULT_THRESHOLD_MS + autohide.FADE_MS);
     }
 
     // Seek sync: when active player seeks, sync all others

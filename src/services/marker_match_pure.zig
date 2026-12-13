@@ -316,6 +316,14 @@ fn isShortTag(tok: []const u8, tag: []const u8) bool {
 pub fn classifyChapter(title: []const u8) ?Category {
     const t = std.mem.trim(u8, title, " \t\r\n");
     if (t.len == 0) return null;
+    // These are story sections, even though their names contain an exact
+    // marker keyword. Never jump over a cold open or a mid-credits scene.
+    for ([_][]const u8{ "cold opening", "opening scene", "opening act", "post credits", "post-credits", "mid credits", "mid-credits", "after credits", "end credits scene", "ending scene" }) |name| {
+        if (hasWord(t, name)) return null;
+    }
+    for ([_][]const u8{ "main title sequence", "theme song", "title credits", "opening theme", "opening song", "opening animation" }) |name| {
+        if (hasWord(t, name)) return .intro;
+    }
     // "Opening Credits" is an intro, "Previously on" a recap — check the
     // more specific phrases first.
     if (hasWord(t, "opening credits") or hasWord(t, "opening titles")) return .intro;
@@ -333,7 +341,8 @@ pub fn classifyChapter(title: []const u8) ?Category {
         if (isShortTag(tok, "op")) tag = tag orelse .intro;
         if (isShortTag(tok, "ed")) tag = tag orelse .credits;
     }
-    if (toks <= 3) return tag;
+    if (toks == 1) return tag;
+    if (toks <= 3 and tag != null and (hasWord(t, "theme") or hasWord(t, "song") or hasWord(t, "version"))) return tag;
     return null;
 }
 
@@ -551,6 +560,12 @@ test "classifyChapter: english, tags, localized, and story chapters" {
         .{ "Pending Doom", null },        .{ "Ed's Long Story Of The Day", null },
         .{ "", null },                    .{ "Introduction", null },
         .{ "Op. 27 in the Night", null },
+        .{ "Ed meets Roy", null },
+        .{ "Opening Scene", null },
+        .{ "Mid-credits scene", null },
+        .{ "Post Credits", null },
+        .{ "Theme Song", C.intro },
+        .{ "OP2 Theme", C.intro },
     };
     for (cases) |cse| {
         const got = classifyChapter(cse[0]);

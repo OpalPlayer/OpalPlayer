@@ -81,7 +81,7 @@ fn browserToolbarActive() bool {
 pub fn mouseInPlayerTopChrome(p: dvui.Point.Physical) bool {
     // Fullscreen omits this layer. Do not let its last rendered rectangle
     // remain as an invisible click blocker over the video.
-    if (state.app.fullscreen_player_idx != null) return false;
+    if (state.app.fullscreen_player_idx != null or state.app.frame_focus) return false;
     const r = player_top_chrome_rect;
     return p.x >= r.x and p.x <= r.x + r.w and p.y >= r.y and p.y <= r.y + r.h;
 }
@@ -288,6 +288,12 @@ pub fn render() !void {
     // rotation into the tablet layout) closes it.
     if (phone_hub != .none and (!phone or state.app.router.current != phone_hub_route or state.app.browse_source != phone_hub_source)) phone_hub = .none;
 
+    const wallpaper = @import("../services/wallpapers.zig");
+    if (wallpaper.focusedPreview()) {
+        wallpaper.renderContent();
+        return;
+    }
+
     // Immersive playback: on the Player route, give the video the whole window by
     // hiding the top nav (and compact bottom tabs) once the viewer goes idle or
     // enters fullscreen — parity with the legacy layout's chrome auto-hide
@@ -314,7 +320,7 @@ pub fn render() !void {
             .threshold_ms = autohide.DEFAULT_THRESHOLD_MS,
         });
     }
-    const immersive = state.app.router.current == .player and autohide.playerImmersive(fullscreen, hide_eligible, idle_ms);
+    const immersive = state.app.router.current == .player and (state.app.frame_focus or autohide.playerImmersive(fullscreen, hide_eligible, idle_ms));
 
     if (state.app.router.current == .player) {
         // Player is a true layer stack: the video owns the entire route and
@@ -333,28 +339,12 @@ pub fn render() !void {
         if (!immersive) {
             const prev_alpha = dvui.alpha(nav_alpha);
             var top_chrome = dvui.overlay(@src(), .{
+                .min_size_content = .{ .w = 0, .h = 84 },
                 .expand = .horizontal,
                 .gravity_y = 0.0,
             });
-            // A continuous edge gradient reads like polished playback chrome;
-            // separate uniform title/nav fills read as stacked dark toolbars.
-            // Paint this first so all controls float above it.
-            {
-                var backdrop = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal });
-                const edge_alphas = [_]u8{ 96, 92, 86, 78, 68, 56, 44, 32, 20, 10, 4 };
-                inline for (edge_alphas, 0..) |alpha, i| {
-                    var slice = dvui.box(@src(), .{ .dir = .horizontal }, .{
-                        .id_extra = i + 9810,
-                        .expand = .horizontal,
-                        .background = true,
-                        .color_fill = @import("color_compat.zig").wrap(theme.playerGlass(alpha)),
-                        .min_size_content = .{ .w = 0, .h = 9 },
-                        .max_size_content = .{ .w = 0, .h = 9 },
-                    });
-                    slice.deinit();
-                }
-                backdrop.deinit();
-            }
+            // Keep the painted fade outside the navigation hit targets.
+            paintPlayerHeader(top_chrome.data().contentRectScale().r);
             var chrome_controls = dvui.box(@src(), .{ .dir = .vertical }, .{
                 .expand = .horizontal,
                 .gravity_y = 0.0,
@@ -747,6 +737,24 @@ fn renderProfileAndMore(compact: bool) void {
     }
 }
 
+/// The strongest contrast sits under the title and controls. Vertex colors
+/// interpolate across the video without an SDL gradient texture or banding.
+fn paintPlayerHeader(bounds: dvui.Rect.Physical) void {
+    if (bounds.w <= 0 or bounds.h <= 0) return;
+    const stops = [_]dvui.Gradient.Stop{
+        .{ .offset = 0, .color = theme.playerGlass(210) },
+        .{ .offset = 0.25, .color = theme.playerGlass(174) },
+        .{ .offset = 0.50, .color = theme.playerGlass(94) },
+        .{ .offset = 0.78, .color = theme.playerGlass(24) },
+        .{ .offset = 1, .color = theme.playerGlass(0) },
+    };
+    // Extend the wash beyond the buttons so the title has contrast even
+    // over white frames. The extra painted area accepts no pointer events.
+    var wash = bounds;
+    wash.h *= 2;
+    footer.paintPlayerFade(wash, stops);
+}
+
 /// Playback-only header. Browsing destinations and the omnibox belong to the
 /// browsing shell; repeating all of them over a film creates a wall of icons.
 fn renderPlayerTopNav() void {
@@ -785,10 +793,14 @@ fn renderPlayerTopNav() void {
             // Reserve the Back and Settings targets before measuring the title.
             const title_width = @max(0, bar.data().contentRect().w - 96 - 2 * theme.spacing.sm);
             var shortened: [2048]u8 = undefined;
-            const caption = components.elideMiddle(@import("../core/text.zig").safeUtf8(title), dvui.themeGet().font_body, title_width, &shortened);
+            const display_title = @import("footer_pure.zig").displayTitle(@import("../core/text.zig").safeUtf8(title));
+            const font = theme.mediaTitleFont(display_title, dvui.themeGet().font_body);
+            const caption = components.elideMiddle(display_title, font, title_width, &shortened);
             _ = dvui.label(@src(), "{s}", .{caption}, .{
                 .max_size_content = dvui.Options.MaxSize.width(title_width),
-                .color_text = @import("color_compat.zig").wrap(theme.colors.text_primary),
+                .padding = .{},
+                .font = font,
+                .color_text = @import("color_compat.zig").wrap(theme.player_text),
                 .gravity_y = 0.5,
                 .margin = .{ .x = theme.spacing.sm, .y = 0, .w = theme.spacing.sm, .h = 0 },
             });

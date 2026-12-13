@@ -75,7 +75,7 @@ const Conn = struct {
 
     fn open() ?Conn {
         var dbpath: [512]u8 = undefined;
-        var cpath: [512]u8 = undefined;
+        var cpath: [@import("../core/paths.zig").profile_path_capacity]u8 = undefined;
         const path = @import("../core/paths.zig").zigzagDbFile(&dbpath);
         const zpath = @import("opal-fmt").bufPrintZ(&cpath, "{s}", .{path}) catch return null;
         var handle: ?*db.Sqlite3 = null;

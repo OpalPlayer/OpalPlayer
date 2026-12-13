@@ -30,9 +30,14 @@ pub const KeyKind = enum {
 /// Classify a playback link for key selection. Anything with a URI scheme
 /// (magnet:, http://, ytdl://, ...) is remote; "/..." and "file://..." are
 /// local; everything else is a relative local path.
+fn driveAbsolute(link: []const u8) bool {
+    return link.len >= 3 and std.ascii.isAlphabetic(link[0]) and link[1] == ':' and
+        (link[2] == '/' or link[2] == '\\');
+}
+
 pub fn classifyLink(link: []const u8) KeyKind {
     if (link.len == 0) return .remote;
-    if (link[0] == '/') return .local_abs;
+    if (link[0] == '/' or driveAbsolute(link)) return .local_abs;
     if (std.mem.startsWith(u8, link, "file://")) return .local_abs;
     if (std.mem.startsWith(u8, link, "magnet:")) return .remote;
     if (std.mem.indexOf(u8, link, "://") != null) return .remote;
@@ -51,10 +56,10 @@ pub fn classifyLink(link: []const u8) KeyKind {
 /// stripped of its scheme. Null for anything that isn't a local file.
 pub fn localFsPath(link: []const u8) ?[]const u8 {
     if (link.len == 0) return null;
-    if (link[0] == '/') return link;
+    if (link[0] == '/' or driveAbsolute(link)) return link;
     if (std.mem.startsWith(u8, link, "file://")) {
         const rest = link["file://".len..];
-        if (rest.len > 0 and rest[0] == '/') return rest;
+        if (rest.len > 0 and rest[0] == '/') return if (driveAbsolute(rest[1..])) rest[1..] else rest;
         return null;
     }
     return null;
@@ -69,10 +74,10 @@ pub fn pickPosition(path_pos: f64, legacy_pos: f64) f64 {
 /// Display name for a history entry: local-path names collapse to their
 /// basename ("/Users/x/Movies/Foo.mkv" → "Foo.mkv"); everything else as-is.
 pub fn displayName(name: []const u8) []const u8 {
-    if (name.len == 0 or name[0] != '/') return name;
-    const idx = std.mem.lastIndexOfScalar(u8, name, '/') orelse return name;
-    if (idx + 1 >= name.len) return name; // trailing slash — keep as-is
-    return name[idx + 1 ..];
+    const local = localFsPath(name) orelse return name;
+    const idx = std.mem.lastIndexOfAny(u8, local, "/\\") orelse return name;
+    if (idx + 1 >= local.len) return name; // trailing slash — keep as-is
+    return local[idx + 1 ..];
 }
 
 /// A persistence-safe media target. `identity` is stable enough to key resume
@@ -268,7 +273,10 @@ test "classifyLink: path vs URL key selection" {
     try std.testing.expectEqual(KeyKind.remote, classifyLink("https://example.com/v.m3u8"));
     try std.testing.expectEqual(KeyKind.remote, classifyLink("ytdl://dQw4w9WgXcQ"));
     try std.testing.expectEqual(KeyKind.remote, classifyLink("data:text/plain,hello"));
-    try std.testing.expectEqual(KeyKind.local_rel, classifyLink("C:\\Media\\movie.mkv"));
+    try std.testing.expectEqual(KeyKind.local_abs, classifyLink("C:\\Media\\movie.mkv"));
+    try std.testing.expectEqual(KeyKind.local_rel, classifyLink("C:relative.mkv"));
+    try std.testing.expectEqualStrings("D:/Video/movie.mkv", localFsPath("file:///D:/Video/movie.mkv").?);
+    try std.testing.expectEqualStrings("movie.mkv", displayName("D:\\Video\\movie.mkv"));
     try std.testing.expectEqual(KeyKind.remote, classifyLink(""));
 }
 

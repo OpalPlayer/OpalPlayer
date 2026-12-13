@@ -27,6 +27,26 @@ pub const Table = [key_count]?[]const u8;
 pub const locales = [_]LocaleDef{
     .{ .tag = "en", .name = "English", .strings = table(en_strings) },
     .{ .tag = "es", .name = "Español", .strings = table(@import("locales/es.zig").strings) },
+    .{ .tag = "fr", .name = "Français", .strings = table(@import("locales/fr.zig").strings) },
+    .{ .tag = "de", .name = "Deutsch", .strings = table(@import("locales/de.zig").strings) },
+    .{ .tag = "it", .name = "Italiano", .strings = table(@import("locales/it.zig").strings) },
+    .{ .tag = "pt", .name = "Português (Brasil)", .strings = table(@import("locales/pt.zig").strings) },
+    .{ .tag = "nl", .name = "Nederlands", .strings = table(@import("locales/nl.zig").strings) },
+    .{ .tag = "sv", .name = "Svenska", .strings = table(@import("locales/sv.zig").strings) },
+    .{ .tag = "da", .name = "Dansk", .strings = table(@import("locales/da.zig").strings) },
+    .{ .tag = "pl", .name = "Polski", .strings = table(@import("locales/pl.zig").strings) },
+    .{ .tag = "cs", .name = "Čeština", .strings = table(@import("locales/cs.zig").strings) },
+    .{ .tag = "ro", .name = "Română", .strings = table(@import("locales/ro.zig").strings) },
+    .{ .tag = "hu", .name = "Magyar", .strings = table(@import("locales/hu.zig").strings) },
+    .{ .tag = "tr", .name = "Türkçe", .strings = table(@import("locales/tr.zig").strings) },
+    .{ .tag = "fi", .name = "Suomi", .strings = table(@import("locales/fi.zig").strings) },
+    .{ .tag = "nb", .name = "Norsk bokmål", .strings = table(@import("locales/nb.zig").strings) },
+    .{ .tag = "id", .name = "Bahasa Indonesia", .strings = table(@import("locales/id.zig").strings) },
+    .{ .tag = "ms", .name = "Bahasa Melayu", .strings = table(@import("locales/ms.zig").strings) },
+    .{ .tag = "vi", .name = "Tiếng Việt", .strings = table(@import("locales/vi.zig").strings) },
+    .{ .tag = "ru", .name = "Русский", .strings = table(@import("locales/ru.zig").strings) },
+    .{ .tag = "uk", .name = "Українська", .strings = table(@import("locales/uk.zig").strings) },
+    .{ .tag = "el", .name = "Ελληνικά", .strings = table(@import("locales/el.zig").strings) },
 };
 pub const locale_count = locales.len;
 
@@ -44,7 +64,7 @@ pub const resolved: [locale_count][key_count][]const u8 = blk: {
     for (0..locale_count) |li| {
         var chain_buf: [max_chain]usize = undefined;
         const chain = localeChain(&tags, locales[li].tag, &chain_buf);
-        for (0..key_count) |ki| out[li][ki] = lookup(&tables, chain, @enumFromInt(ki));
+        for (0..key_count) |ki| out[li][ki] = lookup(&tables, chain, @fromBackingInt(@intCast(ki)));
     }
     break :blk out;
 };
@@ -62,7 +82,7 @@ pub fn table(comptime strings: anytype) Table {
         if (!@hasField(@TypeOf(en_strings), name))
             @compileError("locale key '" ++ name ++ "' is not in locales/en.zig");
         const key: Key = @field(Key, name);
-        out[@intFromEnum(key)] = @field(strings, name);
+        out[@backingInt(key)] = @field(strings, name);
     }
     return out;
 }
@@ -71,8 +91,8 @@ pub fn table(comptime strings: anytype) Table {
 /// (`tables[0]`) is the last resort. English is complete by construction, so
 /// the empty-string branch only guards a hand-built test table.
 pub fn lookup(tables: []const *const Table, chain: []const usize, key: Key) []const u8 {
-    for (chain) |i| if (tables[i][@intFromEnum(key)]) |s| return s;
-    return tables[0][@intFromEnum(key)] orelse "";
+    for (chain) |i| if (tables[i][@backingInt(key)]) |s| return s;
+    return tables[0][@backingInt(key)] orelse "";
 }
 
 pub const max_chain = 4;
@@ -134,6 +154,9 @@ pub fn negotiate(available: []const []const u8, raw: []const u8) usize {
     // Accept-Language lists: take the first entry, drop any q-value.
     const first = std.mem.sliceTo(std.mem.sliceTo(raw, ','), ';');
     const tag = normalize(first, &buf);
+    if (std.mem.eql(u8, std.mem.sliceTo(tag, '-'), "no")) {
+        if (indexOf(available, "nb")) |nb| return nb;
+    }
     var chain_buf: [max_chain]usize = undefined;
     return localeChain(available, tag, &chain_buf)[0];
 }
@@ -162,8 +185,11 @@ pub const Plural = enum { one, other };
 /// Unknown languages use the English rule.
 pub fn pluralCategory(tag: []const u8, n: u64) Plural {
     const lang = std.mem.sliceTo(tag, '-');
-    const no_plural = [_][]const u8{ "ja", "zh", "ko", "vi", "th", "id" };
+    const no_plural = [_][]const u8{ "ja", "zh", "ko", "vi", "th", "id", "ms" };
     for (no_plural) |l| if (std.ascii.eqlIgnoreCase(lang, l)) return .other;
+    if (std.ascii.eqlIgnoreCase(lang, "ru") or std.ascii.eqlIgnoreCase(lang, "uk"))
+        return if (n % 10 == 1 and n % 100 != 11) .one else .other;
+    if (std.ascii.eqlIgnoreCase(tag, "pt-PT")) return if (n == 1) .one else .other;
     const zero_is_one = [_][]const u8{ "fr", "pt" };
     for (zero_is_one) |l| if (std.ascii.eqlIgnoreCase(lang, l)) return if (n <= 1) .one else .other;
     return if (n == 1) .one else .other;
@@ -237,7 +263,9 @@ test "locale negotiation normalizes POSIX and browser tags" {
     const tags = shippingTags();
     try std.testing.expectEqual(@as(usize, 1), negotiate(&tags, "es-MX,es;q=0.9,en;q=0.5"));
     try std.testing.expectEqual(@as(usize, 1), negotiate(&tags, "ES"));
-    try std.testing.expectEqual(@as(usize, 0), negotiate(&tags, "fr_FR.UTF-8"));
+    try std.testing.expectEqualStrings("fr", tags[negotiate(&tags, "fr_FR.UTF-8")]);
+    try std.testing.expectEqualStrings("pt", tags[negotiate(&tags, "pt_BR.UTF-8")]);
+    try std.testing.expectEqualStrings("en", tags[negotiate(&tags, "zz-ZZ")]);
     try std.testing.expectEqual(@as(usize, 0), negotiate(&tags, ""));
 }
 
@@ -257,8 +285,8 @@ test "macOS Finder launch with no LANG follows the platform language" {
 
 test "shipping tables resolve every key and Spanish overrides English" {
     for (resolved) |tbl| for (tbl) |s| try std.testing.expect(s.len > 0);
-    try std.testing.expectEqualStrings("Search", resolved[0][@intFromEnum(Key.nav_search)]);
-    try std.testing.expectEqualStrings("Buscar", resolved[1][@intFromEnum(Key.nav_search)]);
+    try std.testing.expectEqualStrings("Search", resolved[0][@backingInt(Key.nav_search)]);
+    try std.testing.expectEqualStrings("Buscar", resolved[1][@backingInt(Key.nav_search)]);
     // Brand-free chrome strings must all be translated in Spanish.
     var translated: usize = 0;
     for (locales[1].strings) |s| translated += @intFromBool(s != null);
@@ -281,4 +309,19 @@ test "format substitutes positional args and truncates safely" {
     try std.testing.expectEqualStrings("{a}", format(&buf, "{a}", &.{"x"}));
     var tiny: [4]u8 = undefined;
     try std.testing.expectEqualStrings("abcd", format(&tiny, "{0}", &.{"abcdef"}));
+}
+
+test "all bundled languages are distinct, complete, and selectable" {
+    const tags = shippingTags();
+    try std.testing.expect(locales.len >= 22);
+    for (locales, 0..) |locale, index| {
+        try std.testing.expectEqual(index, negotiate(&tags, locale.tag));
+        for (locale.strings) |entry| {
+            const text = entry orelse return error.MissingTranslation;
+            try std.testing.expect(text.len > 0 and std.unicode.utf8ValidateSlice(text));
+        }
+    }
+    try std.testing.expectEqualStrings("nb", tags[negotiate(&tags, "no-NO")]);
+    try std.testing.expectEqual(Plural.one, pluralCategory("uk", 21));
+    try std.testing.expectEqual(Plural.other, pluralCategory("ru", 11));
 }

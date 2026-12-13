@@ -153,9 +153,32 @@ fn setField(buf: []u8, len: *usize, value: []const u8) void {
 /// results for exactly this query, or when they are empty).
 pub fn render(query: []const u8) void {
     if (query.len == 0) return;
-    if (!recall.snapshot(query, &frame_results)) return;
+    const intent = pure.explicitSearch(query);
+    if (!recall.snapshot(query, &frame_results)) {
+        if (intent != null) {
+            if (recall.searching()) {
+                components.loadingState("Searching your library…");
+            } else {
+                components.emptyState(icons.tvg.lucide.search, "Search unavailable", "Submit the phrase again to retry.");
+            }
+        }
+        return;
+    }
     const r = &frame_results;
-    if (r.doc_count == 0 and r.moment_count == 0) return;
+    if (r.doc_count == 0 and r.moment_count == 0) {
+        if (intent) |kind| {
+            const hint: []const u8 = if (r.parsed.text().len == 0)
+                "Add a phrase after the colon."
+            else if (kind == .scene and r.indexed_moments == 0)
+                "Index subtitles in your library to search dialogue."
+            else if (r.indexed_docs == 0)
+                "Add media to your library and let indexing finish."
+            else
+                "Try fewer words or a different phrase.";
+            components.emptyState(icons.tvg.lucide.search, if (kind == .scene) "No matching scenes" else "No library matches", hint);
+        }
+        return;
+    }
 
     var pending_doc: i64 = 0;
     var pending_moment: i64 = 0;
@@ -164,7 +187,8 @@ pub fn render(query: []const u8) void {
 
     if (r.doc_count > 0) {
         var summary: [160]u8 = undefined;
-        heading(icons.tvg.lucide.@"library-big", "From your library", pure.describe(&r.parsed.constraints, &summary), 61000);
+        const detail: []const u8 = if (intent != null) (if (r.vectors) "Semantic matches" else "Keyword matches") else pure.describe(&r.parsed.constraints, &summary);
+        heading(icons.tvg.lucide.@"library-big", "From your library", detail, 61000);
         for (r.docs[0..r.doc_count], 0..) |*d, i| {
             var meta: [96]u8 = undefined;
             const action: []const u8 = if (d.playable) (if (d.percent >= pure.STARTED_PCT and d.percent < pure.WATCHED_PCT) "Resume" else "Play") else "Open";

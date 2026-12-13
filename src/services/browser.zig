@@ -2971,20 +2971,28 @@ pub fn playDirect(request: PlaybackRequest) void {
     } else null;
 
     const link_health = @import("link_health.zig");
-    const candidates = [_][]const u8{ request.url, request.fallback_url, request.fallback_url_2 };
+    var candidates = [_][]const u8{ request.url, request.fallback_url, request.fallback_url_2 };
     var statuses = @as([3]link_health.Status, @splat(.unknown));
     var present = @as([3]bool, @splat(false));
     // Header-dependent streams cannot use an anonymous probe's verdict.
     const anonymous = request.headers.len == 0 and request.prepared_header_fields.len == 0 and request.user_agent.len == 0;
+    const automatic = request.mode == .replace and p.allow_source_fallback;
+    // Choose on the owner thread, after any deferred open. Keep the original
+    // request's identity and restore route, but never probe a retired host.
+    if (anonymous and request.origin == .podcast and
+        @import("podcasts_pure.zig").preferArchive(request.url, request.fallback_url, automatic))
+    {
+        candidates = .{ request.fallback_url, request.fallback_url_2, "" };
+    }
     for (candidates, 0..) |url, i| {
         present[i] = url.len > 0;
-        if (!present[i] or !anonymous) continue;
+        if (!present[i] or !anonymous or (!automatic and i != 0)) continue;
         const kind = link_health.pure.playbackKind(request.health_kind, url);
         if (kind.len == 0) continue;
         statuses[i] = link_health.statusOf(kind, url);
         link_health.probe(kind, url);
     }
-    const order = link_health.pure.orderedCandidates(statuses, present);
+    const order = if (automatic) link_health.pure.orderedCandidates(statuses, present) else [3]usize{ 0, 1, 2 };
 
     const previous_serial = p.load_serial;
     p.load(.{
@@ -3003,6 +3011,13 @@ pub fn playDirect(request: PlaybackRequest) void {
         .headers = request.headers,
         .prepared_header_fields = request.prepared_header_fields,
     });
+    if (p.load_serial != previous_serial and automatic and anonymous and request.health_kind.len == 0 and
+        !request.browser_handoff and p.hasAlternateSource() and statuses[order[0]] == .unknown and
+        link_health.pure.playbackKind("", candidates[order[0]]).len > 0 and
+        link_health.pure.playbackKind("", candidates[order[1]]).len > 0)
+    {
+        p.startup_watch = link_health.pure.StartupWatch.begin(p.load_serial, @import("../core/io_global.zig").monotonicMilliTimestamp());
+    }
     if (loading_metadata) |metadata| {
         if (p.load_serial != previous_serial) state.applyPendingPlay(p, metadata);
     }
