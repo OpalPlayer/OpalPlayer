@@ -31,8 +31,12 @@ pub fn apiComics(stream: std.Io.net.Stream, api_path: []const u8, query: []const
             var continue_buf: [512]u8 = undefined;
             const wants_continue = std.mem.eql(u8, getQueryParam(query, "continue") orelse "", "1");
             const route = if (wants_continue) comics_svc.cardRoute(comic_url, &continue_buf) else comic_url;
+            // The card's title names the series, as a desktop card click does.
+            var title_buf: [256]u8 = undefined;
+            const raw_title = getQueryParam(query, "title") orelse "";
+            const title = urlDecode(raw_title, &title_buf) orelse raw_title;
             // Defer to the UI thread: loadComic frees textures via dvui (UI-only).
-            comics_svc.requestLoad(route);
+            comics_svc.requestLoadTitled(route, txt.safeUtf8(title));
         }
         sendJson(stream, "{\"ok\":true,\"action\":\"load_comic\"}");
         return;
@@ -139,6 +143,10 @@ pub fn apiComics(stream: std.Io.net.Stream, api_path: []const u8, query: []const
         if (chapter) |n| w.print(",\"chapter\":{d}", .{n / 1000}) catch return;
         w.writeAll("}") catch return;
         sendJson(stream, buf[0..w.end]);
+        return;
+    }
+    if (std.mem.eql(u8, api_path, "/comics/info")) {
+        sendSeriesInfo(stream);
         return;
     }
     if (std.mem.eql(u8, api_path, "/comics/shelf")) {
@@ -269,6 +277,81 @@ pub fn apiComics(stream: std.Io.net.Stream, api_path: []const u8, query: []const
     }
     w.writeAll("]}") catch return;
     sendJson(stream, json_buf[0..w.end]);
+}
+
+/// "About this series" for the series being read (AniList). The first call
+/// starts the lookup; poll until `status` is no longer "loading".
+fn sendSeriesInfo(stream: std.Io.net.Stream) void {
+    const comics_svc = @import("comics.zig");
+    const comic_info = @import("comic_info.zig");
+    var name_buf: [256]u8 = undefined;
+    const name = comics_svc.openSeriesName(&name_buf);
+    if (name.len == 0) {
+        sendJson(stream, "{\"status\":\"none\"}");
+        return;
+    }
+    comic_info.ensure(name);
+    const a = @import("../core/alloc.zig").allocator;
+    const info = a.create(comic_info.Info) catch {
+        sendJsonStatus(stream, "500 Internal Server Error", "{\"error\":\"info unavailable\"}");
+        return;
+    };
+    defer a.destroy(info);
+    const status = comic_info.snapshot(name, info);
+    const json_buf = a.alloc(u8, 48 * 1024) catch {
+        sendJsonStatus(stream, "500 Internal Server Error", "{\"error\":\"info unavailable\"}");
+        return;
+    };
+    defer a.free(json_buf);
+    var w = std.Io.Writer.fixed(json_buf);
+    writeSeriesInfo(&w, status, info, comics_svc.openSeriesSummary()) catch {
+        sendJsonStatus(stream, "500 Internal Server Error", "{\"error\":\"info serialization failed\"}");
+        return;
+    };
+    sendJson(stream, json_buf[0..w.end]);
+}
+
+fn writeSeriesInfo(w: *std.Io.Writer, status: @import("comic_info.zig").Status, info: *const @import("comic_info.zig").Info, summary: anytype) !void {
+    const info_pure = @import("comic_info_pure.zig");
+    try w.print("{{\"status\":\"{s}\"", .{@tagName(status)});
+    if (status != .found) return w.writeAll("}");
+    try w.writeAll(",\"title\":\"");
+    escJsonWrite(w, txt.safeUtf8(info.titleSlice()));
+    try w.writeAll("\",\"synopsis\":\"");
+    escJsonWrite(w, txt.safeUtf8(info.synopsisSlice()));
+    try w.writeAll("\",\"genres\":\"");
+    escJsonWrite(w, txt.safeUtf8(info.genresSlice()));
+    try w.writeAll("\",\"series_status\":\"");
+    escJsonWrite(w, info.status);
+    try w.writeAll("\",\"url\":\"");
+    escJsonWrite(w, txt.safeUtf8(info.urlSlice()));
+    try w.writeAll("\"");
+    if (info.year) |y| try w.print(",\"year\":{d}", .{y});
+    if (info.score) |s| try w.print(",\"score\":{d}", .{s});
+    if (info.chapters) |c| try w.print(",\"chapters\":{d}", .{c});
+    if (info.volumes) |v| try w.print(",\"volumes\":{d}", .{v});
+    var line_buf: [96]u8 = undefined;
+    if (summary) |s| if (info_pure.coverageLine(&line_buf, info.chapters, std.mem.eql(u8, info.status, "Completed"), s.total)) |line| {
+        try w.writeAll(",\"coverage\":\"");
+        escJsonWrite(w, line);
+        try w.writeAll("\"");
+    };
+    for ([_]struct { key: []const u8, rows: []const info_pure.Related }{
+        .{ .key = "related", .rows = info.relatedSlice() },
+        .{ .key = "recommended", .rows = info.recommendedSlice() },
+    }) |list| {
+        try w.print(",\"{s}\":[", .{list.key});
+        for (list.rows, 0..) |*r, i| {
+            if (i > 0) try w.writeAll(",");
+            try w.writeAll("{\"relation\":\"");
+            escJsonWrite(w, r.relationSlice());
+            try w.writeAll("\",\"title\":\"");
+            escJsonWrite(w, txt.safeUtf8(r.titleSlice()));
+            try w.print("\",\"anime\":{s}}}", .{if (r.anime) "true" else "false"});
+        }
+        try w.writeAll("]");
+    }
+    try w.writeAll("}");
 }
 
 /// The Reading shelf: series read recently, the chapter to continue with and

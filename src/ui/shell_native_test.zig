@@ -8,7 +8,7 @@ const alloc = @import("../core/alloc.zig").allocator;
 const search = @import("../services/search.zig");
 const resolver = @import("../services/resolver.zig");
 const capture = @import("native_capture.zig");
-const Case = struct { name: []const u8, route: router.Route, tab: state.DrawerTab = .TMDB, settings: state.SettingsTab = .General, plugin: router.PluginTab = .sources, sidebar: ?bool = null, navigate_anime: bool = false, hover_sidebar: bool = false, fullscreen_comics: bool = false, toggle_sidebar: bool = false, ui_scale: f32 = 1, scope: ?search.scope_model.Scope = null, remove_scope: bool = false, clear_query: bool = false, clear_query_click: bool = false, submit_query: bool = false, navigate_movies: bool = false, nav_api: bool = false, ranking_fixture: bool = false, comic_reader: bool = false, comic_reader_end: bool = false, comic_shelf: bool = false, comic_sources: bool = false, novels_empty: bool = false, anime_episodes: bool = false, wallpaper_performance: bool = false, reading_mode: bool = false, continue_fixture: enum { empty, populated, hidden, filtered } = .empty, calendar_fixture: bool = false };
+const Case = struct { name: []const u8, route: router.Route, tab: state.DrawerTab = .TMDB, settings: state.SettingsTab = .General, plugin: router.PluginTab = .sources, sidebar: ?bool = null, navigate_anime: bool = false, hover_sidebar: bool = false, fullscreen_comics: bool = false, toggle_sidebar: bool = false, ui_scale: f32 = 1, scope: ?search.scope_model.Scope = null, remove_scope: bool = false, clear_query: bool = false, clear_query_click: bool = false, submit_query: bool = false, navigate_movies: bool = false, nav_api: bool = false, ranking_fixture: bool = false, comic_reader: bool = false, comic_reader_end: bool = false, comic_about: bool = false, comic_shelf: bool = false, comic_sources: bool = false, novels_empty: bool = false, anime_episodes: bool = false, wallpaper_performance: bool = false, reading_mode: bool = false, continue_fixture: enum { empty, populated, hidden, filtered } = .empty, calendar_fixture: bool = false };
 var current: Case = undefined;
 var first_frame = true;
 var preset: theme.ThemePreset = .midnight;
@@ -104,6 +104,22 @@ fn setup() !void {
             state.app.comic.page_count = 3;
             state.app.comic.dl_progress.store(3, .release);
             state.app.comic.current_page = 2;
+        }
+        if (current.comic_about) {
+            const info_pure = @import("../services/comic_info_pure.zig");
+            const json =
+                \\{"data":{"Media":{"siteUrl":"https://anilist.co/manga/1","title":{"romaji":"BECK","english":"Beck: Mongolian Chop Squad"},"synonyms":[],
+                \\"description":"Fourteen-year-old Yukio Tanaka is bored with life until he rescues a strange dog and meets its owner, guitarist Ryusuke Minami.<br><br>Together they form a band, and Yukio learns that music can change everything.",
+                \\"genres":["Comedy","Drama","Music","Slice of Life"],"status":"FINISHED","chapters":103,"volumes":34,"averageScore":84,"startDate":{"year":1999},
+                \\"relations":{"edges":[{"relationType":"ADAPTATION","node":{"type":"ANIME","title":{"romaji":"BECK","english":"Beck: Mongolian Chop Squad"}}},{"relationType":"SIDE_STORY","node":{"type":"MANGA","title":{"romaji":"Beck: Side Story"}}}]},
+                \\"recommendations":{"nodes":[{"mediaRecommendation":{"type":"MANGA","title":{"romaji":"Nodame Cantabile"}}},{"mediaRecommendation":{"type":"MANGA","title":{"romaji":"Solanin"}}}]}}}}
+            ;
+            const name = "Beck - Mongolian Chop Squad — A very long chapter title";
+            var info: info_pure.Info = .{};
+            if (info_pure.parse(alloc, json, "Beck: Mongolian Chop Squad", &info))
+                @import("../services/comic_info.zig").setFixtureForTest(name, &info);
+            @import("../services/comics.zig").md_chapter_picker = true;
+            state.app.comic.current_page = 0;
         }
     }
     if (current.comic_shelf) {
@@ -773,6 +789,7 @@ test "Native shell offline route pixel capture" {
         .{ .name = "comic-reader", .route = .browse, .tab = .Comics, .comic_reader = true },
         .{ .name = "comic-reader-end", .route = .browse, .tab = .Comics, .comic_reader = true, .comic_reader_end = true },
         .{ .name = "comic-shelf", .route = .browse, .tab = .Comics, .comic_shelf = true },
+        .{ .name = "comic-about", .route = .browse, .tab = .Comics, .comic_reader = true, .comic_reader_end = true, .comic_about = true },
         .{ .name = "comics-all-sources", .route = .browse, .tab = .Comics, .comic_sources = true },
     };
     const browse = [_]state.DrawerTab{ .TMDB, .YouTube, .Iptv, .Anime, .Podcasts, .Radio, .Music, .Comics, .Web, .RSS, .Jellyfin, .Plex, .Audiobooks, .Opds, .Novels, .Vndb, .Drama, .Wallpapers };

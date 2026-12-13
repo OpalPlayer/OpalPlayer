@@ -310,8 +310,10 @@ pub fn renderPaneContent(pane_idx: usize) void {
     const western_reader = western.pure.splitRoute(state.app.comic.url_buf[0..state.app.comic.url_len]) != null;
     if (core.hasChapterList()) {
         if (core.md_chapter_picker) {
-            var chapter_scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .horizontal, .min_size_content = .{ .h = 100 }, .max_size_content = .{ .w = std.math.floatMax(f32), .h = 180 } });
+            var chapter_scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .horizontal, .min_size_content = .{ .h = 100 }, .max_size_content = .{ .w = std.math.floatMax(f32), .h = 320 } });
             defer chapter_scroll.deinit();
+            // About this series (AniList), then the chapters.
+            @import("series_about.zig").render();
             var chapter_buttons = dvui.flexbox(@src(), .{ .justify_content = .start }, .{ .expand = .horizontal });
             defer chapter_buttons.deinit();
             var i: usize = 0;
