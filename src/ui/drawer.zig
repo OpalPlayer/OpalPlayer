@@ -11,7 +11,7 @@ const tmdb = @import("../services/tmdb.zig");
 const youtube = @import("../services/youtube.zig");
 const queue = @import("../services/queue.zig");
 const watch_history = @import("../player/watch_history.zig");
-const comics = @import("../services/comics.zig");
+const comics_browse = @import("comics/browse_view.zig");
 const anime = @import("../services/anime.zig");
 const rss = @import("../services/rss.zig");
 const jellyfin_ui = @import("jellyfin_ui.zig");
@@ -450,7 +450,7 @@ pub fn renderTabContent(tab: state.DrawerTab) void {
         .TMDB => tmdb.renderTmdbContent(),
         .YouTube => youtube.renderContent(),
         .Queue => queue.renderContent(),
-        .Comics => comics.renderContent(),
+        .Comics => comics_browse.renderContent(),
         .Novels => @import("../services/novels.zig").renderContent(),
         .Vndb => @import("../services/vndb.zig").renderContent(),
         .Web => @import("browser_hub.zig").render(),

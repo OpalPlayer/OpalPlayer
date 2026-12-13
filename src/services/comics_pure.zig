@@ -375,11 +375,6 @@ pub fn chapterOffsetFromRoute(url: []const u8) ?u32 {
     return if (offset < 10000) offset else null; // bounded client navigation cursor
 }
 
-pub fn buildChapterRoute(out: []u8, manga_id: []const u8, offset: u32) ?[]const u8 {
-    if (!isValidId(manga_id) or offset >= 10000) return null;
-    return std.fmt.bufPrint(out, "{s}{s}:{d}", .{ MD_SCHEME, manga_id, offset }) catch null;
-}
-
 /// MangaDex spells its array/map params `includes[]` / `order[relevance]`. Those
 /// brackets MUST be percent-encoded: we fetch by exec'ing `curl`, and curl treats
 /// a bare `[...]` in a URL as a glob RANGE — `order[relevance]` makes it abort
@@ -412,9 +407,79 @@ pub fn buildFeedUrl(out: []u8, manga_id: []const u8, limit: u32, offset: u32) ?[
         out,
         "{s}/manga/{s}/feed?translatedLanguage%5B%5D=en&order%5Bvolume%5D=asc&order%5Bchapter%5D=asc" ++
             "&includeEmptyPages=0&includeFuturePublishAt=0&includeExternalUrl=0" ++
-            "&limit={d}&offset={d}" ++ CONTENT_RATING,
+            "&limit={d}&offset={d}&includes%5B%5D=scanlation_group" ++ CONTENT_RATING,
         .{ MD_API, manga_id, limit, offset },
     ) catch null;
+}
+
+/// One release from a feed page, borrowed from the parsed JSON.
+pub const FeedChapter = struct {
+    id: []const u8,
+    /// MangaDex's chapter label ("12", "21.5"); null for a oneshot.
+    chapter: ?[]const u8 = null,
+    volume: ?[]const u8 = null,
+    title: []const u8 = "",
+    /// Scanlation group name (feed requested with `includes[]=scanlation_group`).
+    group: []const u8 = "",
+};
+
+fn jsonString(obj: std.json.ObjectMap, key: []const u8) ?[]const u8 {
+    const v = obj.get(key) orelse return null;
+    return if (v == .string and v.string.len > 0) v.string else null;
+}
+
+/// A feed `data[]` entry, or null when it is not a readable chapter.
+pub fn parseFeedChapter(entry: std.json.Value) ?FeedChapter {
+    if (entry != .object) return null;
+    const id = jsonString(entry.object, "id") orelse return null;
+    if (!isValidId(id)) return null;
+    var out: FeedChapter = .{ .id = id };
+    if (entry.object.get("attributes")) |attrs| if (attrs == .object) {
+        out.chapter = jsonString(attrs.object, "chapter");
+        out.volume = jsonString(attrs.object, "volume");
+        out.title = jsonString(attrs.object, "title") orelse "";
+    };
+    if (entry.object.get("relationships")) |rels| if (rels == .array) for (rels.array.items) |rel| {
+        if (rel != .object) continue;
+        const kind = jsonString(rel.object, "type") orelse continue;
+        if (!std.mem.eql(u8, kind, "scanlation_group")) continue;
+        const attrs = rel.object.get("attributes") orelse continue;
+        if (attrs != .object) continue;
+        out.group = jsonString(attrs.object, "name") orelse "";
+        break;
+    };
+    return out;
+}
+
+/// The drawer label: "Vol. 3 Ch. 12 · The Title", "Ch. 21.5", "Oneshot".
+pub fn feedChapterLabel(out: []u8, c: FeedChapter) []const u8 {
+    var w = std.Io.Writer.fixed(out);
+    if (c.volume) |v| w.print("Vol. {s} ", .{v}) catch return w.buffered();
+    if (c.chapter) |n| w.print("Ch. {s}", .{n}) catch return w.buffered() else w.writeAll("Oneshot") catch return w.buffered();
+    if (c.title.len > 0) w.print(" · {s}", .{c.title[0..@min(c.title.len, 100)]}) catch {};
+    return w.buffered();
+}
+
+test "feed releases carry their number, volume and scanlation group" {
+    const json =
+        \\{"data":[{"id":"a1b2c3d4-0000-4000-8000-000000000001","type":"chapter","attributes":{"volume":"3","chapter":"21.5","title":"Rain"},
+        \\"relationships":[{"id":"x","type":"manga"},{"id":"g","type":"scanlation_group","attributes":{"name":"Alpha Scans"}}]},
+        \\{"id":"a1b2c3d4-0000-4000-8000-000000000002","attributes":{"volume":null,"chapter":null,"title":""},"relationships":[]},
+        \\{"id":"../bad","attributes":{"chapter":"1"}}]}
+    ;
+    const parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, json, .{});
+    defer parsed.deinit();
+    const rows = parsed.value.object.get("data").?.array.items;
+    const first = parseFeedChapter(rows[0]).?;
+    try std.testing.expectEqualStrings("21.5", first.chapter.?);
+    try std.testing.expectEqualStrings("3", first.volume.?);
+    try std.testing.expectEqualStrings("Alpha Scans", first.group);
+    var buf: [160]u8 = undefined;
+    try std.testing.expectEqualStrings("Vol. 3 Ch. 21.5 · Rain", feedChapterLabel(&buf, first));
+    const oneshot = parseFeedChapter(rows[1]).?;
+    try std.testing.expect(oneshot.chapter == null and oneshot.volume == null);
+    try std.testing.expectEqualStrings("Oneshot", feedChapterLabel(&buf, oneshot));
+    try std.testing.expect(parseFeedChapter(rows[2]) == null);
 }
 
 /// The @Home node that actually serves a chapter's page images.
@@ -681,6 +746,7 @@ test "regression: NO raw [ or ] in any built URL (curl glob-aborts on them)" {
     // …and the params still made it through, percent-encoded.
     try std.testing.expect(std.mem.indexOf(u8, search, "order%5Brelevance%5D=desc") != null);
     try std.testing.expect(std.mem.indexOf(u8, feed, "order%5Bchapter%5D=asc") != null);
+    try std.testing.expect(std.mem.indexOf(u8, feed, "includes%5B%5D=scanlation_group") != null);
     try std.testing.expect(std.mem.indexOf(u8, feed, "translatedLanguage%5B%5D=en") != null);
 }
 

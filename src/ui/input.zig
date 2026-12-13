@@ -74,6 +74,9 @@ pub fn processGlobalInputs() void {
                     footer.closePickers();
                 } else if (state.app.fullscreen_player_idx != null) {
                     state.app.fullscreen_player_idx = null;
+                } else if (state.app.router.current == .browse and state.app.browse_source == .Comics and @import("../services/comics.zig").dismissReader()) {
+                    // The comic reader fills the Comics tab: Escape leaves it
+                    // (chapter list first, then a load in flight, then the comic).
                 } else if (state.app.playlist_drawer_open) {
                     state.app.playlist_drawer_open = false;
                 } else if (state.app.settings_open) {

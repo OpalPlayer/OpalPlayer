@@ -1654,7 +1654,7 @@ pub fn renderGrid() !void {
 
             .comic_viewer => {
                 // ── Comic Viewer Pane ──
-                const comics = @import("../services/comics.zig");
+                const comic_reader = @import("comics/reader_view.zig");
 
                 // Click to select pane
                 if (paneCatcher(.{
@@ -1668,7 +1668,7 @@ pub fn renderGrid() !void {
                 if (state.app.comic.page_count == 0 and !state.app.comic.is_loading.load(.acquire)) {
                     components.emptyState(icons.tvg.lucide.book, "Comic Viewer", "Open a comic to start reading.");
                 } else {
-                    comics.renderPaneContent(i);
+                    comic_reader.renderPaneContent(i);
                 }
             },
         } // end switch
