@@ -305,8 +305,8 @@ pub fn renderPaneContent(pane_idx: usize) void {
             defer chapter_buttons.deinit();
             var i: usize = 0;
             while (core.readerChapterRow(i, western_reader)) |row| : (i += 1) {
-                var label_buf: [161]u8 = undefined;
-                const label = @import("opal-fmt").bufPrintZ(&label_buf, "{s}", .{safeUtf8(row.title())}) catch continue;
+                var label_buf: [200]u8 = undefined;
+                const label = chapterLabel(&label_buf, safeUtf8(row.title()), row.read) catch continue;
                 if (reader_components.actionButton(@src(), label, if (row.selected) .primary else .secondary, 72100 + i)) {
                     core.md_chapter_picker = false;
                     core.loadComic(row.route());
@@ -517,7 +517,21 @@ fn renderPageImage(pg: usize, box_w: f32, box_h: f32, fit: reader_pure.Fit, zoom
     }
 }
 
-fn residentBytes(out: *[128]u64) u64 {
+/// A drawer row: the chapter name, then "Read" once finished or the page
+/// reached while part-way ("Ch. 6 · 12/40").
+fn chapterLabel(buf: []u8, title: []const u8, read: @import("../../services/comic_library.zig").ChapterRead) ![:0]u8 {
+    const fmt = @import("opal-fmt");
+    return switch (read.mark) {
+        .finished => fmt.bufPrintZ(buf, "{s} · Read", .{title}),
+        .started => if (read.pages > 0)
+            fmt.bufPrintZ(buf, "{s} · {d}/{d}", .{ title, @min(read.page + 1, read.pages), read.pages })
+        else
+            fmt.bufPrintZ(buf, "{s}", .{title}),
+        .unread => fmt.bufPrintZ(buf, "{s}", .{title}),
+    };
+}
+
+fn residentBytes(out: *[state.MAX_COMIC_PAGES]u64) u64 {
     var total: u64 = 0;
     for (out, 0..) |*b, i| {
         b.* = if (state.app.comic.page_textures[i] != null) reader_pure.textureBytes(state.app.comic.page_widths[i], state.app.comic.page_heights[i]) else 0;
@@ -530,7 +544,7 @@ fn residentBytes(out: *[128]u64) u64 {
 /// (reader_pure.pickEviction). On-screen pages are never evicted. Sizes stay
 /// in page_widths/heights so layout does not jump; bytes stay for re-decode.
 fn enforcePageCache(visible_lo: usize, visible_hi: usize, radius: usize) void {
-    var resident: [128]u64 = undefined;
+    var resident: [state.MAX_COMIC_PAGES]u64 = undefined;
     _ = residentBytes(&resident);
     while (reader_pure.pickEviction(&resident, visible_lo, visible_hi, radius, reader_pure.TEXTURE_BUDGET_BYTES)) |victim| {
         if (state.app.comic.page_textures[victim]) |texture| dvui.textureDestroyLater(texture);
@@ -542,7 +556,7 @@ fn enforcePageCache(visible_lo: usize, visible_hi: usize, radius: usize) void {
 /// Decode the next / previous pages ahead of a page turn while the budget
 /// has room. The decode worker limit still bounds concurrent work.
 fn prefetchNeighbours(lo: usize, hi: usize) void {
-    var resident: [128]u64 = undefined;
+    var resident: [state.MAX_COMIC_PAGES]u64 = undefined;
     const total = residentBytes(&resident);
     const count = @min(state.app.comic.page_count, resident.len);
     var d: usize = 1;

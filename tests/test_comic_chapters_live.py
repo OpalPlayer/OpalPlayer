@@ -147,6 +147,36 @@ class ChapterNavigation(unittest.TestCase):
         self.assertEqual(self.open(series + '#ch=2')['current'], 2)
         self.assertEqual(self.open(series)['current'], 0)
 
+    def test_read_chapters_are_marked_saved_and_continued_after(self):
+        series = f'suwayomi:{MANGA}'
+        first = self.open(series)
+        self.assertEqual(first['series']['chapters'], 4)
+        self.assertEqual(first['series']['read'], 0)
+        # Chapter 3 is not on this source.
+        self.assertEqual(first['series']['missing'], 1)
+        self.assertEqual(first['series']['continue_url'], series)
+        self.assertEqual({c['read'] for c in first['chapters']}, {''})
+
+        # The last page finishes chapter 1; the next chapter is the one to continue.
+        self.assertEqual(self.get('comics/progress?' + urlencode({'page': 2, 'url': series})).status, 200)
+        done = self.until('comics', lambda d: d['chapters'] and d['chapters'][0]['read'] == 'finished')
+        self.assertEqual(done['series']['read'], 1)
+        self.assertEqual(done['series']['continue_url'], series + '#ch=2')
+
+        # Part-way through chapter 2: it is marked with its page and continued.
+        self.open(series + '#ch=2')
+        self.assertEqual(self.get('comics/progress?' + urlencode({'page': 1, 'url': series + '#ch=2'})).status, 200)
+        started = self.until('comics', lambda d: d['chapters'] and d['chapters'][1]['read'] == 'started')
+        self.assertEqual((started['chapters'][1]['page'], started['chapters'][1]['page_count']), (1, 3))
+        self.assertEqual(started['series']['continue_url'], series + '#ch=2')
+
+        # Saved, not just remembered by the open list: a fresh open reads them back.
+        self.api('comics/close')
+        self.until('comics', lambda d: d['pages'] == 0 and not d['loading'])
+        again = self.open(series + '#ch=4')
+        self.assertEqual([c['read'] for c in again['chapters']], ['finished', 'started', '', ''])
+        self.assertEqual(again['series']['continue_url'], series + '#ch=2')
+
     def test_a_chapter_the_list_no_longer_has_fetches_the_list_again(self):
         series = f'suwayomi:{MANGA}'
         self.open(series)

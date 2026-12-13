@@ -45,7 +45,7 @@ pub const Book = struct {
     chapters: [512]pure.Issue = @splat(.{}),
     count: usize = 0,
     selected: usize = 0,
-    pages: [128]pure.Page = @splat(.{}),
+    pages: [@import("../core/state.zig").MAX_COMIC_PAGES]pure.Page = @splat(.{}),
     page_count: usize = 0,
     referer: pure.Field(512) = .{},
     pub fn deinit(self: *@This()) void {

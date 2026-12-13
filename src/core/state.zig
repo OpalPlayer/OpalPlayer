@@ -1002,13 +1002,13 @@ pub const AppState = struct {
         // closeComic frees dvui textures, so only the UI thread may run it.
         pending_close: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
         thread: ?std.Thread = null,
-        page_urls: [128][512]u8 = std.mem.zeroes([128][512]u8),
-        page_url_lens: [128]usize = std.mem.zeroes([128]usize),
+        page_urls: [MAX_COMIC_PAGES][512]u8 = std.mem.zeroes([MAX_COMIC_PAGES][512]u8),
+        page_url_lens: [MAX_COMIC_PAGES]usize = std.mem.zeroes([MAX_COMIC_PAGES]usize),
         page_count: usize = 0,
-        page_pixels: [128]?[]u8 = @as([128]?[]u8, @splat(null)),
-        page_widths: [128]u32 = std.mem.zeroes([128]u32),
-        page_heights: [128]u32 = std.mem.zeroes([128]u32),
-        page_textures: [128]?dvui.Texture = @as([128]?dvui.Texture, @splat(null)),
+        page_pixels: [MAX_COMIC_PAGES]?[]u8 = @as([MAX_COMIC_PAGES]?[]u8, @splat(null)),
+        page_widths: [MAX_COMIC_PAGES]u32 = std.mem.zeroes([MAX_COMIC_PAGES]u32),
+        page_heights: [MAX_COMIC_PAGES]u32 = std.mem.zeroes([MAX_COMIC_PAGES]u32),
+        page_textures: [MAX_COMIC_PAGES]?dvui.Texture = @as([MAX_COMIC_PAGES]?dvui.Texture, @splat(null)),
         title: [256]u8 = std.mem.zeroes([256]u8),
         title_len: usize = 0,
         next_url: [512]u8 = std.mem.zeroes([512]u8),
@@ -1044,9 +1044,9 @@ pub const AppState = struct {
         dl_in_flight: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
 
         // ── Comic Narration (OCR + TTS) ──
-        ocr_texts: [128][4096]u8 = std.mem.zeroes([128][4096]u8),
-        ocr_lens: [128]usize = std.mem.zeroes([128]usize),
-        ocr_done: [128]bool = @as([128]bool, @splat(false)),
+        ocr_texts: [MAX_COMIC_PAGES][4096]u8 = std.mem.zeroes([MAX_COMIC_PAGES][4096]u8),
+        ocr_lens: [MAX_COMIC_PAGES]usize = std.mem.zeroes([MAX_COMIC_PAGES]usize),
+        ocr_done: [MAX_COMIC_PAGES]bool = @as([MAX_COMIC_PAGES]bool, @splat(false)),
         narrating: bool = false,
         narrate_page: usize = 0,
         show_ocr_overlay: bool = false, // show OCR text overlay on current page
@@ -1486,6 +1486,11 @@ pub const AppState = struct {
         thread: ?std.Thread = null,
     } = .{},
 };
+
+/// Pages one comic chapter can hold. Long-strip (webtoon) chapters run to a
+/// few hundred images; the byte budget (cbz_pure.MAX_TOTAL_BYTES) and the
+/// texture cache (reader_pure) bound memory, not this count.
+pub const MAX_COMIC_PAGES = 400;
 
 /// The single global application state instance.
 pub var app: AppState = .{};

@@ -202,7 +202,7 @@ pub fn loadMadaraPages(series_route: []const u8, manga_url: []const u8, requeste
         return false;
     }
 
-    const max_pages = state.app.comic.page_urls.len; // 128
+    const max_pages = state.app.comic.page_urls.len;
     var count: usize = 0;
     var pit = madara.PageIter.init(chapter_html);
     while (pit.next()) |raw| {

@@ -122,7 +122,13 @@ pub fn apiComics(stream: std.Io.net.Stream, api_path: []const u8, query: []const
     const cm = &state.app.comic;
     const reader_loading = cm.is_loading.load(.acquire) or cm.pending_load.load(.acquire) or cm.pending_close.load(.acquire);
     const a = @import("../core/alloc.zig").allocator;
-    const json_buf = a.alloc(u8, 96 * 1024) catch return;
+    const comics_for_size = @import("comics.zig");
+    const western_for_size = @import("western_comics_pure.zig").splitRoute(cm.url_buf[0..@min(cm.url_len, cm.url_buf.len)]) != null;
+    // Each chapter row is at most ~1.5 KB escaped (512-byte route, 160-byte
+    // title); the page list and header fit in the base. A long series must
+    // not overflow the buffer and leave the request unanswered.
+    const rows_for_size = if (reader_loading) 0 else comics_for_size.readerChapterCount(western_for_size);
+    const json_buf = a.alloc(u8, 64 * 1024 + rows_for_size * 1600) catch return;
     defer a.free(json_buf);
     var w = std.Io.Writer.fixed(json_buf);
     w.print("{{\"loading\":{s},\"pages\":{d},\"downloaded\":{d},\"current\":{d},\"has_next\":{s},\"has_prev\":{s},\"title\":\"", .{
@@ -164,10 +170,29 @@ pub fn apiComics(stream: std.Io.net.Stream, api_path: []const u8, query: []const
             escJsonWrite(&w, txt.safeUtf8(row.title()));
             w.writeAll("\",\"url\":\"") catch return;
             escJsonWrite(&w, row.route());
-            w.print("\",\"selected\":{s}}}", .{if (row.selected) "true" else "false"}) catch return;
+            w.print("\",\"selected\":{s},\"read\":\"{s}\",\"page\":{d},\"page_count\":{d}}}", .{
+                if (row.selected) "true" else "false",
+                switch (row.read.mark) {
+                    .unread => "",
+                    .started => "started",
+                    .finished => "finished",
+                },
+                row.read.page,
+                row.read.pages,
+            }) catch return;
         }
     }
-    w.writeAll("],\"ready_pages\":[") catch return;
+    w.writeAll("]") catch return;
+    // Series totals and the chapter to continue with (series chapter lists).
+    var progress: comics_svc.SeriesProgress = .{};
+    if (!reader_loading and comics_svc.seriesProgress(&progress)) {
+        w.print(",\"series\":{{\"chapters\":{d},\"read\":{d},\"missing\":{d}", .{ progress.summary.total, progress.summary.read, progress.summary.missing }) catch return;
+        if (progress.summary.position) |p| w.print(",\"position\":{d}", .{p}) catch return;
+        w.writeAll(",\"continue_url\":\"") catch return;
+        escJsonWrite(&w, progress.continue_route[0..progress.continue_len]);
+        w.writeAll("\"}") catch return;
+    }
+    w.writeAll(",\"ready_pages\":[") catch return;
     var ready_count: usize = 0;
     for (0..@min(cm.page_count, cm.page_pixels.len)) |idx| {
         if (!comics_svc.pageReady(idx)) continue;

@@ -9,9 +9,9 @@ const chapter_list = @import("../comic_chapter_list.zig");
 const core = @import("../comics.zig");
 
 // The alternative URLs belong to the chapter generation that staged them.
-pub var manga_dex_saver_urls: [128][512]u8 = undefined;
+pub var manga_dex_saver_urls: [state.MAX_COMIC_PAGES][512]u8 = undefined;
 
-pub var manga_dex_saver_lens: [128]usize = @splat(0);
+pub var manga_dex_saver_lens: [state.MAX_COMIC_PAGES]usize = @splat(0);
 
 pub var manga_dex_saver_gen: std.atomic.Value(u32) = .init(0);
 
@@ -118,7 +118,7 @@ pub fn loadMangadexPages(series_route: []const u8, manga_id: []const u8, request
     if (state.app.comic.dl_gen.load(.acquire) != gen) return false;
 
     // ── 3. Stage one page URL per image ──
-    const max_pages = state.app.comic.page_urls.len; // 128
+    const max_pages = state.app.comic.page_urls.len;
     var count: usize = 0;
     var it = pure.StrIter{ .buf = at_home.files };
     var saver = pure.StrIter{ .buf = at_home.data_saver_files };

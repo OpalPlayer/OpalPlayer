@@ -182,8 +182,8 @@ pub fn loadExpandedComic(id: []const u8, raw_detail: []const u8, gen: u32) bool 
             state.app.comic.referer_len = detail.len;
         }
         if (viewer.pages > count) {
-            logs.pushLog("warn", "comics", "Comic exceeds the reader's 128-page limit", false);
-            state.showToastTyped("This issue exceeds the 128-page reader limit", .warning);
+            logs.pushLog("warn", "comics", "Comic exceeds the reader's page limit", false);
+            state.showToastTyped(std.fmt.comptimePrint("This issue exceeds the {d}-page reader limit", .{state.MAX_COMIC_PAGES}), .warning);
         }
     } else {
         var url_buf: [1200]u8 = undefined;
