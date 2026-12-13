@@ -20,23 +20,34 @@ pub var manga_dex_saver_gen: std.atomic.Value(u32) = .init(0);
 const FEED_PAGE: u32 = 500;
 const FEED_MAX_PAGES: u32 = 8;
 
+const FeedResult = enum { listed, empty, failed };
+
 /// Read the English feed into `list`: every release, with its number, volume
-/// and scanlation group, in MangaDex's order (volume, then chapter).
-fn collectFeed(manga_id: []const u8, list: *chapter_list.Builder) bool {
-    const feed_buf = alloc.alloc(u8, 2 * 1024 * 1024) catch return false;
+/// and scanlation group, in MangaDex's order (volume, then chapter). `.empty`
+/// means MangaDex answered with no chapters it hosts: popular licensed series
+/// list only links to the official publisher, which the feed leaves out.
+fn collectFeed(manga_id: []const u8, list: *chapter_list.Builder) FeedResult {
+    const ok = collectFeedRows(manga_id, list) orelse return .failed;
+    return if (ok) .listed else .empty;
+}
+
+/// True when rows were added, false when MangaDex listed none, null when the
+/// first feed page could not be read.
+fn collectFeedRows(manga_id: []const u8, list: *chapter_list.Builder) ?bool {
+    const feed_buf = alloc.alloc(u8, 2 * 1024 * 1024) catch return null;
     defer alloc.free(feed_buf);
     var offset: u32 = 0;
     var pages: u32 = 0;
     while (pages < FEED_MAX_PAGES) : (pages += 1) {
         var feed_url_buf: [384]u8 = undefined;
-        const feed_url = pure.buildFeedUrl(&feed_url_buf, manga_id, FEED_PAGE, offset) orelse return false;
+        const feed_url = pure.buildFeedUrl(&feed_url_buf, manga_id, FEED_PAGE, offset) orelse return null;
         const feed_n = core.fetchUrl(feed_url, feed_buf);
-        if (feed_n == 0 or workers.isQuitting()) return list.len() > 0;
-        const parsed = std.json.parseFromSlice(std.json.Value, alloc, feed_buf[0..feed_n], .{ .ignore_unknown_fields = true }) catch return list.len() > 0;
+        if (feed_n == 0 or workers.isQuitting()) return partial(list);
+        const parsed = std.json.parseFromSlice(std.json.Value, alloc, feed_buf[0..feed_n], .{ .ignore_unknown_fields = true }) catch return partial(list);
         defer parsed.deinit();
-        if (parsed.value != .object) return list.len() > 0;
-        const data = parsed.value.object.get("data") orelse return list.len() > 0;
-        if (data != .array) return list.len() > 0;
+        if (parsed.value != .object) return partial(list);
+        const data = parsed.value.object.get("data") orelse return partial(list);
+        if (data != .array) return partial(list);
         for (data.array.items) |entry| {
             const c = pure.parseFeedChapter(entry) orelse continue;
             var label_buf: [160]u8 = undefined;
@@ -53,21 +64,37 @@ fn collectFeed(manga_id: []const u8, list: *chapter_list.Builder) bool {
     return list.len() > 0;
 }
 
+/// A later feed page failing keeps the chapters already read; a first page
+/// failing is a failed load, not an empty series.
+fn partial(list: *const chapter_list.Builder) ?bool {
+    return if (list.len() > 0) true else null;
+}
+
 /// Open one chapter of a MangaDex series. `requested` is a chapter id from a
 /// `#ch=` route; `legacy_offset` a feed row from an older `:N` route (saved
 /// Continue rows), read against the same feed order; neither opens the first
 /// chapter of the reading chain.
-pub fn loadMangadexPages(series_route: []const u8, manga_id: []const u8, requested: ?[]const u8, legacy_offset: ?u32, gen: u32) bool {
+pub fn loadMangadexPages(series_route: []const u8, manga_id: []const u8, requested: ?[]const u8, legacy_offset: ?u32, gen: u32, failure: *core.LoadFailure) bool {
     var list = chapter_list.cached(series_route) orelse chapter_list.Builder{};
     defer list.deinit();
     var open: ?usize = if (legacy_offset) |n| (if (n < list.len()) n else null) else list.pick(requested);
     if (open == null) {
         list.deinit();
         list = .{};
-        if (!collectFeed(manga_id, &list)) return false;
+        switch (collectFeed(manga_id, &list)) {
+            .listed => {},
+            .empty => {
+                failure.* = .publisher_only;
+                return false;
+            },
+            .failed => return false,
+        }
         open = if (legacy_offset) |n| (if (n < list.len()) n else null) else list.pick(requested);
     }
-    const open_row = open orelse return false;
+    const open_row = open orelse {
+        failure.* = .missing_issue;
+        return false;
+    };
     const row = &list.rows.items[open_row];
     var chap_id_buf: [64]u8 = undefined;
     if (row.key_len > chap_id_buf.len) return false;
@@ -109,7 +136,10 @@ pub fn loadMangadexPages(series_route: []const u8, manga_id: []const u8, request
             0;
         count += 1;
     }
-    if (count == 0) return false;
+    if (count == 0) {
+        failure.* = .no_pages;
+        return false;
+    }
     manga_dex_saver_gen.store(gen, .release);
     state.app.comic.page_count = count;
     // Header "Berserk · Vol. 1 Ch. 1"; next/previous follow chapter numbers,
