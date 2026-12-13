@@ -137,6 +137,34 @@ fn parseSuwayomiResults(json: []const u8, base: []const u8, gen: u32, start_hint
 
 /// Resolve a Suwayomi manga id into a readable page list: chapters → earliest
 /// chapter index → chapter meta (pageCount) → one page URL per page. Runs on the
+/// The server's chapter list for a manga, into `list`.
+fn collectChapters(base: []const u8, manga_id: []const u8, list: *chapter_list.Builder) bool {
+    var ch_url_buf: [320]u8 = undefined;
+    const ch_url = suwayomi.buildChaptersUrl(&ch_url_buf, base, manga_id) orelse return false;
+    const ch_buf = alloc.alloc(u8, 1024 * 1024) catch return false;
+    defer alloc.free(ch_buf);
+    const ch_n = core.fetchUrl(ch_url, ch_buf);
+    if (ch_n == 0 or workers.isQuitting()) return false;
+    var it = suwayomi.MangaIter{ .json = ch_buf[0..ch_n] };
+    while (it.next()) |obj| {
+        var index_buf: [16]u8 = undefined;
+        var name_buf: [160]u8 = undefined;
+        var group_buf: [64]u8 = undefined;
+        const ch = suwayomi.parseChapter(obj, &index_buf, &name_buf, &group_buf) orelse continue;
+        list.add(.{ .key = ch.index, .title = if (ch.name.len > 0) ch.name else ch.index, .group = ch.scanlator, .number = ch.number });
+    }
+    return true;
+}
+
+/// The series' chapter list alone (the Reading shelf's refresh).
+pub fn fetchList(manga_id: []const u8, list: *chapter_list.Builder) bool {
+    var base_buf: [256]u8 = undefined;
+    const base_raw = suwayomiBase() orelse return false;
+    const bn = @min(base_raw.len, base_buf.len);
+    @memcpy(base_buf[0..bn], base_raw[0..bn]);
+    return collectChapters(base_buf[0..bn], manga_id, list) and list.len() > 0;
+}
+
 /// fetchComicThread worker; all parsing via manga_suwayomi_pure.
 pub fn loadSuwayomiPages(series_route: []const u8, manga_id: []const u8, requested: ?[]const u8) bool {
     var base_buf: [256]u8 = undefined;
@@ -153,20 +181,7 @@ pub fn loadSuwayomiPages(series_route: []const u8, manga_id: []const u8, request
     if (open == null) {
         list.deinit();
         list = .{};
-        var ch_url_buf: [320]u8 = undefined;
-        const ch_url = suwayomi.buildChaptersUrl(&ch_url_buf, base, manga_id) orelse return false;
-        const ch_buf = alloc.alloc(u8, 1024 * 1024) catch return false;
-        defer alloc.free(ch_buf);
-        const ch_n = core.fetchUrl(ch_url, ch_buf);
-        if (ch_n == 0 or workers.isQuitting()) return false;
-        var it = suwayomi.MangaIter{ .json = ch_buf[0..ch_n] };
-        while (it.next()) |obj| {
-            var index_buf: [16]u8 = undefined;
-            var name_buf: [160]u8 = undefined;
-            var group_buf: [64]u8 = undefined;
-            const ch = suwayomi.parseChapter(obj, &index_buf, &name_buf, &group_buf) orelse continue;
-            list.add(.{ .key = ch.index, .title = if (ch.name.len > 0) ch.name else ch.index, .group = ch.scanlator, .number = ch.number });
-        }
+        if (!collectChapters(base, manga_id, &list)) return false;
         open = list.pick(requested);
     }
     const open_row = open orelse {

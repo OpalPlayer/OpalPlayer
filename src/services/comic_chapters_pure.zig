@@ -381,6 +381,46 @@ pub fn latest(releases: []const Release, chain: []const usize) ?u32 {
     return releases[chain[chain.len - 1]].number;
 }
 
+/// The chain's chapter numbers, in reading order, as little-endian u32s: what
+/// the library keeps per series to count chapters newer than the last read.
+/// Unnumbered chain entries are left out. Returns the bytes written.
+pub fn encodeChainNumbers(releases: []const Release, chain: []const usize, out: []u8) []u8 {
+    var n: usize = 0;
+    for (chain) |i| {
+        const number = releases[i].number orelse continue;
+        if (n + 4 > out.len) break;
+        std.mem.writeInt(u32, out[n..][0..4], number, .little);
+        n += 4;
+    }
+    return out[0..n];
+}
+
+/// Chapters in `encoded` (encodeChainNumbers) numbered after `number`.
+pub fn countAfter(encoded: []const u8, number: u32) u32 {
+    var count: u32 = 0;
+    var i: usize = 0;
+    while (i + 4 <= encoded.len) : (i += 4) {
+        if (std.mem.readInt(u32, encoded[i..][0..4], .little) > number) count += 1;
+    }
+    return count;
+}
+
+test "Browse regression chapters newer than the last read are counted from the saved chain" {
+    const releases = [_]Release{
+        .{ .number = 1000 }, .{ .number = 2000 }, .{ .number = 2500 }, .{ .number = null }, .{ .number = 4000 },
+    };
+    const chain = [_]usize{ 0, 1, 2, 3, 4 };
+    var buf: [64]u8 = undefined;
+    const encoded = encodeChainNumbers(&releases, &chain, &buf);
+    try std.testing.expectEqual(@as(usize, 16), encoded.len);
+    try std.testing.expectEqual(@as(u32, 2), countAfter(encoded, 2000));
+    try std.testing.expectEqual(@as(u32, 0), countAfter(encoded, 4000));
+    try std.testing.expectEqual(@as(u32, 4), countAfter(encoded, 0));
+    // A short buffer keeps whole numbers only.
+    var small: [6]u8 = undefined;
+    try std.testing.expectEqual(@as(usize, 4), encodeChainNumbers(&releases, &chain, &small).len);
+}
+
 /// "Vol 5 · Ch 47", "Ch 21.5", "Annual 1", "Vol 3" for headers and lists.
 pub fn label(out: []u8, parsed: Parsed) []const u8 {
     var w = std.Io.Writer.fixed(out);

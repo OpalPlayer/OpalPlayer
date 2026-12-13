@@ -16,7 +16,12 @@ const io = @import("../core/io_global.zig");
 const logs = @import("../core/logs.zig");
 const alloc = @import("../core/alloc.zig").allocator;
 
+const chapters = @import("comic_chapters_pure.zig");
+
 var tables_ready = std.atomic.Value(bool).init(false);
+
+/// Bumped on every write the Reading shelf shows, so it reloads only then.
+pub var changes = std.atomic.Value(u32).init(0);
 
 fn ensureTables() bool {
     if (tables_ready.load(.acquire)) return true;
@@ -39,6 +44,10 @@ fn ensureTables() bool {
     // Tables from before these columns existed (a duplicate column is benign).
     db.exec("ALTER TABLE comic_series ADD COLUMN last_route TEXT NOT NULL DEFAULT ''");
     db.exec("ALTER TABLE comic_series ADD COLUMN last_number INTEGER");
+    // The source's chain numbers (comic_chapters_pure.encodeChainNumbers),
+    // and whether the series was taken off the Reading shelf.
+    db.exec("ALTER TABLE comic_series ADD COLUMN numbers BLOB");
+    db.exec("ALTER TABLE comic_series ADD COLUMN shelf_hidden INTEGER NOT NULL DEFAULT 0");
     db.exec(
         "CREATE TABLE IF NOT EXISTS comic_chapter_reads(" ++
             "series TEXT NOT NULL," ++
@@ -56,21 +65,27 @@ fn ensureTables() bool {
     return true;
 }
 
-/// What a source lists for a series: its chapter count and newest number.
-/// Called when a chapter list is published; keeps the name and cover.
-pub fn noteListed(series: []const u8, chapter_count: usize, latest_number: ?u32) void {
+/// What a source lists for a series: its chapter count, newest number and
+/// the chain's numbers (`numbers`, encodeChainNumbers). Called when a chapter
+/// list is published or refreshed; keeps the name and cover.
+pub fn noteListed(series: []const u8, chapter_count: usize, latest_number: ?u32, numbers: []const u8) void {
     if (series.len == 0 or !ensureTables()) return;
     const stmt = db.prepare(
-        "INSERT INTO comic_series(route, chapter_count, latest_number, listed_ms) VALUES(?1, ?2, ?3, ?4) " ++
+        "INSERT INTO comic_series(route, chapter_count, latest_number, listed_ms, numbers) VALUES(?1, ?2, ?3, ?4, ?5) " ++
             "ON CONFLICT(route) DO UPDATE SET chapter_count = excluded.chapter_count, " ++
-            "latest_number = excluded.latest_number, listed_ms = excluded.listed_ms",
+            "latest_number = excluded.latest_number, listed_ms = excluded.listed_ms, numbers = excluded.numbers",
     ) orelse return;
     defer db.finalize(stmt);
     db.bindText(stmt, 1, series);
     db.bindInt64(stmt, 2, @intCast(@min(chapter_count, std.math.maxInt(i32))));
     if (latest_number) |n| db.bindInt64(stmt, 3, n) else _ = db.c.sqlite3_bind_null(stmt, 3);
     db.bindInt64(stmt, 4, io.milliTimestamp());
-    if (db.step(stmt) != db.c.SQLITE_DONE) logs.pushLog("warn", "comics", "Could not save the series chapter count", false);
+    db.bindBlob(stmt, 5, numbers);
+    if (db.step(stmt) != db.c.SQLITE_DONE) {
+        logs.pushLog("warn", "comics", "Could not save the series chapter count", false);
+        return;
+    }
+    _ = changes.fetchAdd(1, .release);
 }
 
 pub const Progress = struct {
@@ -122,7 +137,9 @@ pub fn noteRead(p: Progress) void {
             "title = CASE WHEN excluded.title <> '' THEN excluded.title ELSE title END, " ++
             "cover = CASE WHEN excluded.cover <> '' THEN excluded.cover ELSE cover END, " ++
             "last_chapter = excluded.last_chapter, last_chapter_title = excluded.last_chapter_title, " ++
-            "last_read_ms = excluded.last_read_ms, last_route = excluded.last_route, last_number = excluded.last_number",
+            "last_read_ms = excluded.last_read_ms, last_route = excluded.last_route, last_number = excluded.last_number, " ++
+            // Reading again puts a series back on the shelf.
+            "shelf_hidden = 0",
     ) orelse return;
     defer db.finalize(stmt);
     db.bindText(stmt, 1, p.series);
@@ -133,7 +150,90 @@ pub fn noteRead(p: Progress) void {
     db.bindInt64(stmt, 6, now);
     db.bindText(stmt, 7, p.route);
     if (p.number) |n| db.bindInt64(stmt, 8, n) else _ = db.c.sqlite3_bind_null(stmt, 8);
-    if (db.step(stmt) != db.c.SQLITE_DONE) logs.pushLog("warn", "comics", "Could not save the series' last chapter", false);
+    if (db.step(stmt) != db.c.SQLITE_DONE) {
+        logs.pushLog("warn", "comics", "Could not save the series' last chapter", false);
+        return;
+    }
+    _ = changes.fetchAdd(1, .release);
+}
+
+/// One series on the Reading shelf: what was read last and what is new since.
+pub const ShelfItem = struct {
+    route: [512]u8 = undefined,
+    route_len: usize = 0,
+    title: [256]u8 = undefined,
+    title_len: usize = 0,
+    cover: [512]u8 = undefined,
+    cover_len: usize = 0,
+    /// The chapter read last: its reader route and name.
+    last_route: [512]u8 = undefined,
+    last_route_len: usize = 0,
+    last_title: [160]u8 = undefined,
+    last_title_len: usize = 0,
+    /// Chapters the source lists after the one read last.
+    new_count: u32 = 0,
+    /// The chapter read last was read to its end.
+    last_finished: bool = false,
+    /// When the source's chapter list was last fetched (0: never).
+    listed_ms: i64 = 0,
+
+    pub fn routeSlice(self: *const ShelfItem) []const u8 {
+        return self.route[0..self.route_len];
+    }
+    pub fn titleSlice(self: *const ShelfItem) []const u8 {
+        return self.title[0..self.title_len];
+    }
+    pub fn coverSlice(self: *const ShelfItem) []const u8 {
+        return self.cover[0..self.cover_len];
+    }
+    pub fn lastRouteSlice(self: *const ShelfItem) []const u8 {
+        return self.last_route[0..self.last_route_len];
+    }
+    pub fn lastTitleSlice(self: *const ShelfItem) []const u8 {
+        return self.last_title[0..self.last_title_len];
+    }
+};
+
+/// Series read recently, newest first, without those taken off the shelf.
+/// Returns how many of `out` were filled (0 without a database).
+pub fn loadShelf(out: []ShelfItem) usize {
+    if (out.len == 0 or !ensureTables()) return 0;
+    const stmt = db.prepare(
+        "SELECT s.route, s.title, s.cover, s.last_route, s.last_chapter_title, s.last_number, s.numbers, s.listed_ms, " ++
+            "COALESCE(r.finished, 0) FROM comic_series s " ++
+            "LEFT JOIN comic_chapter_reads r ON r.series = s.route AND r.chapter = s.last_chapter " ++
+            "WHERE s.last_read_ms > 0 AND s.shelf_hidden = 0 AND s.last_route <> '' " ++
+            "ORDER BY s.last_read_ms DESC LIMIT ?1",
+    ) orelse return 0;
+    defer db.finalize(stmt);
+    db.bindInt64(stmt, 1, @intCast(out.len));
+    var n: usize = 0;
+    while (n < out.len and db.step(stmt) == db.c.SQLITE_ROW) {
+        const item = &out[n];
+        item.* = .{};
+        db.copyColumn(stmt, 0, &item.route, &item.route_len);
+        db.copyColumn(stmt, 1, &item.title, &item.title_len);
+        db.copyColumn(stmt, 2, &item.cover, &item.cover_len);
+        db.copyColumn(stmt, 3, &item.last_route, &item.last_route_len);
+        db.copyColumn(stmt, 4, &item.last_title, &item.last_title_len);
+        const has_number = db.c.sqlite3_column_type(stmt, 5) != db.c.SQLITE_NULL;
+        const last_number: u32 = @intCast(std.math.clamp(db.columnInt64(stmt, 5), 0, std.math.maxInt(u32)));
+        if (has_number) item.new_count = chapters.countAfter(db.columnBlob(stmt, 6) orelse "", last_number);
+        item.listed_ms = db.columnInt64(stmt, 7);
+        item.last_finished = db.columnInt(stmt, 8) != 0;
+        n += 1;
+    }
+    return n;
+}
+
+/// Take a series off the Reading shelf; reading it again puts it back.
+/// What was read is kept.
+pub fn hideFromShelf(series: []const u8) void {
+    if (series.len == 0 or !ensureTables()) return;
+    const stmt = db.prepare("UPDATE comic_series SET shelf_hidden = 1 WHERE route = ?1") orelse return;
+    defer db.finalize(stmt);
+    db.bindText(stmt, 1, series);
+    if (db.step(stmt) == db.c.SQLITE_DONE) _ = changes.fetchAdd(1, .release);
 }
 
 /// The reader route of the chapter read last in `series`, or null when
@@ -220,5 +320,8 @@ test "Comic library: without a database nothing is read and nothing fails" {
     defer freeReads(reads);
     try std.testing.expectEqual(@as(usize, 0), reads.len);
     noteRead(.{ .series = "madara:https://x.test/s/", .chapter = "/s/ch-1/", .page = 2, .pages = 10 });
-    noteListed("madara:https://x.test/s/", 10, 10_000);
+    noteListed("madara:https://x.test/s/", 10, 10_000, "");
+    var shelf: [2]ShelfItem = undefined;
+    try std.testing.expectEqual(@as(usize, 0), loadShelf(&shelf));
+    hideFromShelf("madara:https://x.test/s/");
 }
