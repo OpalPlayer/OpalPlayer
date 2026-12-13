@@ -34,7 +34,7 @@ def test_suwayomi():
         "thumb absolutizer": "pub fn absolutizeThumb" in pure,
         "route round-trip": "pub fn buildRouteUrl" in pure and "pub fn mangaIdFromRoute" in pure,
         "search parse": "pub const MangaIter" in pure and "pub fn parseManga" in pure,
-        "chapter/page parse": "pub fn firstChapterIndex" in pure and "pub fn pageCount" in pure,
+        "chapter/page parse": "pub fn parseChapter" in pure and "pub fn pageCount" in pure,
         # Tachidesk REST paths (the shipped requests are these tested strings).
         "rest v1 paths": "/api/v1/source/" in pure and "/api/v1/manga/" in pure and "/chapter/" in pure,
 
@@ -49,14 +49,14 @@ def test_suwayomi():
             f"suwayomi.{fn}(" in svc
             for fn in ("buildSearchUrl", "buildChaptersUrl", "buildChapterUrl",
                        "buildPageUrl", "mangaIdFromRoute", "parseManga",
-                       "firstChapterIndex", "pageCount", "absolutizeThumb")
+                       "parseChapter", "pageCount", "absolutizeThumb")
         ),
         # Search + reader wiring.
         "search fetch": "fn fetchSuwayomiPage(" in svc,
         "search parse": "fn parseSuwayomiResults(" in svc,
         "reader resolve": "fn loadSuwayomiPages(" in svc,
-        "dispatch in thread": "suwayomi.mangaIdFromRoute(url)" in svc,
-        "wired into searchWorker": all(token in svc for token in ("sourceActive(src)", "Source.suwayomi", ".suwayomi => fetchSuwayomiPage(q, wave.page, gen, 0)", "runComicWave(gen, 1)")),
+        "dispatch in thread": "suwayomi.mangaIdFromRoute(chapter_route.series)" in svc,
+        "wired into searchWorker": all(token in svc for token in ("sourceActive(src)", "Source.suwayomi", ".suwayomi => suwayomi_source.fetchSuwayomiPage(q, wave.page, gen, 0)", "runComicWave(gen, 1)")),
         "wired into pagination": "runComicWave(gen, next_page)" in svc and "beginAppendWave(search_gen.load(.acquire), gen, &comic_wave_generation, &comic_published_generation)" in svc,
 
         # ── Pure module registered in the zig-build-test step ──

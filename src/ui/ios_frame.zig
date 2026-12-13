@@ -122,6 +122,9 @@ fn handleBack() void {
     }
     // ...and an open Browse/More hub (phone tab bar).
     if (@import("shell.zig").closePhoneHub()) return;
+    // ...and an open comic: the phone tab bar is hidden while reading, so Back
+    // has to be a way out of the reader, not out of the app.
+    if (r.current == .browse and state.app.browse_source == .Comics and @import("../services/comics.zig").dismissReader()) return;
     switch (@import("../mobile/android_pure.zig").backAction(r.current == .player, r.canGoBack())) {
         .leave_player => r.leavePlayer(),
         .go_back => r.goBack(),

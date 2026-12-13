@@ -259,6 +259,14 @@ fn saveChecked() !void {
     }
     setKey("custom_titlebar", if (state.app.custom_titlebar) "1" else "0");
     setKey("onboarded", if (state.app.onboarded) "1" else "0");
+    {
+        // Comic reader: mode, direction and zoom carry over to the next launch.
+        const reader_pure = @import("../services/reader_pure.zig");
+        setKey("comic_view_mode", @tagName(state.app.comic.view_mode));
+        setKey("comic_rtl", if (state.app.comic.rtl) "1" else "0");
+        var zoom_buf: [16]u8 = undefined;
+        setKey("comic_zoom", reader_pure.zoomText(&zoom_buf, state.app.comic.zoom));
+    }
 
     // In-app browser engine (camoufox = Firefox, cloakbrowser = Chromium).
     setKey("browser_engine", @tagName(@import("../services/browser.zig").active_engine));
@@ -1046,6 +1054,12 @@ fn applyConfig(key: []const u8, val: []const u8) void {
         state.app.onboarded = std.mem.eql(u8, val, "1");
     } else if (std.mem.eql(u8, key, "custom_titlebar")) {
         state.app.custom_titlebar = std.mem.eql(u8, val, "1");
+    } else if (std.mem.eql(u8, key, "comic_view_mode")) {
+        state.app.comic.view_mode = @import("../services/reader_pure.zig").modeFromName(val);
+    } else if (std.mem.eql(u8, key, "comic_rtl")) {
+        state.app.comic.rtl = std.mem.eql(u8, val, "1");
+    } else if (std.mem.eql(u8, key, "comic_zoom")) {
+        state.app.comic.zoom = @import("../services/reader_pure.zig").zoomFromText(val);
     } else if (std.mem.eql(u8, key, "ai_model_id")) {
         @import("../services/ai_server.zig").selectModelById(val);
     } else if (std.mem.eql(u8, key, "browser_engine")) {
