@@ -230,10 +230,25 @@ def _settings_parts():
     return ("src/ui/settings.zig",) + tuple(f"src/ui/settings/{n}" for n in tabs)
 
 
+def _comics_parts():
+    """comics.zig is the Comics service entry point; narration, per-source
+    adapters (src/services/comic_sources/) and the browse/reader views
+    (src/ui/comics/) were split out of it. Source checks on "comics.zig" see
+    the whole feature."""
+    parts = ["src/services/comics.zig", "src/services/comic_narration.zig"]
+    for folder in ("src/services/comic_sources", "src/ui/comics"):
+        d = os.path.join(PROJECT_DIR, *folder.split("/"))
+        if os.path.isdir(d):
+            parts += [f"{folder}/{n}" for n in sorted(os.listdir(d)) if n.endswith(".zig")]
+    return tuple(parts)
+
+
 def _src(rel):
     rel = rel.replace("\\", "/")
     if rel == "src/ui/settings.zig":
         parts = _settings_parts()
+    elif rel == "src/services/comics.zig":
+        parts = _comics_parts()
     else:
         parts = _FRAME_PARTS.get(rel, (rel,))
     out = []

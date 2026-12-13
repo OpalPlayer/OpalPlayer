@@ -328,6 +328,56 @@ $('suwa-stop').onclick = async () => {
   setTimeout(loadSuwayomi, 500);
 };
 
+// ── Helper tools: the programs Opal runs on its host (yt-dlp, Deno, FFmpeg,
+// gallery-dl, Java, Python). Status for everyone who may administer the host;
+// Install puts Opal's own verified copy in Opal's folder.
+const toolSources = { custom:'your own copy', managed:'installed by Opal', bundled:'shipped with Opal', system:'on this computer' };
+let toolsTimer = 0;
+async function loadTools() {
+  clearTimeout(toolsTimer);
+  let d;
+  try { d = await api('/tools'); } catch (e) {
+    $('tools-hint').textContent = 'Only an admin can manage the tools on this computer.';
+    $('tools-list').replaceChildren();
+    return;
+  }
+  const tools = d.tools || [];
+  const missing = tools.filter(t => t.state === 'missing' || t.state === 'unusable').length;
+  $('tools-hint').textContent = missing ? missing + ' not installed' : 'Everything Opal needs is ready';
+  let waiting = false;
+  $('tools-list').replaceChildren(...tools.map(t => {
+    const row = document.createElement('div');
+    row.className = 'cfg-row';
+    const label = document.createElement('span');
+    let text = t.name + ' — ';
+    if (t.state === 'ready') text += [t.version, toolSources[t.source]].filter(Boolean).join(', ') || 'ready';
+    else if (t.state === 'installing') text += t.message || 'installing…';
+    else if (t.state === 'checking') text += 'checking…';
+    else if (t.state === 'unusable') text += 'found, but it does not run';
+    else text += t.can_install ? 'not installed (' + t.install_size + ')' : (t.hint || 'not installed');
+    if (t.install === 'failed' && t.message) text += ' — ' + t.message;
+    label.textContent = text;
+    label.title = t.purpose + (t.path ? '\n' + t.path : '');
+    row.append(label);
+    if (t.state === 'installing' || t.state === 'checking') waiting = true;
+    if (t.can_install && (t.state === 'missing' || t.state === 'unusable')) {
+      const install = document.createElement('button');
+      install.type = 'button';
+      install.className = 'quick-btn';
+      install.textContent = 'Install';
+      install.onclick = async () => {
+        install.disabled = true;
+        try { await apiFormMutation('/tools', {action:'install', id:t.id}); }
+        catch (error) { toast(error.message || 'Could not start the install'); }
+        loadTools();
+      };
+      row.append(install);
+    }
+    return row;
+  }));
+  if (waiting) toolsTimer = setTimeout(loadTools, 1500);
+}
+
 // ── Setup page folding ──
 let setupFolded = false;
 function foldSetup(){

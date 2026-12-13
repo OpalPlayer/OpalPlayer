@@ -2798,13 +2798,13 @@ pub const MediaPlayer = struct {
                 const alloc = @import("../core/alloc.zig").allocator;
 
                 var child = io_global.Child.init(
-                    &.{ "ffmpeg", "-y", "-ss", ec.ss_buf[0..ec.ss_len], "-to", ec.to_buf[0..ec.to_len], "-i", ec.src[0..ec.src_len], "-c", "copy", "-avoid_negative_ts", "make_zero", ec.out[0..ec.out_len] },
+                    &.{ @import("../core/tools.zig").command(.ffmpeg), "-y", "-ss", ec.ss_buf[0..ec.ss_len], "-to", ec.to_buf[0..ec.to_len], "-i", ec.src[0..ec.src_len], "-c", "copy", "-avoid_negative_ts", "make_zero", ec.out[0..ec.out_len] },
                     alloc,
                 );
                 child.stdout_behavior = .Ignore;
                 child.stderr_behavior = .Ignore;
                 child.spawn() catch {
-                    state.showToast("ffmpeg not found — install it");
+                    state.showToast("FFmpeg not found — see Settings › Tools");
                     return;
                 };
                 const term = child.wait() catch {

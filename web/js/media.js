@@ -339,7 +339,7 @@ async function openComic(url){
   const generation = ++comicGeneration;
   clearInterval(cxPages);
   $('cx-pages').innerHTML = '';
-  comicPageSlots.clear();
+  comicPageSlots.clear(); comicSeen.disconnect();
   comicView.synced = false;
   if ($('cx-chapter-controls')) { $('cx-chapter-controls').innerHTML = ''; delete $('cx-chapter-controls').dataset.signature; }
   try { await api('/comics/load?url=' + encodeURIComponent(url)); }
@@ -362,7 +362,7 @@ async function openComic(url){
         : 'Loading…';
       if (!d.loading) renderComicChapters(d);
       // Open on the page the desktop reader resumed to (server-side resume key).
-      if (!d.loading && d.pages && !comicView.synced) { comicView.page = Math.max(0, Number(d.current) || 0); comicView.synced = true; }
+      if (!d.loading && d.pages && !comicView.synced) { comicView.page = comicReported = Math.max(0, Number(d.current) || 0); comicView.url = d.url; comicView.jump = comicView.page > 0; comicView.synced = true; }
       if (d.pages && !d.loading) {
         // Preserve already loaded image nodes while later pages arrive.
         const pages = $('cx-pages');
@@ -374,9 +374,10 @@ async function openComic(url){
           slot.textContent = `Page ${i + 1} — waiting for download…`;
           slot.dataset.page = i;
           pages.appendChild(slot);
-          comicPageSlots.set(i, slot);
+          comicPageSlots.set(i, slot); comicSeen.observe(slot);
         }
         applyComicView();
+        if (comicView.jump && comicPageSlots.has(comicView.page)) { comicView.jump = false; comicPageSlots.get(comicView.page).scrollIntoView({block:'start'}); }
         const ready = d.ready_pages || Array.from({length:d.downloaded}, (_, i) => i);
         for (const i of ready) {
           const slot = comicPageSlots.get(i);
@@ -479,11 +480,19 @@ function applyComicView(){
     $(id).disabled = v.mode === 'scroll' || comicStep(v.mode, v.page, count, dir) === null;
   }
 }
+// Tell the host which page is being read (debounced); it saves the resume point.
+let comicReportTimer = 0, comicReported = -1;
+function reportComicPage(){
+  clearTimeout(comicReportTimer);
+  comicReportTimer = setTimeout(() => { if (!comicView.synced || comicView.page === comicReported) return; comicReported = comicView.page;
+    api('/comics/progress?page=' + comicReported + '&url=' + encodeURIComponent(comicView.url || '')).catch(()=>{}); }, 600);
+}
+const comicSeen = typeof IntersectionObserver !== 'function' ? {observe(){}, disconnect(){}} : new IntersectionObserver(seen => { for (const e of seen) if (e.isIntersecting && comicView.mode === 'scroll' && comicView.synced) { comicView.page = Number(e.target.dataset.page) || 0; reportComicPage(); } }, {rootMargin:'-45% 0px -45% 0px'});
 function turnComicPage(dir){
   const target = comicStep(comicView.mode, comicView.page, comicPageSlots.size, dir);
   if (target === null) return false;
   comicView.page = target;
-  applyComicView();
+  applyComicView(); reportComicPage();
   (comicView.mode === 'scroll' ? comicPageSlots.get(target) : $('cx-pages'))?.scrollIntoView({block:'start'});
   return true;
 }
@@ -505,7 +514,7 @@ function closeComic(){
   clearInterval(cxPages);
   api('/comics/close').catch(()=>{});
   $('cx-pages').innerHTML = '';
-  comicPageSlots.clear();
+  comicPageSlots.clear(); comicSeen.disconnect();
   $('cx-reader').style.display = 'none';
   $('cx-results').style.display = '';
   refreshComics().catch(()=>{});

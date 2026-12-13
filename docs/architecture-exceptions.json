@@ -32,7 +32,6 @@
     "src/services/browser.zig -> dvui",
     "src/services/browser.zig -> icons",
     "src/services/comics.zig -> ../ui/browse_filters.zig",
-    "src/services/comics.zig -> ../ui/browse_layout_pure.zig",
     "src/services/comics.zig -> ../ui/components.zig",
     "src/services/comics.zig -> ../ui/media_card.zig",
     "src/services/comics.zig -> ../ui/theme.zig",

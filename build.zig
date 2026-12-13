@@ -2146,7 +2146,7 @@ fn buildSupported(b: *std.Build) void {
     });
     test_step.dependOn(&b.addRunArtifact(test_cbz_pure).step);
 
-    inline for (.{ "expanded_reading_pure", "reading_provider_pure", "music_audius_pure", "audio_sources_pure", "source_request_pure", "anime_hianime_pure", "stremio_pure", "stream_source_pure", "comicfury_pure", "webcomic_sources_pure", "western_comics_pure", "western_publishers_pure", "wallpapers_pure", "wallpaper_desktop_pure", "native_browser_pure", "browser_privacy_pure", "embedded_tabs_pure" }) |module| {
+    inline for (.{ "expanded_reading_pure", "reading_provider_pure", "music_audius_pure", "audio_sources_pure", "source_request_pure", "anime_hianime_pure", "stremio_pure", "stream_source_pure", "comicfury_pure", "comic_chapters_pure", "webcomic_sources_pure", "western_comics_pure", "western_publishers_pure", "wallpapers_pure", "wallpaper_desktop_pure", "native_browser_pure", "browser_privacy_pure", "embedded_tabs_pure" }) |module| {
         const source_test = addBoundTest(b, .{ .root_module = b.createModule(.{
             .root_source_file = b.path("src/services/" ++ module ++ ".zig"),
             .target = target,
@@ -3521,6 +3521,18 @@ fn buildSupported(b: *std.Build) void {
         }),
     });
     test_step.dependOn(&b.addRunArtifact(test_helper_install_pure).step);
+    // Helper-tool registry (where each tool lives per platform, version
+    // parsing, pinned Java archives) and the embedded Suwayomi rules.
+    inline for (.{ "src/core/tools_pure.zig", "src/services/suwayomi_server_pure.zig" }) |tool_test_path| {
+        const tool_test = addBoundTest(b, .{
+            .root_module = b.createModule(.{
+                .root_source_file = b.path(tool_test_path),
+                .target = target,
+                .optimize = optimize,
+            }),
+        });
+        test_step.dependOn(&b.addRunArtifact(tool_test).step);
+    }
     const test_helper_install = addBoundTest(b, .{
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/core/helper_install.zig"),

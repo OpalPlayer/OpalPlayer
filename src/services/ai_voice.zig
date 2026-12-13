@@ -858,7 +858,7 @@ fn conversationLoopV1() void {
         const input_fmt = if (is_macos) "avfoundation" else "pulse";
         const input_dev = if (is_macos) ":0" else "default";
         var record_child = @import("../core/io_global.zig").Child.init(
-            &.{ "ffmpeg", "-y", "-f", input_fmt, "-i", input_dev, "-ar", "16000", "-ac", "1", "-t", "12", mic_path },
+            &.{ @import("../core/tools.zig").command(.ffmpeg), "-y", "-f", input_fmt, "-i", input_dev, "-ar", "16000", "-ac", "1", "-t", "12", mic_path },
             @import("../core/alloc.zig").allocator,
         );
         record_child.stdout_behavior = .Ignore;
@@ -948,7 +948,7 @@ fn micRecordWorker() void {
 
     logs.pushLog("info", "voice", "Mic: starting ffmpeg capture", true);
     var record_child = @import("../core/io_global.zig").Child.init(
-        &.{ "ffmpeg", "-y", "-f", input_fmt, "-i", input_dev, "-ar", "16000", "-ac", "1", "-t", "15", mic_path },
+        &.{ @import("../core/tools.zig").command(.ffmpeg), "-y", "-f", input_fmt, "-i", input_dev, "-ar", "16000", "-ac", "1", "-t", "15", mic_path },
         @import("../core/alloc.zig").allocator,
     );
     // stderr piped so ffmpeg errors surface in logs (permission denials,

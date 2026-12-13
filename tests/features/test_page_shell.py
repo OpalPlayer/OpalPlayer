@@ -162,7 +162,7 @@ def test_utf8_guard():
         "src/services/search.zig": "safeUtf8(item.name",
     }
     missing = [f for f, needle in renderers.items()
-               if needle not in open(os.path.join(PROJECT_DIR, f)).read()]
+               if needle not in _src(f)]
     if missing:
         return "fail", "UTF-8 guard missing in: " + ", ".join(missing)
     return "pass", "all network-fed renderers UTF-8 guarded"
@@ -372,16 +372,17 @@ def test_comics_mangadex_source():
                 "parseMangaEntry",
                 "parseAtHome",
                 "chapterOffsetFromRoute",
-                "buildChapterRoute",
+                "parseFeedChapter",
+                "feedChapterLabel",
             )
         ),
         # The existing percent-encoder now delegates to the tested one (no drift).
         "encoder routes through pure": "return pure.percentEncodeQuery(input, out);" in svc,
         # ── Reader seam: mangadex: route dispatched before the HTML scraper ──
         "route scheme": 'pub const MD_SCHEME = "mangadex:"' in pure,
-        "reader dispatch": "if (pure.mangaIdFromRoute(url)) |manga_id|" in svc,
-        "reader stages paged chapters": "fn loadMangadexPages(" in svc
-            and "MANGADEX_CHAPTER_WINDOW" in svc and "pure.buildChapterRoute(" in svc,
+        "reader dispatch": "if (pure.mangaIdFromRoute(chapter_route.series)) |manga_id|" in svc,
+        "reader lists every release and opens one by id": "fn loadMangadexPages(" in svc
+            and "fn collectFeed(" in svc and "chapter_list.publish(&list, series_route, open_row)" in svc,
         "reader stages Data Saver alternatives": "pure.buildDataSaverPageUrl(" in svc,
         # Reuses the shared page-download pipeline rather than a second downloader.
         "reuses downloadPages": "downloadPages(gen);" in svc,

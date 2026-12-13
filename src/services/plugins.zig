@@ -2071,7 +2071,7 @@ fn renderSuwayomi() void {
     const srv = @import("suwayomi_server.zig");
     var card = cardBegin(@src(), 4);
     defer card.deinit();
-    cardTitle(@src(), "Suwayomi server (Mihon extensions)", "Opal can run the server for you — Start it, then browse & install extensions in Comics › Extensions.");
+    cardTitle(@src(), "Suwayomi server (Mihon extensions)", "Opal can run the server for you — Start it, then browse & install extensions in Comics › Extensions. It needs Java 21; Opal downloads its own copy if this computer has none.");
 
     // ── Embedded server control ──
     const st = srv.statusEnum();

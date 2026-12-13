@@ -64,6 +64,8 @@ pub fn seedContinueForTest(rows: []const pure.LibraryItem, hidden: usize) void {
 
 /// Record/refresh progress for an item. Preserves an existing `is_favorite`
 /// (progress updates must not clear a star). `deep_link` is what resumes it.
+/// An empty `poster` keeps the row's artwork: a caller that reopens an item
+/// without knowing its cover must not blank the card.
 pub fn upsertProgress(
     kind: []const u8,
     item_id: []const u8,
@@ -79,7 +81,8 @@ pub fn upsertProgress(
     const stmt = db.prepare(
         "INSERT INTO library_items(kind,item_id,title,poster,resume_secs,duration_secs,percent,next_label,deep_link,updated_at) " ++
             "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,strftime('%s','now')) " ++
-            "ON CONFLICT(kind,item_id) DO UPDATE SET title=excluded.title, poster=excluded.poster, " ++
+            "ON CONFLICT(kind,item_id) DO UPDATE SET title=excluded.title, " ++
+            "poster=CASE WHEN excluded.poster!='' THEN excluded.poster ELSE library_items.poster END, " ++
             "resume_secs=excluded.resume_secs, duration_secs=excluded.duration_secs, percent=excluded.percent, " ++
             "next_label=excluded.next_label, deep_link=excluded.deep_link, updated_at=excluded.updated_at, deleted=0",
     ) orelse return;

@@ -23,6 +23,19 @@ test "Browse regression modules" {
     _ = @import("services/wallpapers.zig");
     _ = @import("services/youtube.zig");
     _ = @import("services/comics.zig");
+    _ = @import("services/comic_narration.zig");
+    _ = @import("services/comic_chapter_list.zig");
+    _ = @import("services/comic_sources/expanded.zig");
+    _ = @import("services/comic_sources/heancms.zig");
+    _ = @import("services/comic_sources/mangadex.zig");
+    _ = @import("services/comic_sources/plugins.zig");
+    _ = @import("services/comic_sources/readallcomics.zig");
+    _ = @import("services/comic_sources/suwayomi.zig");
+    _ = @import("services/comic_sources/webcomics.zig");
+    _ = @import("services/comic_sources/western.zig");
+    _ = @import("services/comic_sources/wp_manga.zig");
+    _ = @import("ui/comics/browse_view.zig");
+    _ = @import("ui/comics/reader_view.zig");
     _ = @import("services/comic_source_health.zig");
     _ = @import("core/latest_request.zig");
     _ = @import("services/tmdb_api.zig");
@@ -1082,7 +1095,7 @@ pub fn appDeinit() void {
     state.app.tmdb.watching.deinit(@import("core/alloc.zig").allocator);
     // Stop the embedded Suwayomi server (if Opal launched one) so no JVM is left
     // orphaned after exit.
-    @import("services/suwayomi_server.zig").stopEmbedded();
+    @import("services/suwayomi_server.zig").shutdown();
     // Frees per-item thumb_pixels + the index-aligned date arrays, then the list.
     @import("services/youtube.zig").deinit();
     // Playlist drawer caches (filter match flags + shuffle order).

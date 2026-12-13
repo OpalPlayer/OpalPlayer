@@ -782,6 +782,21 @@ pub fn renderConnections() void {
     components.sectionHeader("Wallpaper accounts");
     components.bodyText(@src(), "Mixkit and Wikimedia videos work without an account. Connect more gallery sites below.", theme.colors.text_secondary);
     components.bodyText(@src(), if (gallery.available()) "gallery-dl is ready" else "Install gallery-dl to connect more sources", theme.colors.text_secondary);
+    if (!gallery.available()) {
+        // One click: gallery-dl goes into Opal's own Python environment.
+        const installer = @import("tool_install.zig");
+        if (installer.busy(.gallery_dl)) {
+            components.statusPill("Installing gallery-dl…", .info);
+            components.pollRefresh(150_000);
+        } else if (installer.canInstall(.gallery_dl)) {
+            if (components.actionButton(@src(), "Install gallery-dl", .secondary, 98020)) {
+                installer.attach();
+                _ = installer.install(.gallery_dl);
+            }
+            var install_msg: [200]u8 = undefined;
+            if (installer.phase(.gallery_dl) == .failed) components.bodyText(@src(), installer.message(.gallery_dl, &install_msg), theme.colors.danger);
+        }
+    }
     var site_row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
     if (dvui.dropdown(@src(), &account_names, .{ .choice = &account_choice }, .{}, .{})) @memset(&auth_value, 0);
     if (account_choice < account_urls.len and components.actionButton(@src(), "Sign in", .primary, 98004)) @import("../ui/settings.zig").openExternal(account_urls[account_choice]);

@@ -39,7 +39,12 @@ def test_gallerydl_backend():
         # ── Binary resolver (PATH lookup, inert when absent) ──
         "binary resolver": "pub fn binary()" in svc,
         "availability probe": "pub fn available()" in svc,
-        "resolver checks candidates": "gallery-dl" in svc and "cwdAccess" in svc,
+        # One resolver for every helper tool (core/tools.zig): the managed copy
+        # in Opal's Python environment, system locations, then PATH.
+        "resolver is the shared one": "tools.path(.gallery_dl)" in svc
+            and "tools.command(.gallery_dl)" in svc
+            and '"venv/Scripts/gallery-dl.exe"' in _src("src/core/tools_pure.zig"),
+        "managed install exists": "fn installGalleryDl(" in _src("src/services/tool_install.zig"),
         "inert when missing": "if (!available()) return false;" in svc,
         # ── Async worker discipline ──
         "busy guard": "busy: std.atomic.Value(bool)" in svc,

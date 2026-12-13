@@ -214,6 +214,33 @@ pub fn zoomOut(z: f32) f32 {
     return clampZoom(clampZoom(z) / ZOOM_STEP);
 }
 
+/// Reader settings survive a restart as config text (core/config.zig).
+pub fn modeFromName(name: []const u8) Mode {
+    return std.meta.stringToEnum(Mode, name) orelse .scroll;
+}
+pub fn zoomText(out: []u8, zoom: f32) []const u8 {
+    return std.fmt.bufPrint(out, "{d:.3}", .{clampZoom(zoom)}) catch "1";
+}
+pub fn zoomFromText(text: []const u8) f32 {
+    return clampZoom(std.fmt.parseFloat(f32, text) catch 1.0);
+}
+
+/// Toolbar position: the page being read out of the total, in every mode.
+/// `with_loading` appends how many pages have arrived while some are pending.
+pub fn positionLabel(out: []u8, current: usize, count: usize, downloaded: usize, with_loading: bool) []const u8 {
+    if (count == 0) return "";
+    const page = @min(current, count - 1) + 1;
+    if (!with_loading or downloaded >= count) return std.fmt.bufPrint(out, "{d}/{d}", .{ page, count }) catch "";
+    return std.fmt.bufPrint(out, "{d}/{d} · {d} loaded", .{ page, count, downloaded }) catch "";
+}
+
+/// Re-request the pages a download pass could not fetch, but only when the
+/// source answered for at least one page. A source that is down outright
+/// should report its pages missing now, not after a second round of timeouts.
+pub fn retryPassWorthwhile(fetched: usize, total: usize) bool {
+    return fetched > 0 and fetched < total;
+}
+
 pub const Fit = enum { width, page };
 pub const Size = struct { w: f32, h: f32 };
 
@@ -726,6 +753,33 @@ test "missing and corrupt pages map to placeholders" {
     try testing.expectEqual(PageStatus.preparing, pageStatus(true, false, false));
     try testing.expectEqual(PageStatus.downloading, pageStatus(false, false, false));
     try testing.expectEqualStrings("is missing", pageStatusLabel(.missing));
+}
+
+test "toolbar position shows the page being read in every mode" {
+    var b: [48]u8 = undefined;
+    try testing.expectEqualStrings("4/34", positionLabel(&b, 3, 34, 34, true));
+    try testing.expectEqualStrings("4/34 · 20 loaded", positionLabel(&b, 3, 34, 20, true));
+    try testing.expectEqualStrings("4/34", positionLabel(&b, 3, 34, 20, false));
+    try testing.expectEqualStrings("34/34", positionLabel(&b, 99, 34, 34, true)); // clamped
+    try testing.expectEqualStrings("", positionLabel(&b, 0, 0, 0, true));
+}
+
+test "failed pages get one more pass only while the source is answering" {
+    try testing.expect(retryPassWorthwhile(30, 34));
+    try testing.expect(!retryPassWorthwhile(34, 34)); // nothing left
+    try testing.expect(!retryPassWorthwhile(0, 34)); // source is down: report now
+    try testing.expect(!retryPassWorthwhile(0, 0));
+}
+
+test "saved reader settings parse back, and junk falls to defaults" {
+    try testing.expectEqual(Mode.spread, modeFromName("spread"));
+    try testing.expectEqual(Mode.single_page, modeFromName(@tagName(Mode.single_page)));
+    try testing.expectEqual(Mode.scroll, modeFromName("sideways"));
+    var b: [16]u8 = undefined;
+    try testing.expectEqual(@as(f32, 1.25), zoomFromText(zoomText(&b, 1.25)));
+    try testing.expectEqual(ZOOM_MAX, zoomFromText("99"));
+    try testing.expectEqual(@as(f32, 1.0), zoomFromText("wide"));
+    try testing.expectEqual(@as(f32, 1.0), zoomFromText(""));
 }
 
 test "local comic archives route to the reader, not mpv" {

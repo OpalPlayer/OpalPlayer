@@ -470,10 +470,11 @@ pub fn buildFfmpegArgs(out: *ArgBuf, ffmpeg: []const u8, input_abs: []const u8, 
 /// The ffprobe that ships beside `ffmpeg_path` ("/opt/homebrew/bin/ffmpeg" ->
 /// "/opt/homebrew/bin/ffprobe"; bare "ffmpeg" -> "ffprobe").
 pub fn siblingTool(ffmpeg_path: []const u8, tool: []const u8, out: []u8) ?[]const u8 {
+    // Keeps the directory and, on Windows, the ".exe" of `ffmpeg_path`.
     const slash = std.mem.lastIndexOfAny(u8, ffmpeg_path, "/\\");
     const dir = if (slash) |i| ffmpeg_path[0 .. i + 1] else "";
-    const extension: []const u8 = if (std.ascii.endsWithIgnoreCase(ffmpeg_path, ".exe")) ".exe" else "";
-    return std.fmt.bufPrint(out, "{s}{s}{s}", .{ dir, tool, extension }) catch null;
+    const ext = if (std.ascii.endsWithIgnoreCase(ffmpeg_path, ".exe")) ".exe" else "";
+    return std.fmt.bufPrint(out, "{s}{s}{s}", .{ dir, tool, ext }) catch null;
 }
 
 // ── Stream paths ──────────────────────────────────────────────────────────

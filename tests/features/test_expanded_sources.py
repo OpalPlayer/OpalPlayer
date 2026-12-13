@@ -3,7 +3,7 @@ import subprocess
 import sys
 import json
 from pathlib import Path
-from .harness import PROJECT_DIR, test, _remote_api
+from .harness import PROJECT_DIR, test, _remote_api, _src
 PROJECT_DIR = Path(PROJECT_DIR)
 
 
@@ -144,15 +144,15 @@ def test_verified_webcomic_sources():
         assert rows[provider]['endpoints']['base'].startswith('https://')
     resolver = (PROJECT_DIR / 'src/services/resolver.zig').read_text()
     adapter = (PROJECT_DIR / 'src/services/webcomic_sources.zig').read_text()
-    reader = (PROJECT_DIR / 'src/services/comics.zig').read_text()
+    reader = _src('src/services/comics.zig')
     browser = (PROJECT_DIR / 'src/services/browser.zig').read_text()
     assert 'resolveInstalledWebcomics(q[0..qlen])' in resolver
     helper = resolver.split('fn resolveInstalledWebcomics(', 1)[1].split('fn resolveComicFury(', 1)[0]
     assert 'copyValue(@tagName(provider), "base", &base_buf) orelse continue' in helper
     assert 'workerCancellation()' in helper and 'numberedTitle(' in helper
     assert 'loadPublicWebcomic(provider, url[scheme.len..], gen)' in reader
-    assert '.xkcd => fetchPublicWebcomicSearch(q, gen, 0, .xkcd)' in reader
-    assert '.smbc => fetchPublicWebcomicSearch(q, gen, 0, .smbc)' in reader
+    assert '.xkcd => webcomic_source.fetchPublicWebcomicSearch(q, gen, 0, .xkcd)' in reader
+    assert '.smbc => webcomic_source.fetchPublicWebcomicSearch(q, gen, 0, .smbc)' in reader
     assert 'Source.xkcd, Source.smbc' in reader and 'sourceActive(src)' in reader
     assert '@import("browse_fanout.zig").run(Source, jobs[0..count]' in reader
     assert 'search_gen.load(.acquire) != gen' in reader and 'comicAppendStart(gen, start_hint)' in reader
@@ -175,7 +175,7 @@ def test_verified_webcomic_sources():
 @test("Western comic sources expose complete issues in native and remote readers", "Sources")
 def test_western_comic_readers():
     service = (PROJECT_DIR / 'src/services/western_comics.zig').read_text()
-    comics = (PROJECT_DIR / 'src/services/comics.zig').read_text()
+    comics = _src('src/services/comics.zig')
     api = (PROJECT_DIR / 'src/services/remote_comics_api.zig').read_text()
     client = (PROJECT_DIR / 'web/js/media.js').read_text()
     for source in ('latestcomics', 'ysk', 'xoxo', 'imagecomics', 'globalcomix'):
@@ -196,7 +196,7 @@ def test_western_comic_readers():
 def test_western_publisher_sources():
     pure = (PROJECT_DIR / 'src/services/western_publishers_pure.zig').read_text()
     service = (PROJECT_DIR / 'src/services/western_comics.zig').read_text()
-    comics = (PROJECT_DIR / 'src/services/comics.zig').read_text()
+    comics = _src('src/services/comics.zig')
     assert 'publishers.imageItems(' in service and 'publishers.globalItems(' in service
     assert 'publishers.globalIssues(' in service and 'publishers.globalPages(' in service
     assert 'free_page_count' in pure and 'display_paid_access_block' in pure
@@ -208,8 +208,8 @@ def test_western_publisher_sources():
 
 @test("Comic downloads wake the idle reader for later pages and chapters", "Sources")
 def test_comic_reader_worker_wake():
-    source = (PROJECT_DIR / 'src/services/comics.zig').read_text()
-    fetch = source.split('fn fetchComicThread(gen: u32) void {', 1)[1].split('/// curl a URL', 1)[0]
+    source = _src('src/services/comics.zig')
+    fetch = source.split('fn fetchComicThread(gen: u32', 1)[1].split('/// curl a URL', 1)[0]
     download = source.split('fn downloadSinglePage(i: usize, gen: u32) void {', 1)[1].split('// Search readallcomics.com', 1)[0]
     finish = source.split('fn finishComicLoad(', 1)[1].split('pub fn readerOpen()', 1)[0]
     assert 'defer finishComicLoad(gen, failure)' in fetch

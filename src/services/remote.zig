@@ -1510,6 +1510,12 @@ fn handleApi(stream: std.Io.net.Stream, api_path: []const u8, query: []const u8,
         @import("remote_suwayomi_api.zig").handle(stream, method, query, body);
         return;
     }
+    // Helper tools (yt-dlp, Deno, FFmpeg, gallery-dl, Java, Python): GET
+    // reports what was found; POST takes ?action=install|recheck|set-path.
+    if (std.mem.eql(u8, api_path, "/tools")) {
+        @import("remote_tools_api.zig").handle(stream, method, query, body);
+        return;
+    }
     // Home hub: at-a-glance counts + what to continue.
     if (std.mem.eql(u8, api_path, "/home")) {
         apiHome(stream);

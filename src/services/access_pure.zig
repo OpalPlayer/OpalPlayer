@@ -268,6 +268,11 @@ pub fn routeCapability(path: []const u8, method: []const u8, action: []const u8)
             std.mem.eql(u8, action, "grant-perms") or std.mem.eql(u8, action, "revoke-perms")) return .approve_executable;
         return .administer_host;
     }
+    // Helper tools: installing Opal's pinned copy is host administration;
+    // naming a program for this host to run is the machine credential's alone.
+    if (std.mem.eql(u8, path, "/tools")) {
+        return if (std.mem.eql(u8, action, "set-path")) .approve_executable else .administer_host;
+    }
     if (std.mem.eql(u8, path, "/addons/install") or std.mem.eql(u8, path, "/addons/update")) return .approve_executable;
     // Every other add-on route (repositories, the community index, uninstall)
     // is host administration, including any future /addons/* path.
@@ -379,6 +384,19 @@ pub fn allowsRoute(principal: Principal, path: []const u8, method: []const u8, a
     if (browserOnlyRoute(path)) return false;
     const capability = routeCapability(path, method, action) orelse return true;
     return allows(principal, capability);
+}
+
+test "helper tools are host-admin; pointing Opal at a program is machine-only" {
+    try std.testing.expect(!allowsRoute(.session, "/tools", "GET", ""));
+    try std.testing.expect(!allowsRoute(.browser, "/tools", "GET", ""));
+    for ([_][]const u8{ "install", "recheck" }) |action| {
+        try std.testing.expect(allowsRoute(.machine, "/tools", "POST", action));
+        try std.testing.expect(allowsRoute(.admin_session, "/tools", "POST", action));
+        try std.testing.expect(!allowsRoute(.session, "/tools", "POST", action));
+    }
+    try std.testing.expect(allowsRoute(.machine, "/tools", "POST", "set-path"));
+    try std.testing.expect(!allowsRoute(.admin_session, "/tools", "POST", "set-path"));
+    try std.testing.expect(!allowsRoute(.session, "/tools", "POST", "set-path"));
 }
 
 test "programme guide import is host-admin; reading the guide and mapping channels is open" {

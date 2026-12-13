@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+"""Chapter-to-chapter reading against a local Suwayomi fixture (live tier).
+
+A series opens at its first chapter; next and previous follow chapter numbers
+(a .5 extra sits in order, another group's copy of a chapter is skipped); the
+web reader gets the same chapter list as the desktop drawer; stepping on does
+not fetch the series list again; each chapter keeps its own reading position.
+The profile is isolated; nothing is read from or written to the user's Opal."""
+import argparse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+from pathlib import Path
+import struct
+import threading
+import time
+import unittest
+from urllib.parse import urlencode, urlsplit
+import zlib
+import test_setup_token_live as live
+
+MANGA = 7
+
+
+def png():
+    def chunk(kind, data):
+        return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data) & 0xffffffff)
+    rows = b'\0' + b'\xff\0\0' * 2 + b'\0' + b'\0\xff\0' * 2
+    return b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', 2, 2, 8, 2, 0, 0, 0)) + chunk(b'IDAT', zlib.compress(rows)) + chunk(b'IEND', b'')
+
+
+PIXELS = png()
+# Newest first, as Suwayomi lists them. Chapter 3 is missing on this source,
+# 2.5 is an extra, and index 5 is a second group's copy of chapter 2.
+CHAPTERS = [
+    {'id': 104, 'index': 4, 'name': 'Chapter 4', 'chapterNumber': 4.0, 'scanlator': 'Alpha', 'sourceOrder': 4},
+    {'id': 105, 'index': 5, 'name': 'Chapter 2', 'chapterNumber': 2.0, 'scanlator': 'Beta', 'sourceOrder': 3},
+    {'id': 103, 'index': 3, 'name': 'Chapter 2.5', 'chapterNumber': 2.5, 'scanlator': 'Alpha', 'sourceOrder': 2},
+    {'id': 102, 'index': 2, 'name': 'Chapter 2', 'chapterNumber': 2.0, 'scanlator': 'Alpha', 'sourceOrder': 1},
+    {'id': 101, 'index': 1, 'name': 'Chapter 1', 'chapterNumber': 1.0, 'scanlator': 'Alpha', 'sourceOrder': 0},
+]
+
+
+class Fixture(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def do_GET(self):
+        path = urlsplit(self.path).path
+        prefix = f'/api/v1/manga/{MANGA}/'
+        if not path.startswith(prefix):
+            self.send_error(404)
+            return
+        tail = path[len(prefix):].split('/')
+        if tail == ['chapters']:
+            self.server.list_requests += 1
+            body, kind = json.dumps(CHAPTERS, separators=(',', ':')).encode(), 'application/json'
+        elif len(tail) == 2 and tail[0] == 'chapter':
+            body, kind = json.dumps({'index': int(tail[1]), 'pageCount': 3}, separators=(',', ':')).encode(), 'application/json'
+        elif len(tail) == 4 and tail[0] == 'chapter' and tail[2] == 'page':
+            body, kind = PIXELS, 'image/png'
+        else:
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.send_header('Content-Type', kind)
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+class ChapterNavigation(unittest.TestCase):
+    def setUp(self):
+        self.fixture = ThreadingHTTPServer(('127.0.0.1', 0), Fixture)
+        self.fixture.list_requests = 0
+        threading.Thread(target=self.fixture.serve_forever, daemon=True).start()
+        self.addCleanup(self.fixture.server_close)
+        self.addCleanup(self.fixture.shutdown)
+        self.opal = live.IsolatedOpal(self)
+        self.addCleanup(self.opal.stop)
+        profile = self.opal.config_root / 'opal'
+        sources = profile / 'plugins' / 'sources'
+        sources.mkdir(parents=True)
+        base = f'http://127.0.0.1:{self.fixture.server_port}'
+        (sources / 'suwayomi.json').write_text(json.dumps({'base': base, 'source': '1', '_v': '1.0.0'}))
+        with live.database(profile / 'opal.db') as db:
+            db.execute("CREATE TABLE config(key TEXT PRIMARY KEY,value TEXT NOT NULL DEFAULT '')")
+            db.executemany('INSERT INTO config VALUES(?,?)', [('web_port', str(live.PORT)), ('web_bind', 'loopback'), ('auto_download_subs', '0'), ('content_cache_enabled', '0')])
+        token = self.opal.start()
+        account = live.register('comic-chapters', host=self.opal.loopback_authority, setup_token=token)
+        self.assertEqual(account.status, 200)
+        self.headers = (('Cookie', account.session_cookie()),)
+
+    def get(self, path):
+        return live.request('GET', '/api/' + path, host=self.opal.loopback_authority, extra_headers=self.headers)
+
+    def api(self, path):
+        r = self.get(path)
+        self.assertEqual(r.status, 200, r.body[:512])
+        return r.json()
+
+    def until(self, path, predicate, seconds=60):
+        end = time.monotonic() + seconds
+        data = None
+        while time.monotonic() < end:
+            data = self.api(path)
+            if predicate(data):
+                return data
+            time.sleep(.1)
+        self.fail(f'{path} did not settle: {str(data)[:800]}')
+
+    def open(self, url):
+        self.api('comics/load?' + urlencode({'url': url}))
+        opened = self.until('comics', lambda d: d['url'] == url and not d['loading'] and (d['downloaded'] == d['pages'] > 0 or d.get('load_message')))
+        self.assertEqual(opened['pages'], 3, opened)
+        return opened
+
+    def test_series_reads_chapter_to_chapter_in_number_order(self):
+        series = f'suwayomi:{MANGA}'
+        first = self.open(series)
+        self.assertEqual(first['title'], 'Chapter 1')
+        self.assertFalse(first['has_prev'])
+        self.assertEqual(first['next_url'], series + '#ch=2')
+        # The web reader gets the desktop drawer's rows: reading order, one
+        # release per chapter, the extra in place.
+        self.assertEqual([c['title'] for c in first['chapters']], ['Chapter 1', 'Chapter 2', 'Chapter 2.5', 'Chapter 4'])
+        self.assertEqual([c['selected'] for c in first['chapters']], [True, False, False, False])
+        self.assertEqual(first['chapters'][0]['url'], series)
+
+        second = self.open(first['next_url'])
+        self.assertEqual(second['title'], 'Chapter 2')
+        self.assertEqual(second['prev_url'], series)
+        self.assertEqual(second['next_url'], series + '#ch=3')
+        extra = self.open(second['next_url'])
+        self.assertEqual(extra['next_url'], series + '#ch=4')
+        latest = self.open(extra['next_url'])
+        self.assertFalse(latest['has_next'])
+        self.assertEqual(latest['prev_url'], series + '#ch=3')
+        # Stepping on reused the list published by the first chapter.
+        self.assertEqual(self.fixture.list_requests, 1)
+
+        # Back from chapter 2 is the series route, so chapter 1 keeps one place.
+        self.open(series + '#ch=2')
+        self.assertEqual(self.get('comics/progress?' + urlencode({'page': 2, 'url': series + '#ch=2'})).status, 200)
+        self.until('comics', lambda d: d['current'] == 2)
+        self.api('comics/close')
+        self.until('comics', lambda d: d['pages'] == 0 and not d['loading'])
+        self.assertEqual(self.open(series + '#ch=2')['current'], 2)
+        self.assertEqual(self.open(series)['current'], 0)
+
+    def test_a_chapter_the_list_no_longer_has_fetches_the_list_again(self):
+        series = f'suwayomi:{MANGA}'
+        self.open(series)
+        self.assertEqual(self.fixture.list_requests, 1)
+        self.api('comics/load?' + urlencode({'url': series + '#ch=99'}))
+        failed = self.until('comics', lambda d: d['url'] == series + '#ch=99' and not d['loading'])
+        self.assertEqual(failed['pages'], 0)
+        self.assertEqual(self.fixture.list_requests, 2)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--binary', required=True)
+    parser.add_argument('--port', type=int, default=41818)
+    args, rest = parser.parse_known_args()
+    live.BINARY = Path(args.binary).resolve()
+    live.PORT = args.port
+    unittest.main(argv=[__file__, *rest], verbosity=2)

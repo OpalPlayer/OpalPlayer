@@ -63,7 +63,8 @@ fn realCheck() Status {
     var s: Status = .{};
 
     s.apfel = have("/opt/homebrew/bin/apfel") or have("/usr/local/bin/apfel");
-    s.ffmpeg = have("/opt/homebrew/bin/ffmpeg") or have("/usr/local/bin/ffmpeg") or have("/usr/bin/ffmpeg");
+    // The shared resolver: also finds the bundled Windows copy and PATH installs.
+    s.ffmpeg = @import("tools.zig").available(.ffmpeg);
     s.whisper = have("/opt/homebrew/bin/whisper-cpp") or
         have("/opt/homebrew/bin/whisper-cli") or
         have("bin/whisper.cpp/build/bin/whisper-cli");

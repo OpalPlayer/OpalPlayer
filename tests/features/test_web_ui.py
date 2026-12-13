@@ -1203,8 +1203,9 @@ def test_transcode_route():
         # No Range on a stream that does not exist yet; seek restarts the encode.
         "no range, seek by restart": "Accept-Ranges: none" in rs and '"-ss"' in rs,
         # A Finder-launched .app has no Homebrew on PATH — resolve absolutely.
-        "absolute ffmpeg path": "FFMPEG_CANDIDATES" in rs
-            and "/opt/homebrew/bin/ffmpeg" in rs,
+        # The shared tool resolver probes the Homebrew/MacPorts/distro prefixes.
+        "absolute ffmpeg path": 'tools.zig").path(.ffmpeg)' in rs
+            and '"/opt/homebrew/bin"' in _src("src/core/tools_pure.zig"),
         "availability advertised": '"/transcode/available"' in rm and "haveFfmpeg()" in rm,
         # The cure for the leaked encoder: close our read end so ffmpeg gets
         # EPIPE. Signals do not move a pipe-blocked ffmpeg.

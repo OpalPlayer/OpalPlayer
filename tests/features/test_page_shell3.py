@@ -2,7 +2,7 @@
 Byte-for-byte identical test bodies; see tests/features/harness.py for the
 shared @test decorator, helpers, and run_all()."""
 from .harness import *  # noqa: F401,F403
-import os, sys, subprocess, sqlite3, socket, time, json  # noqa: F401
+import os, re, sys, subprocess, sqlite3, socket, time, json  # noqa: F401
 
 @test("TV details adapt thumbnails, text, seasons and actions to available width", "Page Shell")
 def test_tv_detail_responsive():
@@ -309,7 +309,7 @@ def test_reading_grids_media_card():
     for name, (path, fn, footer, aspect, old_const) in files.items():
         src = _src(path)
         card = src.split(fn, 1)[1].split("\n}\n", 1)[0] if fn in src else ""
-        if 'const media_card = @import("../ui/media_card.zig");' not in src:
+        if not re.search(r'const media_card = @import\("(\.\./)+(ui/)?media_card\.zig"\);', src):
             problems.append(name + ": no media_card import")
         if "media_card.begin(@src()" not in card or "card.endCover()" not in card or "media_card.title(" not in card:
             problems.append(name + ": card not built on media_card")

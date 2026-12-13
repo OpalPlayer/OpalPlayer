@@ -1010,11 +1010,13 @@ fn executeComicControl(alloc: std.mem.Allocator, tc: *const ToolCall) ?[]u8 {
     } else if (std.mem.eql(u8, action, "next_page")) {
         if (state.app.comic.current_page + 1 < state.app.comic.page_count) {
             state.app.comic.current_page += 1;
+            state.app.comic.scroll_to_page = true; // scroll mode follows the page too
         }
         return std.fmt.allocPrint(alloc, "Page {d} of {d}", .{ state.app.comic.current_page + 1, state.app.comic.page_count }) catch null;
     } else if (std.mem.eql(u8, action, "prev_page")) {
         if (state.app.comic.current_page > 0) {
             state.app.comic.current_page -= 1;
+            state.app.comic.scroll_to_page = true;
         }
         return std.fmt.allocPrint(alloc, "Page {d} of {d}", .{ state.app.comic.current_page + 1, state.app.comic.page_count }) catch null;
     } else if (std.mem.eql(u8, action, "go_to_page")) {
@@ -1029,6 +1031,7 @@ fn executeComicControl(alloc: std.mem.Allocator, tc: *const ToolCall) ?[]u8 {
         if (page_num > 0) page_num -= 1; // Convert from 1-based to 0-based
         if (page_num < state.app.comic.page_count) {
             state.app.comic.current_page = page_num;
+            state.app.comic.scroll_to_page = true;
         }
         return std.fmt.allocPrint(alloc, "Jumped to page {d} of {d}", .{ state.app.comic.current_page + 1, state.app.comic.page_count }) catch null;
     } else if (std.mem.eql(u8, action, "read_page")) {

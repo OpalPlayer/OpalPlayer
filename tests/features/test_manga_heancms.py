@@ -62,7 +62,7 @@ def test_manga_heancms_engine():
     # 8) Source.heancms added at the END of the enum + searchWorker branch.
     if not _re.search(r"const\s+Source\s*=\s*enum(?:\s*\([^)]*\))?\s*\{[^}]*\bheancms\b", comics):
         problems.append("Source.heancms not added to the enum")
-    if not all(token in comics for token in ("sourceActive(src)", "Source.heancms", ".heancms => fetchHeancmsPage(q, wave.page, gen, 0)", "runComicWave(gen, 1)", "runComicWave(gen, next_page)")) or "fetchHeancmsPage" not in comics:
+    if not all(token in comics for token in ("sourceActive(src)", "Source.heancms", ".heancms => heancms_source.fetchHeancmsPage(q, wave.page, gen, 0)", "runComicWave(gen, 1)", "runComicWave(gen, next_page)")) or "fetchHeancmsPage" not in comics:
         problems.append("searchWorker HeanCms branch (sourceActive(.heancms) → fetchHeancmsPage) missing")
 
     # 9) source_config-gated — inert until a plugin installs the "heancms" base.
