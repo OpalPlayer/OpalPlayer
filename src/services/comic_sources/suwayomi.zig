@@ -193,7 +193,7 @@ pub fn loadSuwayomiPages(series_route: []const u8, manga_id: []const u8, request
     if (pages == 0) return false;
 
     // 3. Stage one page URL per page (Suwayomi proxies + caches each page image).
-    const max_pages = state.app.comic.page_urls.len; // 128
+    const max_pages = state.app.comic.page_urls.len;
     var count: usize = 0;
     var p: u32 = 0;
     while (p < pages and count < max_pages) : (p += 1) {

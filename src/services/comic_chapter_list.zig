@@ -5,7 +5,10 @@
 //! Publishing sets the reader's next/previous chapter from the reading chain
 //! (comic_chapters_pure): one release per number, extras kept out, gaps known.
 //! The chapter drawer, the toolbar and the web reader read the published list.
+//! Publishing also loads what was read of the series (comic_library), so rows
+//! carry read marks and the list knows which chapter to continue with.
 const std = @import("std");
+const library = @import("comic_library.zig");
 const state = @import("../core/state.zig");
 const alloc = @import("../core/alloc.zig").allocator;
 const io = @import("../core/io_global.zig");
@@ -163,6 +166,9 @@ var published_rows: []Row = &.{};
 /// the chain, then extras, annuals and one-shots in the source's order.
 var published_chain: []usize = &.{};
 var published_display: []usize = &.{};
+/// Read state per published row (same index). A chapter read in another
+/// group's copy counts for every copy of that number.
+var published_reads: []library.ChapterRead = &.{};
 var series_buf: [512]u8 = undefined;
 var series_len: usize = 0;
 var open_row: ?usize = null;
@@ -172,9 +178,11 @@ fn freeLocked() void {
     alloc.free(published_rows);
     alloc.free(published_chain);
     alloc.free(published_display);
+    alloc.free(published_reads);
     published_rows = &.{};
     published_chain = &.{};
     published_display = &.{};
+    published_reads = &.{};
     series_len = 0;
     open_row = null;
 }
@@ -234,6 +242,16 @@ pub fn publish(builder: *Builder, series: []const u8, open: usize) void {
         shown.deinit(alloc);
         break :blk &.{};
     };
+    const reads = readsFor(series, owned);
+    {
+        // The source's chapter count and newest number, for "new chapters".
+        const releases = alloc.alloc(chapters.Release, owned.len) catch null;
+        if (releases) |rel| {
+            defer alloc.free(rel);
+            for (owned, rel) |*r, *out| out.* = r.release();
+            library.noteListed(series, kept_chain.len, chapters.latest(rel, kept_chain));
+        }
+    }
 
     mutex.lock();
     defer mutex.unlock();
@@ -241,11 +259,52 @@ pub fn publish(builder: *Builder, series: []const u8, open: usize) void {
     published_rows = owned;
     published_chain = kept_chain;
     published_display = shown_slice;
+    published_reads = reads;
     @memcpy(series_buf[0..series.len], series);
     series_len = series.len;
     open_row = open;
     published_ms = io.milliTimestamp();
     setNeighboursLocked();
+}
+
+/// Read state for each of `rows`, from the saved reads of `series`. Rows with
+/// the same chapter number share the furthest state any copy reached.
+fn readsFor(series: []const u8, rows: []const Row) []library.ChapterRead {
+    const out = alloc.alloc(library.ChapterRead, rows.len) catch return &.{};
+    @memset(out, .{});
+    const saved = library.loadReads(series);
+    defer library.freeReads(saved);
+    if (saved.len == 0) return out;
+    var by_key = std.StringHashMapUnmanaged(library.ChapterRead).empty;
+    defer by_key.deinit(alloc);
+    for (saved) |s| by_key.put(alloc, s.key, s.read) catch {};
+    var by_number = std.AutoHashMapUnmanaged(u32, library.ChapterRead).empty;
+    defer by_number.deinit(alloc);
+    for (rows, out) |*r, *o| {
+        const read = by_key.get(r.keySlice()) orelse continue;
+        o.* = read;
+        if (r.number) |n| {
+            const gop = by_number.getOrPut(alloc, n) catch continue;
+            if (!gop.found_existing or further(read, gop.value_ptr.*)) gop.value_ptr.* = read;
+        }
+    }
+    for (rows, out) |*r, *o| {
+        if (r.kind != .chapter) continue;
+        const n = r.number orelse continue;
+        if (by_number.get(n)) |shared| if (further(shared, o.*)) {
+            o.* = shared;
+        };
+    }
+    return out;
+}
+
+fn further(a: library.ChapterRead, b: library.ChapterRead) bool {
+    if (@backingInt(a.mark) != @backingInt(b.mark)) return @backingInt(a.mark) > @backingInt(b.mark);
+    return a.read_ms > b.read_ms;
+}
+
+fn readAtLocked(i: usize) library.ChapterRead {
+    return if (i < published_reads.len) published_reads[i] else .{};
 }
 
 fn setNeighboursLocked() void {
@@ -285,6 +344,13 @@ pub fn covers(route: []const u8) bool {
     return sameSeriesLocked(chapters.splitRoute(route).series) and published_display.len > 0;
 }
 
+/// Rows the drawer shows (reading order, then extras).
+pub fn displayCount() usize {
+    mutex.lock();
+    defer mutex.unlock();
+    return published_display.len;
+}
+
 pub const View = struct {
     route: [512]u8 = undefined,
     route_len: usize = 0,
@@ -292,6 +358,7 @@ pub const View = struct {
     title_len: usize = 0,
     selected: bool = false,
     locked: bool = false,
+    read: library.ChapterRead = .{},
 };
 
 /// Drawer row `i` (reading order, then extras), copied out under the lock.
@@ -300,7 +367,7 @@ pub fn view(i: usize, out: *View) bool {
     defer mutex.unlock();
     if (i >= published_display.len) return false;
     const r = published_display[i];
-    out.* = .{ .selected = open_row == r, .locked = published_rows[r].locked };
+    out.* = .{ .selected = open_row == r, .locked = published_rows[r].locked, .read = readAtLocked(r) };
     const route = routeLocked(r, &out.route) orelse return false;
     out.route_len = route.len;
     out.title_len = copyInto(&out.title, published_rows[r].titleSlice());
@@ -313,6 +380,8 @@ pub const Summary = struct {
     total: usize = 0,
     latest: ?u32 = null,
     missing: u32 = 0,
+    /// Chapters of the reading chain read to the end.
+    read: usize = 0,
 };
 
 pub fn summary() Summary {
@@ -327,9 +396,102 @@ pub fn summary() Summary {
         if (chapters.chainPosition(releases, published_chain, n)) |p| s.position = p + 1;
     };
     s.latest = chapters.latest(releases, published_chain);
+    for (published_chain) |i| {
+        if (readAtLocked(i).mark == .finished) s.read += 1;
+    }
     var gap_buf: [64]chapters.Gap = undefined;
     s.missing = chapters.missingCount(chapters.gaps(releases, published_chain, &gap_buf));
     return s;
+}
+
+/// The chapter to continue the series with: the one read last if it was left
+/// part-way, else the chapter after it in the reading chain; with nothing
+/// read, the first chapter. Writes its route into `out`.
+pub fn continueRoute(out: []u8) ?[]const u8 {
+    mutex.lock();
+    defer mutex.unlock();
+    if (published_chain.len == 0) return null;
+    var last: ?usize = null; // position in the chain
+    for (published_chain, 0..) |row, pos| {
+        const read = readAtLocked(row);
+        if (read.mark == .unread) continue;
+        if (last == null or read.read_ms > readAtLocked(published_chain[last.?]).read_ms) last = pos;
+    }
+    var pos = last orelse 0;
+    if (last != null and readAtLocked(published_chain[pos]).mark == .finished) {
+        // The next readable chapter after the one finished; at the newest, stay.
+        var next = pos + 1;
+        while (next < published_chain.len and published_rows[published_chain[next]].locked) next += 1;
+        if (next < published_chain.len) pos = next;
+    }
+    return routeLocked(published_chain[pos], out);
+}
+
+pub const OpenChapter = struct {
+    series: [512]u8 = undefined,
+    series_len: usize = 0,
+    key: [384]u8 = undefined,
+    key_len: usize = 0,
+    title: [160]u8 = undefined,
+    title_len: usize = 0,
+
+    pub fn seriesSlice(self: *const OpenChapter) []const u8 {
+        return self.series[0..self.series_len];
+    }
+    pub fn keySlice(self: *const OpenChapter) []const u8 {
+        return self.key[0..self.key_len];
+    }
+    pub fn titleSlice(self: *const OpenChapter) []const u8 {
+        return self.title[0..self.title_len];
+    }
+};
+
+/// The chapter open in the reader when `route` belongs to the published
+/// series: its series route, key and title, copied out under the lock.
+pub fn openChapter(route: []const u8, out: *OpenChapter) bool {
+    mutex.lock();
+    defer mutex.unlock();
+    if (!sameSeriesLocked(chapters.splitRoute(route).series)) return false;
+    const open = open_row orelse return false;
+    const row = &published_rows[open];
+    out.series_len = series_len;
+    @memcpy(out.series[0..series_len], series_buf[0..series_len]);
+    out.key_len = row.key_len;
+    @memcpy(out.key[0..row.key_len], row.keySlice());
+    out.title_len = row.title_len;
+    @memcpy(out.title[0..row.title_len], row.titleSlice());
+    return true;
+}
+
+/// The series name the reader header uses for `series_route`, or "".
+pub fn seriesName(series_route: []const u8, out: []u8) []const u8 {
+    mutex.lock();
+    defer mutex.unlock();
+    if (title_route_len == 0 or !std.mem.eql(u8, title_route[0..title_route_len], series_route)) return "";
+    return out[0..copyInto(out, title_series[0..title_series_len])];
+}
+
+/// Record the reader's page in the open chapter, so the drawer's marks follow
+/// reading without loading the series' reads again. Every copy of the chapter
+/// number gets it, as when the list was published.
+pub fn markOpen(page: usize, pages: usize) void {
+    mutex.lock();
+    defer mutex.unlock();
+    const open = open_row orelse return;
+    if (open >= published_reads.len) return;
+    const finished = library.isFinished(page, pages);
+    const was = published_reads[open];
+    const read: library.ChapterRead = .{
+        .mark = if (finished or was.mark == .finished) .finished else .started,
+        .page = @intCast(@min(page, std.math.maxInt(u32))),
+        .pages = @intCast(@min(pages, std.math.maxInt(u32))),
+        .read_ms = io.milliTimestamp(),
+    };
+    const number = published_rows[open].number;
+    for (published_rows, published_reads, 0..) |*r, *o, i| {
+        const same = i == open or (number != null and r.kind == .chapter and r.number == number);
+        if (same) o.* = read;
+    }
 }
 
 // ── tests ──
@@ -405,6 +567,43 @@ test "Browse regression chapter list leaves next empty at the newest chapter and
     // 1-3 and 6-8 are not on this source.
     try t.expectEqual(@as(u32, 6), s.missing);
     try t.expectEqual(@as(?u32, 9000), s.latest);
+}
+
+test "Browse regression chapter list marks read chapters and continues after the last one finished" {
+    defer resetForTest();
+    var b: Builder = .{};
+    b.add(.{ .key = "/s/ch-3/", .title = "Chapter 3" });
+    b.add(.{ .key = "/s/ch-2/", .title = "Chapter 2" });
+    b.add(.{ .key = "/s/ch-2-b/", .title = "Chapter 2", .group = "Other" });
+    b.add(.{ .key = "/s/ch-1/", .title = "Chapter 1" });
+    publish(&b, "madara:https://x.test/s/", b.pick("/s/ch-2/").?);
+    var route: [512]u8 = undefined;
+    // Nothing read: continue from the first chapter (its bare series route).
+    try t.expectEqualStrings("madara:https://x.test/s/", continueRoute(&route).?);
+
+    // Part-way through chapter 2: it is the one to continue.
+    markOpen(3, 20);
+    try t.expectEqualStrings("madara:https://x.test/s/#ch=/s/ch-2/", continueRoute(&route).?);
+    var v: View = .{};
+    try t.expect(view(1, &v));
+    try t.expectEqual(library.Mark.started, v.read.mark);
+    try t.expectEqual(@as(u32, 3), v.read.page);
+    try t.expectEqual(@as(usize, 0), summary().read);
+
+    // Its last page finishes it, and the next chapter is the one to continue.
+    markOpen(19, 20);
+    try t.expectEqualStrings("madara:https://x.test/s/#ch=/s/ch-3/", continueRoute(&route).?);
+    try t.expectEqual(@as(usize, 1), summary().read);
+    // Paging back does not unfinish it.
+    markOpen(4, 20);
+    try t.expect(view(1, &v));
+    try t.expectEqual(library.Mark.finished, v.read.mark);
+
+    var open: OpenChapter = .{};
+    try t.expect(openChapter("madara:https://x.test/s/#ch=/s/ch-2/", &open));
+    try t.expectEqualStrings("madara:https://x.test/s/", open.seriesSlice());
+    try t.expectEqualStrings("/s/ch-2/", open.keySlice());
+    try t.expect(!openChapter("madara:https://x.test/other/", &open));
 }
 
 test "Browse regression chapter list titles keep one series name across chapters" {

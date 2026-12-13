@@ -469,7 +469,9 @@ pub fn removeItem(kind: []const u8, item_id: []const u8) void {
     defer db.finalize(stmt);
     db.bindText(stmt, 1, kind);
     db.bindText(stmt, 2, item_id);
-    if (db.step(stmt) == db.c.SQLITE_DONE) markDirty();
+    // Nothing to sync when the row was not there (comics retire a chapter's
+    // own row on every save, and it is usually already gone).
+    if (db.step(stmt) == db.c.SQLITE_DONE and db.c.sqlite3_changes(db.get()) > 0) markDirty();
 }
 
 /// Tombstone every live row of one kind (a "clear history" for that vertical).

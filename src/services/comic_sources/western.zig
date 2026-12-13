@@ -16,6 +16,8 @@ pub const WesternChapterRow = struct {
     title_buf: [160]u8 = @splat(0),
     title_len: usize = 0,
     selected: bool = false,
+    /// What was read of the chapter (series chapter lists; western issues stay unread).
+    read: @import("../comic_library.zig").ChapterRead = .{},
     pub fn route(self: *const @This()) []const u8 {
         return self.route_buf[0..self.route_len];
     }

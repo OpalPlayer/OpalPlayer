@@ -6,6 +6,7 @@ const logs = @import("../../core/logs.zig");
 const alloc = @import("../../core/alloc.zig").allocator;
 const workers = @import("../../core/workers.zig");
 const heancms = @import("../manga_heancms_pure.zig");
+const chapter_list = @import("../comic_chapter_list.zig");
 const core = @import("../comics.zig");
 
 /// The HeanCms API host derived from the installed site base (`https://x.com` →
@@ -128,7 +129,7 @@ pub fn loadHeancmsPages(slug: []const u8, chapter_id: ?[]const u8, failure: *cor
         return false;
     };
 
-    const max_pages = state.app.comic.page_urls.len; // 128
+    const max_pages = state.app.comic.page_urls.len;
     var count: usize = 0;
     var it = heancms.StrIter{ .buf = images };
     while (it.next()) |raw_img| {
@@ -168,12 +169,35 @@ fn setHeancmsTitle(series_title: []const u8, chapter_label: []const u8) void {
     state.app.comic.title_len = tl;
 }
 
+/// Add one `/api/chapters` page to `list`: key = chapter id, "Ch. N" titles,
+/// locked chapters kept (flagged) so the list shows them. Returns how many
+/// chapter objects the page held (paging), null when it is not Iken-shaped.
+fn addIkenChapters(list: *chapter_list.Builder, json: []const u8) ?usize {
+    const post = heancms.objField(json, "post") orelse return null;
+    const items = heancms.objField(post, "chapters") orelse return null;
+    if (items.len == 0 or items[0] != '[') return null;
+    var it = heancms.ObjIter{ .buf = items };
+    var count: usize = 0;
+    while (it.next()) |obj| {
+        count += 1;
+        const ch = heancms.parseIkenChapter(obj) orelse continue;
+        var title_buf: [64]u8 = undefined;
+        const title = if (ch.number.len > 0)
+            std.fmt.bufPrint(&title_buf, "Ch. {s}", .{ch.number}) catch continue
+        else
+            "Chapter";
+        list.add(.{ .key = ch.id, .title = title, .locked = !ch.free, .number = if (ch.number.len > 0) ch.number else null });
+    }
+    return count;
+}
+
 /// Iken reader chain (the API the HeanCms sites migrated to), same contract as
 /// loadHeancmsPages. Returns null when the host does not speak Iken (caller
 /// falls back to the legacy chain), else whether pages were staged.
 ///   1. /api/post?postSlug={slug}                       → numeric post id + title
-///   2. /api/chapters?postId={id}&skip=S&take=100&order=asc (paged) → the
-///      requested (or first) FREE chapter + its free neighbours → prev/next routes
+///   2. /api/chapters?postId={id}&skip=S&take=100&order=asc (paged) → the whole
+///      chapter list, published to the shared list (drawer, next/previous by
+///      number, read marks); kept for stepping chapter to chapter
 ///   3. /api/chapter?postId={id}&chapterId={cid}        → images[].url
 fn loadIkenPages(api: []const u8, cdn: []const u8, slug: []const u8, chapter_id: ?[]const u8, failure: *core.LoadFailure) ?bool {
     var url_buf: [512]u8 = undefined;
@@ -197,34 +221,54 @@ fn loadIkenPages(api: []const u8, cdn: []const u8, slug: []const u8, chapter_id:
     var title_buf: [256]u8 = undefined;
     const title_len = heancms.jsonUnescape(series.title, &title_buf);
 
-    // Walk ascending pages until the requested chapter and its free successor
-    // are known. Metadata is owned across fetch-buffer reuse.
-    var nav: heancms.IkenNavigation = .{};
-    // Paging stops via the tested heancms.ikenNextSkip (series total, short
-    // page without a total, IKEN_CHAPTER_CAP, or successor found).
-    var skip: usize = 0;
-    while (true) {
-        const chap_url = heancms.buildIkenChapterListPageUrl(&url_buf, api, post_id, skip) orelse return false;
-        n = core.fetchUrl(chap_url, buf);
-        if (n == 0 or workers.isQuitting()) return false;
-        const count = nav.append(buf[0..n], chapter_id) orelse return false;
-        skip = heancms.ikenNextSkip(skip, count, heancms.ikenTotalChapterCount(buf[0..n]), nav.next != null) orelse break;
+    // The series' chapter list: reused while stepping chapter to chapter,
+    // else every page of it (ikenNextSkip stops at the series total, a short
+    // page, or IKEN_CHAPTER_CAP).
+    var route_buf: [160]u8 = undefined;
+    const series_route = heancms.buildRouteUrl(&route_buf, slug) orelse return false;
+    var list = chapter_list.cached(series_route) orelse chapter_list.Builder{};
+    defer list.deinit();
+    var open = list.pick(chapter_id);
+    if (open == null) {
+        list.deinit();
+        list = .{};
+        var skip: usize = 0;
+        while (true) {
+            const chap_url = heancms.buildIkenChapterListPageUrl(&url_buf, api, post_id, skip) orelse return false;
+            n = core.fetchUrl(chap_url, buf);
+            if (n == 0 or workers.isQuitting()) return false;
+            const count = addIkenChapters(&list, buf[0..n]) orelse return false;
+            skip = heancms.ikenNextSkip(skip, count, heancms.ikenTotalChapterCount(buf[0..n]), false) orelse break;
+        }
+        open = list.pick(chapter_id);
     }
-    const chapter = nav.current orelse {
+    const open_row = open orelse {
         failure.* = if (chapter_id == null) .no_issues else .missing_issue;
-        logs.pushLog("warn", "comics", "Iken: requested chapter unavailable or locked", false);
+        logs.pushLog("warn", "comics", "Iken: requested chapter unavailable", false);
         return false;
     };
-    const chap_id = chapter.idSlice();
-    var label_buf: [64]u8 = undefined;
-    const label = std.fmt.bufPrint(&label_buf, "Ch. {s}", .{chapter.numberSlice()}) catch "";
+    if (list.rows.items[open_row].locked) {
+        // Every chapter is locked (a series card), or the one asked for is.
+        failure.* = if (chapter_id == null) .no_issues else .missing_issue;
+        logs.pushLog("warn", "comics", "Iken: chapter is locked", false);
+        return false;
+    }
+    var chap_id_buf: [64]u8 = undefined;
+    const row_key = list.rows.items[open_row].keySlice();
+    if (row_key.len > chap_id_buf.len) return false;
+    @memcpy(chap_id_buf[0..row_key.len], row_key);
+    const chap_id = chap_id_buf[0..row_key.len];
+    var label_buf: [160]u8 = undefined;
+    const label_src = list.rows.items[open_row].titleSlice();
+    @memcpy(label_buf[0..label_src.len], label_src);
+    const label = label_buf[0..label_src.len];
 
     // ── 3. Page images ──
     const pages_url = heancms.buildIkenPagesUrl(&url_buf, api, post_id, chap_id) orelse return false;
     n = core.fetchUrl(pages_url, buf);
     if (n == 0 or workers.isQuitting()) return false;
 
-    const max_pages = state.app.comic.page_urls.len; // 128
+    const max_pages = state.app.comic.page_urls.len;
     var count: usize = 0;
     var it = heancms.IkenImageIter.init(buf[0..n]);
     while (it.next()) |raw_img| {
@@ -244,15 +288,15 @@ fn loadIkenPages(api: []const u8, cdn: []const u8, slug: []const u8, chapter_id:
         return false;
     }
     state.app.comic.page_count = count;
-    if (nav.previous) |previous| {
-        const route = heancms.buildIkenChapterRoute(&state.app.comic.prev_url, slug, previous.idSlice()) orelse "";
-        state.app.comic.prev_url_len = route.len;
+    // Header "Series · Ch. N": the API's series name on the first chapter,
+    // then the same name for every chapter after it.
+    if (title_len > 0) {
+        const tl = @min(title_len, state.app.comic.title.len);
+        @memcpy(state.app.comic.title[0..tl], title_buf[0..tl]);
+        state.app.comic.title_len = tl;
     }
-    if (nav.next) |next| {
-        const route = heancms.buildIkenChapterRoute(&state.app.comic.next_url, slug, next.idSlice()) orelse "";
-        state.app.comic.next_url_len = route.len;
-    }
-    setHeancmsTitle(title_buf[0..title_len], label);
+    chapter_list.setReaderTitle(series_route, label);
+    chapter_list.publish(&list, series_route, open_row);
     return true;
 }
 

@@ -73,7 +73,7 @@ def test_manga_heancms_engine():
     #     shared downloadPages) via the pseudo-URL scheme, like mangadex:.
     if "fn loadHeancmsPages" not in comics:
         problems.append("loadHeancmsPages reader-chain loader missing")
-    if not (comics.count("downloadPages(gen)") >= 1 and "loadHeancmsPages(slug, heancms.chapterIdFromRoute(url), &failure)" in comics):
+    if not (comics.count("downloadPages(gen)") >= 1 and "loadHeancmsPages(slug, chapter_route.chapter orelse heancms.chapterIdFromRoute(url), &failure)" in comics):
         problems.append("HeanCms pages not routed into the shared downloadPages pipeline")
 
     # 11) Iken flavour (the API the catalog's sites migrated to): pure builders +
@@ -85,17 +85,18 @@ def test_manga_heancms_engine():
         if fn not in pure:
             problems.append(f"pure module missing {fn}")
     for call in ("heancms.buildIkenQueryUrl", "heancms.isIkenQuery", "heancms.parseIkenPost",
-                 "heancms.buildIkenPostUrl", "heancms.isIkenPost", "heancms.IkenNavigation",
-                 "heancms.buildIkenChapterListPageUrl", "heancms.buildIkenChapterRoute",
+                 "heancms.buildIkenPostUrl", "heancms.isIkenPost", "heancms.parseIkenChapter",
+                 "heancms.buildIkenChapterListPageUrl",
                  "heancms.buildIkenPagesUrl", "heancms.IkenImageIter", "loadIkenPages(api, cdn, slug, chapter_id, failure)"):
         if call not in comics:
             problems.append(f"comics.zig does not route through {call}")
 
     # 12) Iken chapter navigation: the list is PAGED past the first 100 chapters
     #     (tested ikenNextSkip + totalChapterCount drive the loop, no ad-hoc
-    #     `count < TAKE` stop), and the requested chapter's free neighbours become
-    #     the shared reader's prev/next routes (same prev_url/next_url toolbar
-    #     controls MangaDex uses). Regression tests named for both bugs exist.
+    #     `count < TAKE` stop), and the whole list is published to the shared
+    #     chapter list (comic_chapter_list), which sets the reader's prev/next
+    #     routes by chapter number, as for MangaDex, Madara and Suwayomi.
+    #     Regression tests named for both bugs exist.
     for fn in ("pub fn ikenNextSkip", "pub fn ikenTotalChapterCount", "pub const IKEN_CHAPTER_CAP",
                "pub const IkenNavigation", "pub fn buildIkenChapterRoute", "pub fn chapterIdFromRoute"):
         if fn not in pure:
@@ -110,9 +111,9 @@ def test_manga_heancms_engine():
         problems.append("loadIkenPages does not page the chapter list through ikenNextSkip")
     if "count < heancms.IKEN_CHAPTER_TAKE" in iken:
         problems.append("loadIkenPages still stops after the first short/100-chapter page")
-    if not all(t in iken for t in ("nav.previous", "nav.next", "state.app.comic.prev_url_len = route.len",
-                                    "state.app.comic.next_url_len = route.len")):
-        problems.append("Iken prev/next not wired into the reader's prev_url/next_url")
+    if not all(t in iken for t in ("addIkenChapters(&list,", "chapter_list.cached(series_route)",
+                                    "chapter_list.publish(&list, series_route, open_row)")):
+        problems.append("Iken chapters not published to the shared chapter list (prev/next, drawer)")
     if "loadComic(comic.prev_url[0..comic.prev_url_len])" not in comics or \
        "loadComic(comic.next_url[0..comic.next_url_len])" not in comics:
         problems.append("reader toolbar prev/next controls missing")

@@ -114,7 +114,7 @@ fn parsePluginJson(json: []const u8) bool {
     const pages_start = std.mem.indexOf(u8, json, "\"pages\":[") orelse return false;
     var pos = pages_start + 9; // skip "pages":[
 
-    while (pos < json.len and count < 128) {
+    while (pos < json.len and count < state.MAX_COMIC_PAGES) {
         // Find next quoted string
         const q1 = std.mem.indexOfScalar(u8, json[pos..], '"') orelse break;
         const abs_q1 = pos + q1 + 1;

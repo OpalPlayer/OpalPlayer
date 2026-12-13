@@ -366,7 +366,7 @@ async function openComic(url){
       if (d.pages && !d.loading) {
         // Preserve already loaded image nodes while later pages arrive.
         const pages = $('cx-pages');
-        const count = Math.max(0, Math.min(128, Number(d.pages) || 0));
+        const count = Math.max(0, Math.min(400, Number(d.pages) || 0));
         for (let i = 0; i < count; i++) {
           if (comicPageSlots.has(i)) continue;
           const slot = document.createElement('div');

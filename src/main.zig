@@ -25,6 +25,7 @@ test "Browse regression modules" {
     _ = @import("services/comics.zig");
     _ = @import("services/comic_narration.zig");
     _ = @import("services/comic_chapter_list.zig");
+    _ = @import("services/comic_library.zig");
     _ = @import("services/comic_sources/expanded.zig");
     _ = @import("services/comic_sources/heancms.zig");
     _ = @import("services/comic_sources/mangadex.zig");

@@ -23,6 +23,7 @@ const comic_handoff = @import("comic_handoff_pure.zig");
 const narration = @import("comic_narration.zig");
 const chapters = @import("comic_chapters_pure.zig");
 const chapter_list = @import("comic_chapter_list.zig");
+const comic_library = @import("comic_library.zig");
 const mangadex_source = @import("comic_sources/mangadex.zig");
 const heancms_source = @import("comic_sources/heancms.zig");
 const wp_manga_source = @import("comic_sources/wp_manga.zig");
@@ -415,13 +416,34 @@ fn saveResume(page: usize) void {
         legacy_resume_key_len = 0;
     }
 
+    const total = state.app.comic.page_count;
+    // A chapter of a listed series: save the chapter read (comic_library), so
+    // the chapter list marks it and knows where to continue. Home's Continue
+    // rail then keeps one row per series, following the chapter being read.
+    // Opening a chapter is not reading it: the first page saved is page 2
+    // (or the end of a one-page chapter).
+    var open_chapter: chapter_list.OpenChapter = .{};
+    const in_series = chapter_list.openChapter(state.app.comic.url_buf[0..state.app.comic.url_len], &open_chapter);
+    if (in_series and (page > 0 or comic_library.isFinished(page, total))) {
+        var name_buf: [256]u8 = undefined;
+        comic_library.noteRead(.{
+            .series = open_chapter.seriesSlice(),
+            .chapter = open_chapter.keySlice(),
+            .chapter_title = open_chapter.titleSlice(),
+            .series_title = chapter_list.seriesName(open_chapter.seriesSlice(), &name_buf),
+            .cover = reader_cover[0..reader_cover_len],
+            .page = page,
+            .pages = total,
+        });
+        chapter_list.markOpen(page, total);
+    }
+
     // Mirror into library_items so home's Continue rail spans comics too.
     // library_status above stays authoritative; this is the denormalized cache.
     // Progress is measured in PAGES (page+1 → secs, page_count → duration) so
     // percentOf yields the read-through fraction. shouldRecordProgress keeps
     // page 1 out of the rail — it is where every issue opens, so there is
     // nothing to resume to, and it would sit at the CONTINUE_MIN_PCT floor.
-    const total = state.app.comic.page_count;
     if (!pure.shouldRecordProgress(page, total)) return;
     const title = state.app.comic.title[0..state.app.comic.title_len];
     var link_buf: [800]u8 = undefined;
@@ -429,9 +451,12 @@ fn saveResume(page: usize) void {
     if (link.len == 0) return; // unreopenable (OPDS-PSE) → no dead row
     var label_buf: [48]u8 = undefined;
     const label = std.fmt.bufPrint(&label_buf, "Page {d}", .{page + 1}) catch "";
+    // One row per series: the item is the series route, the link the chapter.
+    const item_key = if (in_series) open_chapter.seriesSlice() else key;
+    if (in_series and !std.mem.eql(u8, item_key, key)) @import("library_store.zig").removeItem("comics", key);
     @import("library_store.zig").upsertProgress(
         "comics",
-        key,
+        item_key,
         if (title.len > 0) title else key,
         // The cover of the card this read started from. Empty (a reopen from
         // Home, a pasted link) keeps whatever cover the row already has.
@@ -514,8 +539,8 @@ fn sameSeriesAsOpen(url: []const u8) bool {
     if (western.pure.splitRoute(url)) |a| {
         if (western.pure.splitRoute(open)) |b| return a.provider == b.provider and std.mem.eql(u8, a.work, b.work);
     }
-    if (heancms.slugFromRoute(url)) |slug| {
-        if (heancms.slugFromRoute(open)) |open_slug| return std.mem.eql(u8, slug, open_slug);
+    if (heancms.slugFromRoute(chapters.splitRoute(url).series)) |slug| {
+        if (heancms.slugFromRoute(chapters.splitRoute(open).series)) |open_slug| return std.mem.eql(u8, slug, open_slug);
     }
     // `<series>#ch=<chapter>` routes (Madara, MangaThemesia, Suwayomi).
     const a = chapters.splitRoute(url);
@@ -709,7 +734,7 @@ pub fn pageReady(i: usize) bool {
 /// `a`. Null = out of range or not downloaded yet (the caller answers 404 and the
 /// client retries as `dl_progress` climbs).
 pub fn copyPage(i: usize, a: std.mem.Allocator) ?[]u8 {
-    if (i >= 128) return null;
+    if (i >= state.MAX_COMIC_PAGES) return null;
     pages_mutex.lock();
     defer pages_mutex.unlock();
     const px = state.app.comic.page_pixels[i] orelse return null;
@@ -762,7 +787,7 @@ pub fn freeComicPages() void {
     pages_mutex.lock();
     defer pages_mutex.unlock();
 
-    for (0..128) |i| {
+    for (0..state.MAX_COMIC_PAGES) |i| {
         if (state.app.comic.page_textures[i]) |tex| {
             // Skip the deferred GPU destroy when no dvui window is live (appDeinit
             // runs after the frame loop ends) — it would panic; the backend
@@ -1056,8 +1081,10 @@ fn fetchComicThread(gen: u32, epoch: u32) void {
     // Pages come from a 3-call JSON chain (series detail → chapter list → page
     // images), so route BEFORE the generic scraper, exactly like MangaDex. Once
     // page_urls are staged, downloadPages() takes over unchanged.
-    if (heancms.slugFromRoute(url)) |slug| {
-        const ok = heancms_source.loadHeancmsPages(slug, heancms.chapterIdFromRoute(url), &failure);
+    // `heancms:<slug>#ch=<id>` from the shared chapter list; older saved
+    // routes carry `?chapter=<id>`.
+    if (heancms.slugFromRoute(chapter_route.series)) |slug| {
+        const ok = heancms_source.loadHeancmsPages(slug, chapter_route.chapter orelse heancms.chapterIdFromRoute(url), &failure);
         if (!ok) {
             loadError("HeanCms chapter failed to load");
             return;
@@ -1836,6 +1863,32 @@ pub fn hasChapterList() bool {
     return western.pure.splitRoute(url) != null or chapter_list.covers(url);
 }
 
+/// How many rows readerChapterRow will return.
+pub fn readerChapterCount(is_western: bool) usize {
+    if (is_western) {
+        western_source.western_chapter_mutex.lock();
+        defer western_source.western_chapter_mutex.unlock();
+        return western_source.western_chapter_count;
+    }
+    const url = state.app.comic.url_buf[0..state.app.comic.url_len];
+    return if (chapter_list.covers(url)) chapter_list.displayCount() else 0;
+}
+
+/// Series totals for the open chapter list, and the chapter to continue with.
+pub const SeriesProgress = struct {
+    summary: chapter_list.Summary = .{},
+    continue_route: [512]u8 = undefined,
+    continue_len: usize = 0,
+};
+
+pub fn seriesProgress(out: *SeriesProgress) bool {
+    const url = state.app.comic.url_buf[0..state.app.comic.url_len];
+    if (!chapter_list.covers(url)) return false;
+    out.summary = chapter_list.summary();
+    out.continue_len = if (chapter_list.continueRoute(&out.continue_route)) |r| r.len else 0;
+    return true;
+}
+
 pub fn readerChapterRow(index: usize, is_western: bool) ?western_source.WesternChapterRow {
     if (is_western) {
         western_source.western_chapter_mutex.lock();
@@ -1846,7 +1899,7 @@ pub fn readerChapterRow(index: usize, is_western: bool) ?western_source.WesternC
     if (!chapter_list.covers(url)) return null;
     var v: chapter_list.View = .{};
     if (!chapter_list.view(index, &v)) return null;
-    var row: western_source.WesternChapterRow = .{ .route_len = v.route_len, .title_len = v.title_len, .selected = v.selected };
+    var row: western_source.WesternChapterRow = .{ .route_len = v.route_len, .title_len = v.title_len, .selected = v.selected, .read = v.read };
     @memcpy(row.route_buf[0..v.route_len], v.route[0..v.route_len]);
     @memcpy(row.title_buf[0..v.title_len], v.title[0..v.title_len]);
     return row;
@@ -2142,11 +2195,11 @@ fn coverWorker(job: CoverJob) void {
 const page_image_decode = @import("../core/image_decode.zig");
 const DecodedPage = struct { generation: u32, image: page_image_decode.DecodedRgba };
 pub var page_decode_mutex: @import("../core/sync.zig").Mutex = .{};
-var page_decode_ready: [128]?DecodedPage = @as([128]?DecodedPage, @splat(null));
-var page_decode_busy: [128]bool = @as([128]bool, @splat(false));
-pub var page_decode_failed: [128]bool = @as([128]bool, @splat(false));
+var page_decode_ready: [state.MAX_COMIC_PAGES]?DecodedPage = @as([state.MAX_COMIC_PAGES]?DecodedPage, @splat(null));
+var page_decode_busy: [state.MAX_COMIC_PAGES]bool = @as([state.MAX_COMIC_PAGES]bool, @splat(false));
+pub var page_decode_failed: [state.MAX_COMIC_PAGES]bool = @as([state.MAX_COMIC_PAGES]bool, @splat(false));
 /// Pages whose download finished without bytes (404, non-image, timeout).
-pub var page_missing: [128]bool = @as([128]bool, @splat(false));
+pub var page_missing: [state.MAX_COMIC_PAGES]bool = @as([state.MAX_COMIC_PAGES]bool, @splat(false));
 var page_decode_outstanding: usize = 0;
 
 fn releaseDecodeReservation(pg: usize, generation: u32) void {

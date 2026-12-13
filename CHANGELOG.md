@@ -12,6 +12,11 @@ match the tag exactly.
 
 ## Unreleased
 
+- **Comics remember what you have read.** Each chapter you read past its first page is saved, and a chapter read to its last page counts as read. The chapter list marks them ("Ch. 6 · Read", "Ch. 7 · 12/40"), and a copy of a chapter from another translation group counts too. The web reader's chapter list gets the same marks, the series' read and missing chapter counts, and the chapter to continue with.
+- **One Continue row per comic series.** Home's Continue rail follows the chapter you are on instead of adding a row for each chapter.
+- **Long chapters load in full.** A chapter can have up to 400 pages, up from 128, so long-strip webtoon chapters are no longer cut short.
+- **HeanCMS series step chapter to chapter like the others.** Next and previous follow chapter numbers, the chapter list shows locked chapters, and the list is fetched once per series instead of on every chapter.
+- **Long series answer in the web reader.** A series with several hundred chapters no longer makes the web reader's status request fail.
 - **MangaDex says why a series won't open.** Popular licensed series such as Solo Leveling list only links to the official publisher on MangaDex. Opening one now says so, instead of "Could not load this comic. Try again".
 - **One place for helper tools.** Settings → Tools lists yt-dlp, Deno, FFmpeg, gallery-dl, Java and Python: whether each was found, its version, and where. Install puts Opal's own verified copy in Opal's folder, and you can point Opal at a copy of your own. Nothing is downloaded until you press Install. See [docs/tools.md](docs/tools.md).
 - **Tools are found when Opal starts from a shortcut.** Clip export, Live TV recording, thumbnails and gallery downloads look in Opal's folder and the usual system folders, not only on `PATH`. The Windows build ships FFmpeg.
