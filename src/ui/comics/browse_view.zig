@@ -11,6 +11,7 @@ const alloc = @import("../../core/alloc.zig").allocator;
 const safeUtf8 = @import("../../core/text.zig").safeUtf8;
 const comic_handoff = @import("../../services/comic_handoff_pure.zig");
 const reader_view = @import("reader_view.zig");
+const reading_shelf = @import("reading_shelf.zig");
 const mihon = @import("../../services/mihon.zig");
 const core = @import("../../services/comics.zig");
 
@@ -157,6 +158,8 @@ pub fn renderContent() void {
         if (lookup.target.issue != null and components.actionButton(@src(), "Browse series", .secondary, 97801)) core.browser_lookup.?.target.issue = null;
         hint.deinit();
     };
+    // With no cards yet (loading, offline, nothing found) the shelf still shows.
+    if (visible_count == 0 and reading_shelf.wanted()) reading_shelf.render(core.card_w);
     if (visible_count == 0 and core.searching()) {
         const width = @import("../../core/scale_pure.zig").layoutUnits(dvui.windowRect().w, state.app.ui_scale);
         const grid = media_card.gridColumns(.poster, width, core.card_w, 1, 24);
@@ -185,6 +188,16 @@ pub fn renderContent() void {
     var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both, .background = true, .color_fill = .{ .color = theme.colors.bg_surface } });
     defer scroll.deinit();
 
+    // The Reading shelf scrolls with the grid, above it; the grid's rows
+    // start below it, so the visible-row window is measured from there.
+    var shelf_h: f32 = 0;
+    if (reading_shelf.wanted()) {
+        var shelf_box = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal });
+        reading_shelf.render(core.card_w);
+        shelf_h = shelf_box.data().rect.h;
+        shelf_box.deinit();
+    }
+
     // Responsive columns from the live page width (one-frame lag on first paint).
     const rect_w = scroll.data().rect.w;
     const avail_w: f32 = @max(240, (if (rect_w > 1) rect_w else 900) - 8);
@@ -200,7 +213,7 @@ pub fn renderContent() void {
     // of all ~120 card widget trees.
     const row_h: f32 = media_card.rowPitch(cw, .poster, core.CARD_FOOTER);
     const total_rows = (visible_count + cols - 1) / cols;
-    const win = @import("../../services/tmdb_pure.zig").visibleRows(total_rows, row_h, scroll.si.viewport.y, scroll.si.viewport.h, 2);
+    const win = @import("../../services/tmdb_pure.zig").visibleRows(total_rows, row_h, @max(0, scroll.si.viewport.y - shelf_h), scroll.si.viewport.h, 2);
 
     if (win.first > 0) {
         var sp = dvui.box(@src(), .{}, .{

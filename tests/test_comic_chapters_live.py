@@ -53,7 +53,7 @@ class Fixture(BaseHTTPRequestHandler):
         tail = path[len(prefix):].split('/')
         if tail == ['chapters']:
             self.server.list_requests += 1
-            body, kind = json.dumps(CHAPTERS, separators=(',', ':')).encode(), 'application/json'
+            body, kind = json.dumps(self.server.chapters, separators=(',', ':')).encode(), 'application/json'
         elif len(tail) == 2 and tail[0] == 'chapter':
             body, kind = json.dumps({'index': int(tail[1]), 'pageCount': 3}, separators=(',', ':')).encode(), 'application/json'
         elif len(tail) == 4 and tail[0] == 'chapter' and tail[2] == 'page':
@@ -72,6 +72,8 @@ class ChapterNavigation(unittest.TestCase):
     def setUp(self):
         self.fixture = ThreadingHTTPServer(('127.0.0.1', 0), Fixture)
         self.fixture.list_requests = 0
+        # Per test, so one can add a chapter as a source would.
+        self.fixture.chapters = [dict(c) for c in CHAPTERS]
         threading.Thread(target=self.fixture.serve_forever, daemon=True).start()
         self.addCleanup(self.fixture.server_close)
         self.addCleanup(self.fixture.shutdown)
@@ -200,6 +202,29 @@ class ChapterNavigation(unittest.TestCase):
         self.assertEqual(resumed['current'], 1)
         # Without continue=1 the series route still opens chapter 1.
         self.assertEqual(self.open(series)['title'], 'Chapter 1')
+
+    def test_reading_shelf_lists_the_series_and_counts_new_chapters(self):
+        series = f'suwayomi:{MANGA}'
+        self.assertEqual(self.api('comics/shelf')['items'], [])
+        self.open(series + '#ch=2')
+        self.assertEqual(self.get('comics/progress?' + urlencode({'page': 1, 'url': series + '#ch=2'})).status, 200)
+        shelf = self.until('comics/shelf', lambda d: d['items'])
+        item = shelf['items'][0]
+        self.assertEqual((item['url'], item['continue_url'], item['last_title']), (series, series + '#ch=2', 'Chapter 2'))
+        # After chapter 2 the source lists 2.5 and 4.
+        self.assertEqual((item['new'], item['finished']), (2, False))
+
+        # The source adds chapter 5: a refresh counts it without opening the series.
+        self.fixture.chapters.append({'id': 106, 'index': 6, 'name': 'Chapter 5', 'chapterNumber': 5.0, 'scanlator': 'Alpha', 'sourceOrder': 5})
+        self.api('comics/shelf/refresh')
+        self.until('comics/shelf', lambda d: not d['refreshing'] and d['items'][0]['new'] == 3)
+
+        # Removed from the shelf, and back once read again; what was read is kept.
+        self.api('comics/shelf/hide?' + urlencode({'url': series}))
+        self.assertEqual(self.api('comics/shelf')['items'], [])
+        self.assertEqual(self.get('comics/progress?' + urlencode({'page': 2, 'url': series + '#ch=2'})).status, 200)
+        back = self.until('comics/shelf', lambda d: d['items'] and d['items'][0]['finished'])
+        self.assertEqual(back['items'][0]['new'], 3)
 
     def test_a_chapter_the_list_no_longer_has_fetches_the_list_again(self):
         series = f'suwayomi:{MANGA}'

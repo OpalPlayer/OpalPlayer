@@ -8,7 +8,7 @@ const alloc = @import("../core/alloc.zig").allocator;
 const search = @import("../services/search.zig");
 const resolver = @import("../services/resolver.zig");
 const capture = @import("native_capture.zig");
-const Case = struct { name: []const u8, route: router.Route, tab: state.DrawerTab = .TMDB, settings: state.SettingsTab = .General, plugin: router.PluginTab = .sources, sidebar: ?bool = null, navigate_anime: bool = false, hover_sidebar: bool = false, fullscreen_comics: bool = false, toggle_sidebar: bool = false, ui_scale: f32 = 1, scope: ?search.scope_model.Scope = null, remove_scope: bool = false, clear_query: bool = false, clear_query_click: bool = false, submit_query: bool = false, navigate_movies: bool = false, nav_api: bool = false, ranking_fixture: bool = false, comic_reader: bool = false, comic_reader_end: bool = false, comic_sources: bool = false, novels_empty: bool = false, anime_episodes: bool = false, wallpaper_performance: bool = false, reading_mode: bool = false, continue_fixture: enum { empty, populated, hidden, filtered } = .empty, calendar_fixture: bool = false };
+const Case = struct { name: []const u8, route: router.Route, tab: state.DrawerTab = .TMDB, settings: state.SettingsTab = .General, plugin: router.PluginTab = .sources, sidebar: ?bool = null, navigate_anime: bool = false, hover_sidebar: bool = false, fullscreen_comics: bool = false, toggle_sidebar: bool = false, ui_scale: f32 = 1, scope: ?search.scope_model.Scope = null, remove_scope: bool = false, clear_query: bool = false, clear_query_click: bool = false, submit_query: bool = false, navigate_movies: bool = false, nav_api: bool = false, ranking_fixture: bool = false, comic_reader: bool = false, comic_reader_end: bool = false, comic_shelf: bool = false, comic_sources: bool = false, novels_empty: bool = false, anime_episodes: bool = false, wallpaper_performance: bool = false, reading_mode: bool = false, continue_fixture: enum { empty, populated, hidden, filtered } = .empty, calendar_fixture: bool = false };
 var current: Case = undefined;
 var first_frame = true;
 var preset: theme.ThemePreset = .midnight;
@@ -105,6 +105,28 @@ fn setup() !void {
             state.app.comic.dl_progress.store(3, .release);
             state.app.comic.current_page = 2;
         }
+    }
+    if (current.comic_shelf) {
+        const comic_library = @import("../services/comic_library.zig");
+        var rows: [3]comic_library.ShelfItem = .{ .{}, .{}, .{} };
+        const names = [_][3][]const u8{
+            .{ "Beck - Mongolian Chop Squad", "Ch. 12 · Face", "suwayomi:1#ch=12" },
+            .{ "A Long Series Name That Runs Past The Card Width", "Ch. 47", "suwayomi:2#ch=47" },
+            .{ "Yotsuba&!", "Ch. 3", "suwayomi:3#ch=3" },
+        };
+        for (&rows, names, 0..) |*row, name, i| {
+            field(&row.title, &row.title_len, name[0]);
+            field(&row.last_title, &row.last_title_len, name[1]);
+            field(&row.last_route, &row.last_route_len, name[2]);
+            field(&row.route, &row.route_len, name[2][0 .. std.mem.indexOfScalar(u8, name[2], '#') orelse name[2].len]);
+            row.new_count = @as(u32, switch (i) {
+                0 => 3,
+                1 => 0,
+                else => 5,
+            });
+            row.last_finished = i != 2;
+        }
+        @import("comics/reading_shelf.zig").setFixtureForTest(&rows);
     }
     if (current.tab == .RSS) {
         const rss = @import("../services/rss.zig");
@@ -750,6 +772,7 @@ test "Native shell offline route pixel capture" {
         .{ .name = "novels-empty", .route = .browse, .tab = .Novels, .novels_empty = true },
         .{ .name = "comic-reader", .route = .browse, .tab = .Comics, .comic_reader = true },
         .{ .name = "comic-reader-end", .route = .browse, .tab = .Comics, .comic_reader = true, .comic_reader_end = true },
+        .{ .name = "comic-shelf", .route = .browse, .tab = .Comics, .comic_shelf = true },
         .{ .name = "comics-all-sources", .route = .browse, .tab = .Comics, .comic_sources = true },
     };
     const browse = [_]state.DrawerTab{ .TMDB, .YouTube, .Iptv, .Anime, .Podcasts, .Radio, .Music, .Comics, .Web, .RSS, .Jellyfin, .Plex, .Audiobooks, .Opds, .Novels, .Vndb, .Drama, .Wallpapers };

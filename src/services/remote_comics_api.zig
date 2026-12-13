@@ -116,6 +116,28 @@ pub fn apiComics(stream: std.Io.net.Stream, api_path: []const u8, query: []const
         sendJson(stream, "{\"ok\":true,\"action\":\"comic_progress\"}");
         return;
     }
+    if (std.mem.eql(u8, api_path, "/comics/shelf")) {
+        sendShelf(stream);
+        return;
+    }
+    if (std.mem.eql(u8, api_path, "/comics/shelf/refresh")) {
+        // Fetch every shelf series' chapter list now (MangaDex, Suwayomi).
+        const started = @import("comic_shelf.zig").refresh(true);
+        sendJson(stream, if (started) "{\"ok\":true,\"action\":\"shelf_refresh\"}" else "{\"ok\":true,\"action\":\"shelf_refresh\",\"already\":true}");
+        return;
+    }
+    if (std.mem.eql(u8, api_path, "/comics/shelf/hide")) {
+        var decoded: [512]u8 = undefined;
+        const raw = getQueryParam(query, "url") orelse "";
+        const route = urlDecode(raw, &decoded) orelse raw;
+        if (route.len == 0) {
+            sendJsonStatus(stream, "400 Bad Request", "{\"error\":\"url is required\"}");
+            return;
+        }
+        @import("comic_library.zig").hideFromShelf(route);
+        sendJson(stream, "{\"ok\":true,\"action\":\"shelf_hide\"}");
+        return;
+    }
     if (std.mem.eql(u8, api_path, "/comics/close")) {
         // closeComic frees dvui textures → UI thread only; requestClose defers.
         @import("comics.zig").requestClose();
@@ -219,6 +241,51 @@ pub fn apiComics(stream: std.Io.net.Stream, api_path: []const u8, query: []const
     }
     w.writeAll("]}") catch return;
     sendJson(stream, json_buf[0..w.end]);
+}
+
+/// The Reading shelf: series read recently, the chapter to continue with and
+/// how many chapters the source lists after the one read last.
+fn sendShelf(stream: std.Io.net.Stream) void {
+    const library = @import("comic_library.zig");
+    const shelf = @import("comic_shelf.zig");
+    const a = @import("../core/alloc.zig").allocator;
+    const items = a.alloc(library.ShelfItem, shelf.SHELF_MAX) catch {
+        sendJsonStatus(stream, "500 Internal Server Error", "{\"error\":\"shelf unavailable\"}");
+        return;
+    };
+    defer a.free(items);
+    const n = library.loadShelf(items);
+    // Each item is at most ~1.7K of fields, escaped up to 6× for control bytes.
+    const json_buf = a.alloc(u8, 256 + n * 12 * 1024) catch {
+        sendJsonStatus(stream, "500 Internal Server Error", "{\"error\":\"shelf unavailable\"}");
+        return;
+    };
+    defer a.free(json_buf);
+    var w = std.Io.Writer.fixed(json_buf);
+    writeShelf(&w, items[0..n], shelf.refreshing()) catch {
+        sendJsonStatus(stream, "500 Internal Server Error", "{\"error\":\"shelf serialization failed\"}");
+        return;
+    };
+    sendJson(stream, json_buf[0..w.end]);
+}
+
+fn writeShelf(w: *std.Io.Writer, items: []const @import("comic_library.zig").ShelfItem, refreshing: bool) !void {
+    try w.print("{{\"refreshing\":{s},\"items\":[", .{if (refreshing) "true" else "false"});
+    for (items, 0..) |*item, i| {
+        if (i > 0) try w.writeAll(",");
+        try w.writeAll("{\"url\":\"");
+        escJsonWrite(w, txt.safeUtf8(item.routeSlice()));
+        try w.writeAll("\",\"title\":\"");
+        escJsonWrite(w, txt.safeUtf8(item.titleSlice()));
+        try w.writeAll("\",\"cover\":\"");
+        escJsonWrite(w, txt.safeUtf8(item.coverSlice()));
+        try w.writeAll("\",\"continue_url\":\"");
+        escJsonWrite(w, txt.safeUtf8(item.lastRouteSlice()));
+        try w.writeAll("\",\"last_title\":\"");
+        escJsonWrite(w, txt.safeUtf8(item.lastTitleSlice()));
+        try w.print("\",\"new\":{d},\"finished\":{s}}}", .{ item.new_count, if (item.last_finished) "true" else "false" });
+    }
+    try w.writeAll("]}");
 }
 
 fn finishComicCatalog(writer: *std.Io.Writer) !void {

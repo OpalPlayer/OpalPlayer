@@ -655,6 +655,18 @@ test('comic chapter end names the next chapter, the gap and the way on', () => {
   assert.equal(f.run(`comicChapterLabel({title:'Ch. 6', read:'finished'})`), 'Ch. 6 · Read');
 });
 
+test('comic reading shelf shows new chapters, continues and removes', async () => {
+  const f = fixture('media.js');
+  f.run(`renderComicShelf([{url:'suwayomi:7', title:'Beck', cover:'', continue_url:'suwayomi:7#ch=12', last_title:'Ch. 12', new:3, finished:true}, {url:'suwayomi:8', title:'Yotsuba', cover:'', continue_url:'suwayomi:8#ch=3', last_title:'Ch. 3', new:0, finished:true}])`);
+  const shelf = f.$('cx-shelf').innerHTML;
+  assert.match(shelf, /3 new/);
+  assert.match(shelf, /Read Ch\. 12/);
+  assert.match(shelf, /Caught up/);
+  assert.match(shelf, /aria-label="Remove Beck from Reading"/);
+  f.run('renderComicShelf([])');
+  assert.equal(f.$('cx-shelf').hidden, true);
+});
+
 test('radio responses cannot overwrite a newer search generation', async () => {
   const f = fixture('media.js', 'discovery.js');
   const first = f.run('loadRadio()');

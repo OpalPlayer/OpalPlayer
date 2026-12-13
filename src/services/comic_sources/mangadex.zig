@@ -64,6 +64,12 @@ fn collectFeedRows(manga_id: []const u8, list: *chapter_list.Builder) ?bool {
     return list.len() > 0;
 }
 
+/// The series' chapter list alone (the Reading shelf's refresh). False when
+/// the feed could not be read or lists nothing MangaDex hosts.
+pub fn fetchList(manga_id: []const u8, list: *chapter_list.Builder) bool {
+    return collectFeed(manga_id, list) == .listed;
+}
+
 /// A later feed page failing keeps the chapters already read; a first page
 /// failing is a failed load, not an empty series.
 fn partial(list: *const chapter_list.Builder) ?bool {

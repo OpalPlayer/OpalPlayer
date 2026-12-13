@@ -12,6 +12,7 @@ match the tag exactly.
 
 ## Unreleased
 
+- **A Reading shelf for comics.** The top of the Comics tab lists the series you are reading, newest first. Each card shows the chapter you read last ("On Ch. 4", "Caught up") and a badge for chapters added since ("3 new"). A card opens the chapter you read last at your page, and Remove takes a series off the shelf without forgetting what you read. MangaDex and Suwayomi series are checked for new chapters in the background, at most every 6 hours; other sources update when you open the series. The web reader has the same shelf.
 - **The end of a chapter shows what comes next.** On the last page the reader names the chapter you finished and the next one, warns when this source skips chapters before it ("Chapters 6–8 are not on this source."), and offers Read next chapter, All chapters and Back to comics. Paging on from the last page opens the next chapter. When there is no next chapter it says you are caught up. The web reader shows the same card.
 - **A comic you have read opens where you stopped.** Opening a series from its card goes to the chapter you read last, at its page, on the desktop and in the web reader.
 - **The reader toolbar shows the chapter's place in the series** ("Ch. 3/95 · 4/20") next to the page.

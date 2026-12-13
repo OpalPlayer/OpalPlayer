@@ -21,7 +21,56 @@ async function refreshComics(generation = comicSearchGeneration){
   showComicCatalogStatus(d);
   return d;
 }
-function loadComics(){ pollComics(++comicSearchGeneration); }
+function loadComics(){ pollComics(++comicSearchGeneration); loadComicShelf(); }
+
+// ── Reading shelf: series read recently, what is new since the last chapter ──
+// Same rules as services/comic_shelf.zig (caption, "N new").
+function comicShelfCaption(item){
+  if (item.finished && !item.new) return 'Caught up';
+  if (!item.last_title) return item.finished ? 'Read' : 'Reading';
+  return `${item.finished ? 'Read' : 'On'} ${item.last_title}`;
+}
+let comicShelfGeneration = 0;
+async function loadComicShelf(){
+  const generation = ++comicShelfGeneration;
+  let d;
+  try { d = await api('/comics/shelf'); } catch { return; }
+  if (generation === comicShelfGeneration) renderComicShelf(d.items || []);
+}
+function renderComicShelf(items){
+  let shelf = $('cx-shelf');
+  if (!shelf) {
+    shelf = document.createElement('section');
+    shelf.id = 'cx-shelf';
+    shelf.className = 'cx-shelf';
+    shelf.setAttribute('aria-label', 'Reading');
+    $('cx-results').before(shelf);
+  }
+  shelf.hidden = items.length === 0;
+  const html = items.length ? `<h3>Reading</h3><div class="cx-shelf-row">${items.map((item, i) => `
+    <div class="card ${item.cover ? '' : 'poster-missing'}">
+      ${item.cover ? `<img src="${esc(item.cover)}" alt="" loading="lazy" decoding="async">` : ''}
+      ${item.new ? `<span class="cx-shelf-new">${esc(`${item.new} new`)}</span>` : ''}
+      <div class="jf-card-actions"><button class="play" data-shelf-open="${i}" aria-label="Continue ${esc(item.title)}">Continue</button></div>
+      <div class="cap" title="${esc(item.title)}">${esc(item.title || item.last_title)}</div>
+      <div class="cx-shelf-meta"><span${item.new && item.finished ? ' class="cx-shelf-fresh"' : ''}>${esc(comicShelfCaption(item))}</span>
+        <button class="more" data-shelf-hide="${i}" aria-label="Remove ${esc(item.title)} from Reading">Remove</button></div>
+    </div>`).join('')}</div>` : '';
+  if (shelf.dataset.signature === html) return;
+  shelf.dataset.signature = html;
+  shelf.innerHTML = html;
+  shelf.querySelectorAll('[data-shelf-open]').forEach(button => {
+    const item = items[Number(button.dataset.shelfOpen)];
+    button.onclick = () => openComic(item.continue_url);
+  });
+  shelf.querySelectorAll('[data-shelf-hide]').forEach(button => {
+    const item = items[Number(button.dataset.shelfHide)];
+    button.onclick = async () => {
+      try { await api('/comics/shelf/hide?url=' + encodeURIComponent(item.url)); } catch {}
+      loadComicShelf();
+    };
+  });
+}
 async function runComics(force = false){
   const q = $('cx-q').value.trim();
   const source = $('cx-source')?.value || 'all';
@@ -149,6 +198,7 @@ async function openComic(url, resume = false){
   catch { if (generation === comicGeneration) $('cx-progress').textContent = 'Could not open comic. Try again.'; return; }
   if (generation !== comicGeneration) return;
   $('cx-results').style.display = 'none';
+  if ($('cx-shelf')) $('cx-shelf').style.display = 'none';
   $('cx-more').style.display = 'none';
   $('cx-reader').style.display = '';
   $('cx-progress').innerHTML = '<span class="spin"></span> Loading pages…';
@@ -320,7 +370,9 @@ function closeComic(){
   comicPageSlots.clear(); comicSeen.disconnect();
   $('cx-reader').style.display = 'none';
   $('cx-results').style.display = '';
+  if ($('cx-shelf')) $('cx-shelf').style.display = '';
   refreshComics().catch(()=>{});
+  loadComicShelf();
 }
 
 // Controls: wired here, after media.js has defined onGo / wireInfiniteBrowse.

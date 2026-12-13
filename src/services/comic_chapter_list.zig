@@ -206,6 +206,27 @@ fn routeLocked(i: usize, out: []u8) ?[]const u8 {
     return chapters.buildRoute(out, series, published_rows[i].keySlice());
 }
 
+/// Save the source's chapter count, newest number and chain numbers, for the
+/// Reading shelf's "new chapters".
+fn noteListing(series: []const u8, rows: []const Row, chain: []const usize) void {
+    const releases = alloc.alloc(chapters.Release, rows.len) catch return;
+    defer alloc.free(releases);
+    for (rows, releases) |*r, *out| out.* = r.release();
+    const encoded = alloc.alloc(u8, chain.len * 4) catch return;
+    defer alloc.free(encoded);
+    library.noteListed(series, chain.len, chapters.latest(releases, chain), chapters.encodeChainNumbers(releases, chain, encoded));
+}
+
+/// Record a series' list fetched in the background (the Reading shelf's
+/// refresh) without touching the list the reader has open. Frees `builder`.
+pub fn noteRefreshed(builder: *Builder, series: []const u8) void {
+    defer builder.deinit();
+    if (builder.rows.items.len == 0) return;
+    const order = chainFor(builder.rows.items, "") orelse return;
+    defer alloc.free(order.storage);
+    noteListing(series, builder.rows.items, order.chain);
+}
+
 /// Take over `builder`'s rows as the list for `series`, with row `open` being
 /// read. Sets the reader's next/previous chapter routes (a chapter with no
 /// neighbour clears them). Call from the loader, before pages are staged.
@@ -244,15 +265,7 @@ pub fn publish(builder: *Builder, series: []const u8, open: usize) void {
         break :blk &.{};
     };
     const reads = readsFor(series, owned);
-    {
-        // The source's chapter count and newest number, for "new chapters".
-        const releases = alloc.alloc(chapters.Release, owned.len) catch null;
-        if (releases) |rel| {
-            defer alloc.free(rel);
-            for (owned, rel) |*r, *out| out.* = r.release();
-            library.noteListed(series, kept_chain.len, chapters.latest(rel, kept_chain));
-        }
-    }
+    noteListing(series, owned, kept_chain);
 
     mutex.lock();
     defer mutex.unlock();
