@@ -16,6 +16,7 @@ const playback_tab = @import("settings/playback.zig");
 const network_tab = @import("settings/network.zig");
 const subtitles_tab = @import("settings/subtitles.zig");
 const storage_tab = @import("settings/storage.zig");
+const tools_tab = @import("settings/tools.zig");
 const live_tv_tab = @import("settings/live_tv.zig");
 const lang_learn_tab = @import("settings/lang_learn.zig");
 const scripts_tab = @import("settings/scripts.zig");
@@ -179,6 +180,7 @@ pub const nav_tabs = [_]NavTab{
     .{ .tab = .Subtitles, .label = "Subtitles", .icon = icons.tvg.lucide.captions },
     .{ .tab = .Network, .label = "Network", .icon = icons.tvg.lucide.wifi },
     .{ .tab = .Storage, .label = "Storage", .icon = icons.tvg.lucide.@"hard-drive" },
+    .{ .tab = .Tools, .label = "Tools", .icon = icons.tvg.lucide.wrench },
     .{ .tab = .WebUi, .label = "Web UI", .icon = icons.tvg.lucide.globe },
     .{ .tab = .Scripts, .label = "AI & Scripts", .icon = icons.tvg.lucide.sparkles },
     .{ .tab = .AI, .label = "AI & Voice", .icon = icons.tvg.lucide.@"message-square-text" },
@@ -190,7 +192,7 @@ pub const nav_tabs = [_]NavTab{
 
 /// Desktop-only sections (no Web UI server, scripts or file associations on mobile).
 pub fn hiddenOnMobile(tab: state.SettingsTab) bool {
-    return tab == .WebUi or tab == .Scripts or tab == .FileAssoc;
+    return tab == .WebUi or tab == .Scripts or tab == .FileAssoc or tab == .Tools;
 }
 
 // ── Left navigator (search box + vertical tab list) ──
@@ -276,6 +278,7 @@ fn sectionMatchesSearch(tab: state.SettingsTab) bool {
         .Subtitles => &.{ "OpenSubtitles", "Subdl", "Language", "Search", "API Key", "Font", "Delay", "Whisper" },
         .Network => &.{ "Torrent", "Memory", "RAM", "Buffer", "Streaming", "Download", "Trackers", "Proxy", "Speed", "Limit", "Port", "Browser", "Engine", "Camoufox", "CloakBrowser", "Audiobookshelf", "Audiobook", "OPDS", "Reading", "Komga", "Kavita", "Calibre" },
         .Storage => &.{ "Download Path", "Watch History", "Database", "Cache", "Clear" },
+        .Tools => &.{ "Helper tools", "yt-dlp", "Deno", "FFmpeg", "gallery-dl", "Java", "Python", "Jackett", "Suwayomi", "Install", "Update", "Path", "Servers" },
         .WebUi => &.{ "Web UI", "Web Remote", "Remote", "Access", "Password", "Sessions", "Devices", "API Token", "Token", "Port", "Bind", "LAN", "Loopback" },
         .Scripts => &.{ "SponsorBlock", "AI Backend", "Watch Party", "Scripts", "Gemma", "Apple Intelligence", "Model", "Voice" },
         .AI => &.{ "Voice Backend", "STT", "TTS", "Whisper", "Kokoro", "MLX", "Sherpa", "Co-Watcher", "Models", "Dependencies" },
@@ -427,6 +430,7 @@ fn renderRightPane(compact: bool) void {
         .Network => network_tab.renderNetworkTab(),
         .Subtitles => subtitles_tab.renderSubtitlesTab(),
         .Storage => storage_tab.renderStorageTab(),
+        .Tools => tools_tab.renderToolsTab(),
         .WebUi => webui_tab.renderWebUiTab(),
         .Scripts => scripts_tab.renderScriptsTab(),
         .AI => ai_tab.renderAIContentBody(),

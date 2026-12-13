@@ -66,6 +66,8 @@ COVERED = {
     "storage settings":  ("setup", ["/settings"]),
     "ai & voice settings": ("setup", ["/settings"]),
     "language learning": ("setup", ["/settings"]),
+    # Settings › Tools: the same tool list on Setup, admin only.
+    "helper tools":      ("setup", ['"/tools"']),
     "home hub":          ("home",  ["/home"]),
     "plugins manager":   ("setup", ["/plugins"]),
     "watch party":       ("setup", ["/party"]),
@@ -129,7 +131,7 @@ DESKTOP_SURFACES = {
         "Scripts": "scripts settings", "AI": "ai & voice settings",
         "LangLearn": "language learning", "FileAssoc": "file associations",
         "LiveTv": "live tv settings", "About": "about",
-        "Profiles": "profile management",
+        "Profiles": "profile management", "Tools": "helper tools",
     },
     # src/core/router.zig :: PluginTab
     "PluginTab": {

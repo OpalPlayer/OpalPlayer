@@ -104,13 +104,19 @@ def test_mihon():
             and "server.systemTrayEnabled = false" in _src("src/services/suwayomi_server.zig")
             and "server.kcefEnabled = false" in _src("src/services/suwayomi_server.zig")
             and "server.extensionStores = [" in _src("src/services/suwayomi_server.zig")
-            and 'io.Child.init(&.{ "java", "-jar", jar }' in _src("src/services/suwayomi_server.zig")
+            # The launcher is the resolved Java 21 path (system or Opal's own
+            # runtime); an Opal-owned data root is passed as the server's rootDir.
+            and 'io.Child.init(&.{ java, "-jar", jar }' in _src("src/services/suwayomi_server.zig")
+            and 'io.Child.init(&.{ java, root_prop, "-jar", jar }' in _src("src/services/suwayomi_server.zig")
+            and "tools.usablePath(.java)" in _src("src/services/suwayomi_server.zig")
+            and "JAR_SHA256" in _src("src/services/suwayomi_server.zig")
             and '"-Djava.awt.headless=true"' not in _src("src/services/suwayomi_server.zig"),
         "plugins page has Start/Stop": '"Start server"' in _src("src/services/plugins.zig")
             and "srv.startEmbedded()" in _src("src/services/plugins.zig")
             and "srv.stopEmbedded()" in _src("src/services/plugins.zig"),
         "killed on app shutdown": "suwayomi_server.zig" in _src("src/main.zig")
-            and ".stopEmbedded()" in _src("src/main.zig"),
+            and 'suwayomi_server.zig").shutdown()' in _src("src/main.zig")
+            and "pub fn shutdown() void {\n    killLaunched();" in _src("src/services/suwayomi_server.zig"),
         # Content bridge: an installed extension's source can be browsed — the
         # panel writes suwayomi/source + selects the Suwayomi source in Comics.
         "browse bridge in comics": "pub fn browseSuwayomiSource(" in comics

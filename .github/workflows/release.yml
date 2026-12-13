@@ -486,6 +486,15 @@ jobs:
               exit 1
             fi
           done
+          # ffmpeg.exe + ffprobe.exe: clip export, Live TV recording, the web
+          # player's transcodes and thumbnails all run the command-line tool,
+          # and a clean Windows install has none. They come from the same
+          # MSYS2 package whose libav* DLLs this payload already ships, so the
+          # closure below adds almost nothing. core/tools.zig looks beside
+          # opal.exe before the system.
+          for tool in ffmpeg.exe ffprobe.exe; do
+            cp "${MINGW_PREFIX}/bin/$tool" staging/ || { echo "::error::$tool missing from the MSYS2 ffmpeg package"; exit 1; }
+          done
           # DLL closure — fixpoint, not a single pass. `ldd` on a PE binary
           # resolves against *this shell's* PATH (/mingw64/bin), so one pass
           # over the exe misses DLLs that only enter the closure through other

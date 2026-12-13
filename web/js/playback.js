@@ -120,6 +120,7 @@ async function loadSetup(){
   loadTrakt();
   loadSyncAccounts();
   loadSuwayomi();
+  loadTools();
   loadAbout();
   loadLiveTvSources();
   loadWebUi();

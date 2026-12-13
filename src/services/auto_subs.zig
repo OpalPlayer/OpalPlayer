@@ -259,9 +259,9 @@ fn worker(args: *WorkerArgs) void {
 
     setStatus("Extracting audio (ffmpeg)...");
     const ff_argv = [_][]const u8{
-        "ffmpeg", "-n",    "-i",  args.path,
-        "-ar",    "16000", "-ac", "1",
-        "-vn",    "-f",    "wav", tmp_wav,
+        @import("../core/tools.zig").command(.ffmpeg), "-n", "-i", args.path,
+        "-ar", "16000", "-ac",  "1",
+        "-vn", "-f",    "wav", tmp_wav,
     };
     if (!runContained(&ff_argv, 30 * 60 * 1000, args.epoch)) {
         setStatus(if (run_epoch.load(.acquire) != args.epoch) "Transcription cancelled" else "ffmpeg failed or timed out");

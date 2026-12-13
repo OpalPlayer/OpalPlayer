@@ -211,15 +211,9 @@ fn ffmpegPath() []const u8 {
 /// Whether ffmpeg can be found (a known install path, else a PATH entry).
 /// Without it a recording fails at its start time, so the UI warns up front.
 pub fn ffmpegAvailable() bool {
-    if (!std.mem.eql(u8, ffmpegPath(), "ffmpeg")) return true;
-    const path_env = io.getenv("PATH") orelse return false;
-    var it = std.mem.tokenizeScalar(u8, path_env, ':');
-    var buf: [600]u8 = undefined;
-    while (it.next()) |dir| {
-        const candidate = std.fmt.bufPrint(&buf, "{s}/ffmpeg", .{dir}) catch continue;
-        if (io.cwdAccess(candidate, .{})) |_| return true else |_| {}
-    }
-    return false;
+    // The shared resolver searches PATH with the platform's own separator and
+    // executable extension; the old ':' split never matched on Windows.
+    return @import("../core/tools.zig").available(.ffmpeg);
 }
 
 fn finishJob(slot: usize, id: u32, status: Status, out: []const u8) void {

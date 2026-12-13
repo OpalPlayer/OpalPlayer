@@ -152,10 +152,11 @@ fn worker() void {
     // ── Large downloads: reclaimable, but expensive to refetch ──
     for ([_]struct { dir: []const u8, label: []const u8, note: []const u8 }{
         .{ .dir = "models", .label = "AI & voice models", .note = "Whisper/sherpa/Kokoro — re-downloaded on demand" },
-        .{ .dir = "venv", .label = "Python environment", .note = "Rebuilt automatically when a voice feature needs it" },
+        .{ .dir = "venv", .label = "Python environment", .note = "Voice features and gallery-dl — rebuilt when next needed, or from Settings › Tools" },
         .{ .dir = "sherpa-onnx", .label = "Speech engine", .note = "Re-downloaded when voice is next used" },
         .{ .dir = "suwayomi", .label = "Suwayomi server", .note = "The manga server jar — re-downloaded on next start" },
-        .{ .dir = "bin", .label = "Helper binaries", .note = "yt-dlp and friends — re-fetched on demand" },
+        .{ .dir = "bin", .label = "Helper binaries", .note = "yt-dlp and Deno — reinstall from Settings › Tools" },
+        .{ .dir = "tools", .label = "Java runtime", .note = "Runs the Suwayomi server — re-downloaded on its next start" },
     }) |item| {
         const fp = std.fmt.bufPrint(&p, "{s}/{s}", .{ cfg, item.dir }) catch continue;
         add(&built, item.label, fp, item.note, .download, dirSize(fp, 0));

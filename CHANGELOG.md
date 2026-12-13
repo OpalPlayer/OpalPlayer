@@ -12,6 +12,10 @@ match the tag exactly.
 
 ## Unreleased
 
+- **One place for helper tools.** Settings → Tools lists yt-dlp, Deno, FFmpeg, gallery-dl, Java and Python: whether each was found, its version, and where. Install puts Opal's own verified copy in Opal's folder, and you can point Opal at a copy of your own. Nothing is downloaded until you press Install. See [docs/tools.md](docs/tools.md).
+- **Tools are found when Opal starts from a shortcut.** Clip export, Live TV recording, thumbnails and gallery downloads look in Opal's folder and the usual system folders, not only on `PATH`. The Windows build ships FFmpeg.
+- **Suwayomi starts without setup.** Start server downloads a Java runtime when the computer has none, checks the server download against a pinned SHA-256, and says when the port is taken. New installs keep the manga library in Opal's folder and listen on this computer only. A server you left running starts again with Opal.
+- **YouTube playback uses Deno when it is installed**, the JavaScript runtime yt-dlp recommends.
 - **Leave a comic at any time.** Escape, and Back on phones, close the reader. A chapter that is slow to load has a Cancel button, and picking another comic while one loads opens the new one instead of being ignored.
 - **Comics remember where you were.** The last page is saved when you switch chapters, and reading in the web UI now saves your place too, including on a server with no desktop window. Reading mode, direction and zoom carry over to the next launch, and comics on Home's Continue rail keep their cover.
 - **Fewer missing pages.** Pages that fail to download are requested a second time, and a page that is still missing has a Retry button. The toolbar shows the page you are on in scroll mode.

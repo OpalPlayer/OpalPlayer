@@ -44,11 +44,8 @@ pub fn resolveWhisperModel(config_dir: []const u8, lang: []const u8, size: []con
 }
 
 pub fn ffmpegPath() []const u8 {
-    const cands = [_][]const u8{ "/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/opt/local/bin/ffmpeg", "/usr/bin/ffmpeg", "/snap/bin/ffmpeg" };
-    for (cands) |p| {
-        if (io.cwdAccess(p, .{})) |_| return p else |_| {}
-    }
-    return "ffmpeg"; // PATH lookup
+    // One resolver for every feature; the bare name is the PATH fallback.
+    return @import("../core/tools.zig").command(.ffmpeg);
 }
 
 pub const Job = struct {
