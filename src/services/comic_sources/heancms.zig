@@ -199,6 +199,42 @@ fn addIkenChapters(list: *chapter_list.Builder, json: []const u8) ?usize {
 ///      chapter list, published to the shared list (drawer, next/previous by
 ///      number, read marks); kept for stepping chapter to chapter
 ///   3. /api/chapter?postId={id}&chapterId={cid}        → images[].url
+/// An Iken (HeanCms) chapter's page image URLs, in reading order, for
+/// preloading the next chapter (comic_prefetch).
+pub fn chapterPageUrls(slug: []const u8, chap_id: []const u8, urls: [][512]u8, lens: []usize) usize {
+    var api_buf: [256]u8 = undefined;
+    const api = heancmsApiHost(&api_buf) orelse return 0;
+    var cdn_buf: [512]u8 = undefined;
+    const cdn = heancmsCdn(&cdn_buf);
+    var url_buf: [512]u8 = undefined;
+    const buf = alloc.alloc(u8, 512 * 1024) catch return 0;
+    defer alloc.free(buf);
+    const post_url = heancms.buildIkenPostUrl(&url_buf, api, slug) orelse return 0;
+    var n = core.fetchUrl(post_url, buf);
+    if (n == 0 or workers.isQuitting() or !heancms.isIkenPost(buf[0..n])) return 0;
+    const series = heancms.parseIkenDetail(buf[0..n]) orelse return 0;
+    var id_buf: [24]u8 = undefined;
+    if (series.id.len > id_buf.len) return 0;
+    @memcpy(id_buf[0..series.id.len], series.id);
+    const pages_url = heancms.buildIkenPagesUrl(&url_buf, api, id_buf[0..series.id.len], chap_id) orelse return 0;
+    n = core.fetchUrl(pages_url, buf);
+    if (n == 0 or workers.isQuitting()) return 0;
+    var count: usize = 0;
+    var it = heancms.IkenImageIter.init(buf[0..n]);
+    while (it.next()) |raw_img| {
+        if (count >= urls.len) break;
+        var un_buf: [640]u8 = undefined;
+        const un = heancms.jsonUnescape(raw_img, &un_buf);
+        var page_buf: [640]u8 = undefined;
+        const page_url = heancms.absolutizeCover(cdn, un_buf[0..un], &page_buf) orelse continue;
+        if (page_url.len >= urls[count].len) continue;
+        @memcpy(urls[count][0..page_url.len], page_url);
+        lens[count] = page_url.len;
+        count += 1;
+    }
+    return count;
+}
+
 /// An Iken (HeanCms) series' chapter list alone (the Reading shelf's refresh).
 pub fn fetchList(slug: []const u8, list: *chapter_list.Builder) bool {
     var api_buf: [256]u8 = undefined;

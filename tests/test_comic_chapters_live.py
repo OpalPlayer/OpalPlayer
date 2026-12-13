@@ -15,7 +15,7 @@ import struct
 import threading
 import time
 import unittest
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 import zlib
 import test_setup_token_live as live
 
@@ -52,6 +52,11 @@ class Fixture(BaseHTTPRequestHandler):
             return
         asked = json.loads(self.rfile.read(int(self.headers.get('Content-Length', '0'))))['variables']['s']
         self.server.anilist_requests += 1
+        self.server.anilist_asked.append(asked)
+        if asked == 'Saga':
+            # A western comic: AniList has no such manga.
+            self.reply(json.dumps({'data': {'Media': None}}).encode(), 'application/json')
+            return
         media = {
             'siteUrl': 'https://anilist.co/manga/7', 'title': {'romaji': asked, 'english': None}, 'synonyms': [],
             'description': 'A band forms.<br><br>Then it <i>plays</i> &amp; tours.', 'genres': ['Drama', 'Music'],
@@ -67,8 +72,45 @@ class Fixture(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def reply(self, body, kind):
+        self.send_response(200)
+        self.send_header('Content-Type', kind)
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def do_GET(self):
         path = urlsplit(self.path).path
+        if path == '/cv/search/':
+            # ComicVine stand-in: answers only with the key set in Opal.
+            query = parse_qs(urlsplit(self.path).query)
+            self.server.comicvine_requests.append(query)
+            if query.get('api_key') != ['cv-test-key']:
+                self.reply(json.dumps({'error': 'Invalid API Key', 'status_code': 100, 'results': []}).encode(), 'application/json')
+                return
+            results = [{'name': 'Saga', 'aliases': 'Saga (Image)', 'start_year': '2012', 'count_of_issues': 66,
+                        'publisher': {'name': 'Image'}, 'deck': 'Lovers on the run.', 'site_detail_url': 'https://comicvine.example/saga'}]
+            self.reply(json.dumps({'error': 'OK', 'status_code': 1, 'results': results}).encode(), 'application/json')
+            return
+        # MangaThemesia stand-in: a series page, chapter pages, page images
+        # that need the chapter as Referer.
+        if path == '/manga/beck/':
+            rows = ''.join(f'<li><a href="/beck-chapter-{n}/"><span class="chapternum">Chapter {n}</span></a></li>' for n in (3, 2, 1))
+            self.reply(f'<html><body><div class="eplister"><ul class="chapterlist">{rows}</ul></div></body></html>'.encode(), 'text/html')
+            return
+        if path.startswith('/beck-chapter-'):
+            n = path.strip('/').rsplit('-', 1)[1]
+            imgs = ''.join(f'<img src="/img/{n}/{p}.png">' for p in range(3))
+            self.reply(f'<html><body><div id="readerarea">{imgs}</div></body></html>'.encode(), 'text/html')
+            return
+        if path.startswith('/img/'):
+            chapter = path.split('/')[2]
+            if not (self.headers.get('Referer') or '').endswith(f'/beck-chapter-{chapter}/'):
+                self.send_error(403)
+                return
+            self.server.page_requests['mt' + chapter] = self.server.page_requests.get('mt' + chapter, 0) + 1
+            self.reply(PIXELS, 'image/png')
+            return
         prefix = f'/api/v1/manga/{MANGA}/'
         if not path.startswith(prefix):
             self.send_error(404)
@@ -99,6 +141,8 @@ class ChapterNavigation(unittest.TestCase):
         # Per test, so one can add a chapter as a source would.
         self.fixture.chapters = [dict(c) for c in CHAPTERS]
         self.fixture.anilist_requests = 0
+        self.fixture.anilist_asked = []
+        self.fixture.comicvine_requests = []
         self.fixture.page_requests = {}
         threading.Thread(target=self.fixture.serve_forever, daemon=True).start()
         self.addCleanup(self.fixture.server_close)
@@ -112,7 +156,14 @@ class ChapterNavigation(unittest.TestCase):
         # "About this series" asks the fixture, not AniList.
         os.environ['OPAL_ANILIST_URL'] = base + '/graphql'
         self.addCleanup(os.environ.pop, 'OPAL_ANILIST_URL', None)
+        os.environ['OPAL_COMICVINE_URL'] = base + '/cv'
+        # The MangaThemesia stand-in is a scraped site on loopback (Debug builds).
+        os.environ['OPAL_ALLOW_LOOPBACK_DOWNLOAD'] = '1'
+        self.addCleanup(os.environ.pop, 'OPAL_ALLOW_LOOPBACK_DOWNLOAD', None)
+        self.addCleanup(os.environ.pop, 'OPAL_COMICVINE_URL', None)
         (sources / 'suwayomi.json').write_text(json.dumps({'base': base, 'source': '1', '_v': '1.0.0'}))
+        (sources / 'mangathemesia.json').write_text(json.dumps({'base': base, '_v': '1.0.0'}))
+        self.base = base
         with live.database(profile / 'opal.db') as db:
             db.execute("CREATE TABLE config(key TEXT PRIMARY KEY,value TEXT NOT NULL DEFAULT '')")
             db.executemany('INSERT INTO config VALUES(?,?)', [('web_port', str(live.PORT)), ('web_bind', 'loopback'), ('auto_download_subs', '0'), ('content_cache_enabled', '0')])
@@ -298,6 +349,31 @@ class ChapterNavigation(unittest.TestCase):
         self.assertEqual(self.api('comics/info')['status'], 'found')
         self.assertEqual(self.fixture.anilist_requests, 1)
 
+    def test_about_falls_back_to_comicvine_with_the_users_key(self):
+        series = f'suwayomi:{MANGA}'
+        # The tags a source adds are not part of the name asked about.
+        self.api('comics/load?' + urlencode({'url': series, 'title': 'Saga [Official]'}))
+        self.until('comics', lambda d: d['url'] == series and not d['loading'] and d['downloaded'] == d['pages'] > 0)
+        # No key yet: only AniList is asked, and it does not know the series.
+        self.assertEqual(self.until('comics/info', lambda d: d['status'] != 'loading')['status'], 'not_found')
+        self.assertEqual(self.fixture.anilist_asked, ['Saga'])
+        self.assertEqual(self.fixture.comicvine_requests, [])
+        authority = self.opal.loopback_authority
+        saved = live.request('POST', '/api/setup/comicvine', host=authority, origin='http://' + authority,
+                             form={'key': 'cv-test-key'}, extra_headers=self.headers)
+        self.assertEqual(saved.status, 200, saved.body[:300])
+        self.assertTrue(self.api('setup')['has_comicvine'])
+        # The key asks again; AniList still has nothing, so ComicVine answers.
+        about = self.until('comics/info', lambda d: d['status'] not in ('loading', 'not_found'))
+        self.assertEqual(about['status'], 'found', about)
+        self.assertEqual((about['provider'], about['unit'], about['title'], about['publisher'], about['year'], about['chapters']),
+                         ('ComicVine', 'issues', 'Saga', 'Image', 2012, 66))
+        self.assertEqual(about['synopsis'], 'Lovers on the run.')
+        self.assertEqual([r['title'] for r in about['aliases']], ['Saga (Image)'])
+        self.assertEqual(len(self.fixture.comicvine_requests), 1)
+        self.assertEqual(self.fixture.comicvine_requests[0]['query'], ['Saga'])
+        self.assertNotIn('coverage', about)
+
     def test_the_next_chapter_is_downloaded_while_this_one_is_read(self):
         series = f'suwayomi:{MANGA}'
         self.open(series)
@@ -308,6 +384,16 @@ class ChapterNavigation(unittest.TestCase):
         second = self.open(series + '#ch=2')
         self.assertEqual(second['downloaded'], 3)
         self.assertEqual(self.fixture.page_requests.get('2'), 3)
+
+    def test_a_scraped_sites_next_chapter_is_downloaded_too(self):
+        series = f'themesia:{self.base}/manga/beck/'
+        self.open(series)
+        # Its images need the chapter's address as Referer, as the reader sends it.
+        self.until('comics', lambda d: d['next_ready'] == 3)
+        self.assertEqual(self.fixture.page_requests.get('mt2'), 3)
+        second = self.open(series + '#ch=/beck-chapter-2/')
+        self.assertEqual(second['downloaded'], 3)
+        self.assertEqual(self.fixture.page_requests.get('mt2'), 3)
 
     def test_a_chapter_the_list_no_longer_has_fetches_the_list_again(self):
         series = f'suwayomi:{MANGA}'

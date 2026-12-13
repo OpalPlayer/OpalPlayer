@@ -342,6 +342,7 @@ fn writeSeriesInfo(w: *std.Io.Writer, status: @import("comic_info.zig").Status, 
     for ([_]struct { key: []const u8, rows: []const info_pure.Related }{
         .{ .key = "related", .rows = info.relatedSlice() },
         .{ .key = "recommended", .rows = info.recommendedSlice() },
+        .{ .key = "aliases", .rows = info.aliasesSlice() },
     }) |list| {
         try w.print(",\"{s}\":[", .{list.key});
         for (list.rows, 0..) |*r, i| {

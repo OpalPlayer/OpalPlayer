@@ -6,6 +6,8 @@ const std = @import("std");
 
 pub const MAX_RELATED = 8;
 pub const MAX_RECOMMENDED = 6;
+/// Other names the series goes by, for searching sources that use them.
+pub const MAX_ALIASES = 3;
 
 pub const Related = struct {
     /// "Sequel", "Prequel", "Side story", "Adaptation", ...
@@ -70,6 +72,30 @@ pub const Info = struct {
     related_len: usize = 0,
     recommended: [MAX_RECOMMENDED]Related = undefined,
     recommended_len: usize = 0,
+    aliases: [MAX_ALIASES]Related = undefined,
+    aliases_len: usize = 0,
+
+    pub fn aliasesSlice(self: *const Info) []const Related {
+        return self.aliases[0..self.aliases_len];
+    }
+
+    /// Note `name` as another name of the series, unless it is the title or
+    /// one already noted, or written in a script source searches rarely use
+    /// (kana, CJK, Hangul: three-byte UTF-8).
+    pub fn addAlias(self: *Info, name: []const u8) void {
+        const trimmed = std.mem.trim(u8, name, " \t\r\n");
+        if (self.aliases_len == MAX_ALIASES or trimmed.len == 0) return;
+        for (trimmed) |ch| if (ch >= 0xE0) return;
+        var a_buf: [256]u8 = undefined;
+        var b_buf: [256]u8 = undefined;
+        const key = normalized(trimmed, &a_buf);
+        if (key.len == 0 or std.mem.eql(u8, key, normalized(self.titleSlice(), &b_buf))) return;
+        for (self.aliasesSlice()) |*r| if (std.mem.eql(u8, key, normalized(r.titleSlice(), &b_buf))) return;
+        const r = &self.aliases[self.aliases_len];
+        r.* = .{};
+        r.title_len = copyInto(&r.title, trimmed);
+        self.aliases_len += 1;
+    }
 
     pub fn titleSlice(self: *const Info) []const u8 {
         return self.title[0..self.title_len];
@@ -124,21 +150,113 @@ fn writeJsonEscaped(w: *std.Io.Writer, text: []const u8) !void {
 }
 
 /// Lowercase letters and digits only: "Beck: Mongolian Chop Squad!" →
-/// "beckmongolianchopsquad".
+/// "beckmongolianchopsquad". Accented Latin letters lose their accents
+/// ("Pokémon" = "Pokemon") and "&" reads as "and".
 fn normalized(text: []const u8, out: []u8) []const u8 {
     var n: usize = 0;
-    for (text) |ch| {
-        if (n == out.len) break;
+    var i: usize = 0;
+    while (i < text.len and n < out.len) : (i += 1) {
+        const ch = text[i];
         if (std.ascii.isAlphanumeric(ch)) {
             out[n] = std.ascii.toLower(ch);
             n += 1;
+        } else if (ch == '&') {
+            const word = "and";
+            const k = @min(word.len, out.len - n);
+            @memcpy(out[n..][0..k], word[0..k]);
+            n += k;
+        } else if (ch == 0xC3 and i + 1 < text.len) {
+            if (latinBase(text[i + 1])) |base| {
+                out[n] = base;
+                n += 1;
+                i += 1;
+            } else {
+                out[n] = ch;
+                n += 1;
+            }
         } else if (ch >= 0x80) {
-            // Keep non-ASCII bytes (Japanese, accented titles) as they are.
+            // Keep other non-ASCII bytes (Japanese titles) as they are.
             out[n] = ch;
             n += 1;
         }
     }
     return out[0..n];
+}
+
+/// The plain letter under a Latin-1 accented one (UTF-8 C3 xx), lower-case.
+fn latinBase(second: u8) ?u8 {
+    const lower = if (second >= 0x80 and second <= 0x9E) second + 0x20 else second;
+    return switch (lower) {
+        0xA0...0xA5 => 'a',
+        0xA7 => 'c',
+        0xA8...0xAB => 'e',
+        0xAC...0xAF => 'i',
+        0xB1 => 'n',
+        0xB2...0xB6, 0xB8 => 'o',
+        0xB9...0xBC => 'u',
+        0xBD, 0xBF => 'y',
+        else => null,
+    };
+}
+
+/// The series name to search for: tags a source adds dropped ("[Official]",
+/// "(Colored)", "(2019)") and trailing "Raw", "Official", "Colored",
+/// "Webtoon". The name as given when nothing is left.
+pub fn lookupName(raw: []const u8, out: []u8) []const u8 {
+    var n: usize = 0;
+    var depth: usize = 0;
+    for (raw) |ch| {
+        switch (ch) {
+            '[', '(', '{' => depth += 1,
+            ']', ')', '}' => depth -|= 1,
+            else => if (depth == 0) {
+                if (n == out.len) break;
+                // One space between words.
+                if (std.ascii.isWhitespace(ch)) {
+                    if (n > 0 and out[n - 1] != ' ') {
+                        out[n] = ' ';
+                        n += 1;
+                    }
+                } else {
+                    out[n] = ch;
+                    n += 1;
+                }
+            },
+        }
+    }
+    var name = std.mem.trim(u8, out[0..n], " -:|");
+    const tails = [_][]const u8{ "raw", "official", "colored", "coloured", "webtoon", "manhwa", "manhua" };
+    var again = true;
+    while (again) {
+        again = false;
+        for (tails) |t| {
+            if (name.len > t.len + 1 and name[name.len - t.len - 1] == ' ' and std.ascii.eqlIgnoreCase(name[name.len - t.len ..], t)) {
+                name = std.mem.trim(u8, name[0 .. name.len - t.len], " -:|");
+                again = true;
+            }
+        }
+    }
+    if (name.len == 0) {
+        const k = @min(raw.len, out.len);
+        @memcpy(out[0..k], raw[0..k]);
+        return std.mem.trim(u8, out[0..k], " ");
+    }
+    return name;
+}
+
+test "Comic info: the name searched for drops the tags sources add" {
+    var buf: [128]u8 = undefined;
+    try std.testing.expectEqualStrings("Solo Leveling", lookupName("Solo Leveling [Official]  (Colored)", &buf));
+    try std.testing.expectEqualStrings("Tower of God", lookupName("Tower of God - Webtoon", &buf));
+    try std.testing.expectEqualStrings("One Piece", lookupName("One Piece (2019) Colored Official", &buf));
+    try std.testing.expectEqualStrings("Spider-Man", lookupName("Spider-Man", &buf));
+    try std.testing.expectEqualStrings("(Untitled)", lookupName("(Untitled)", &buf));
+}
+
+test "Comic info: names match across accents and ampersands" {
+    try std.testing.expect(titleMatches("Pokemon Adventures", "Pok\u{e9}mon Adventures"));
+    try std.testing.expect(titleMatches("Batman and Robin", "Batman & Robin"));
+    try std.testing.expect(!titleMatches("Batman", "Superman"));
 }
 
 /// AniList's answer is the series asked about: one name contains the other
@@ -238,6 +356,11 @@ pub fn parse(allocator: std.mem.Allocator, json: []const u8, asked: []const u8, 
     if (!matched) return false;
 
     out.title_len = copyInto(&out.title, bestTitle(media));
+    if (obj(media, "title")) |t| {
+        out.addAlias(str(t, "english"));
+        out.addAlias(str(t, "romaji"));
+    }
+    for (arr(media, "synonyms")) |s| if (s == .string) out.addAlias(s.string);
     out.synopsis_len = cleanSynopsis(str(media, "description"), &out.synopsis);
     {
         var w = std.Io.Writer.fixed(&out.genres);
@@ -411,6 +534,8 @@ pub fn parseComicVine(allocator: std.mem.Allocator, json: []const u8, asked: []c
     }
     const v = best orelse return false;
     out.title_len = copyInto(&out.title, str(v, "name"));
+    var aliases = std.mem.splitAny(u8, str(v, "aliases"), "\r\n");
+    while (aliases.next()) |a| out.addAlias(a);
     const deck = str(v, "deck");
     out.synopsis_len = cleanSynopsis(if (deck.len > 0) deck else str(v, "description"), &out.synopsis);
     if (obj(v, "publisher")) |p| out.publisher_len = copyInto(&out.publisher, str(p, "name"));
@@ -435,7 +560,7 @@ test "Comic info: ComicVine's longest-running volume of the name asked about win
     const body =
         \\{"error":"OK","status_code":1,"results":[
         \\{"name":"Saga of the Swamp Thing","start_year":"1982","count_of_issues":64,"publisher":{"name":"DC Comics"}},
-        \\{"name":"Saga","start_year":"2012","count_of_issues":66,"publisher":{"name":"Image"},"deck":"Star-crossed lovers <i>on the run</i>.","site_detail_url":"https://comicvine.gamespot.com/saga/4050-43494/"},
+        \\{"name":"Saga","aliases":"Saga (Image)\\r\\nSAGA","start_year":"2012","count_of_issues":66,"publisher":{"name":"Image"},"deck":"Star-crossed lovers <i>on the run</i>.","site_detail_url":"https://comicvine.gamespot.com/saga/4050-43494/"},
         \\{"name":"Saga","start_year":"2009","count_of_issues":2,"publisher":{"name":"Other"}}]}
     ;
     var info: Info = .{};
@@ -446,6 +571,9 @@ test "Comic info: ComicVine's longest-running volume of the name asked about win
     try std.testing.expectEqualStrings("Star-crossed lovers on the run.", info.synopsisSlice());
     try std.testing.expectEqual(@as(?u32, 66), info.chapters);
     try std.testing.expectEqual(@as(?u16, 2012), info.year);
+    // "SAGA" is the title again; only the new name is kept.
+    try std.testing.expectEqual(@as(usize, 1), info.aliases_len);
+    try std.testing.expectEqualStrings("Saga (Image)", info.aliases[0].titleSlice());
     try std.testing.expect(!parseComicVine(std.testing.allocator, body, "Watchmen", &info));
     try std.testing.expect(comicVineKeyRejected("{\"error\":\"Invalid API Key\",\"status_code\":100}"));
 }

@@ -326,6 +326,8 @@ pub fn routeCapability(path: []const u8, method: []const u8, action: []const u8)
                    "/scrape",
         // HTTP download and magnet add: this host fetches a URL or starts a torrent.
                             "/download/url",
+        // The user's ComicVine key, like the TMDB and TheTVDB keys above.
+        "/setup/comicvine",
     };
     for (host_routes) |route| if (std.mem.eql(u8, path, route)) return .administer_host;
     return null;
@@ -449,6 +451,7 @@ test "route privilege matrix protects host administration and executable trust" 
         try std.testing.expectEqual(principal != .session, allowsRoute(principal, "/jellyfin/login", "POST", ""));
         try std.testing.expectEqual(principal != .session, allowsRoute(principal, "/setup/tmdb", "GET", ""));
         try std.testing.expectEqual(principal != .session, allowsRoute(principal, "/setup/tvdb", "POST", ""));
+        try std.testing.expectEqual(principal != .session, allowsRoute(principal, "/setup/comicvine", "POST", ""));
         for ([_][]const u8{ "/agent/tasks", "/agent/tasks/add", "/agent/tasks/remove", "/agent/tasks/run" }) |route| {
             try std.testing.expectEqual(principal != .session, allowsRoute(principal, route, "POST", ""));
         }

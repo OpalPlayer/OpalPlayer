@@ -890,6 +890,11 @@ $('setup-tvdb-save').onclick = async () => {
   try { await apiFormMutation('/setup/tvdb', {key:k}); $('setup-tvdb').textContent = 'TheTVDB key set. Used when TMDB has no match or is missing episodes.'; $('setup-tvdb-key').value=''; }
   catch { $('setup-tvdb').textContent = 'Failed to save'; }
 };
+$('setup-comicvine-save').onclick = async () => {
+  const k = $('setup-comicvine-key').value.trim(); if (!k) return;
+  try { await apiFormMutation('/setup/comicvine', {key:k}); $('setup-comicvine').textContent = 'ComicVine key set. About this series uses it for western comics.'; $('setup-comicvine-key').value=''; }
+  catch { $('setup-comicvine').textContent = 'Failed to save'; }
+};
 $('setup-tmdb-save').onclick = async () => {
   const k = $('setup-tmdb-key').value.trim(); if (!k) return;
   try { await apiFormMutation('/setup/tmdb', {key:k}); $('setup-tmdb').textContent = 'TMDB key set ✓'; $('setup-tmdb-key').value=''; browseLoaded = false; }

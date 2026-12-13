@@ -1,9 +1,9 @@
 //! The next chapter's pages, fetched while the current one is read, so
 //! "Read next chapter" opens without waiting. Once the open chapter has every
-//! page, its next chapter's page images are downloaded into memory (MangaDex
-//! and Suwayomi: their page addresses can be found without opening the
-//! chapter). Opening that chapter takes the pages from here instead of the
-//! network. One chapter is held at a time, up to MAX_BYTES.
+//! page, its next chapter's page addresses are found (MangaDex, Suwayomi,
+//! Madara, MangaThemesia, HeanCms) and the images downloaded into memory.
+//! Opening that chapter takes the pages from here instead of the network.
+//! One chapter is held at a time, up to MAX_BYTES.
 const std = @import("std");
 const alloc = @import("../core/alloc.zig").allocator;
 const workers = @import("../core/workers.zig");
@@ -11,6 +11,9 @@ const state = @import("../core/state.zig");
 const chapters = @import("comic_chapters_pure.zig");
 const pure = @import("comics_pure.zig");
 const suwayomi = @import("manga_suwayomi_pure.zig");
+const madara = @import("manga_madara_pure.zig");
+const mt = @import("manga_themesia_pure.zig");
+const heancms = @import("manga_heancms_pure.zig");
 
 /// Encoded page bytes held for the next chapter.
 pub const MAX_BYTES: usize = 48 * 1024 * 1024;
@@ -30,7 +33,9 @@ var generation = std.atomic.Value(u32).init(0);
 pub fn preloadable(route: []const u8) bool {
     const split = chapters.splitRoute(route);
     if (split.chapter == null) return false;
-    return pure.mangaIdFromRoute(split.series) != null or suwayomi.mangaIdFromRoute(split.series) != null;
+    return pure.mangaIdFromRoute(split.series) != null or suwayomi.mangaIdFromRoute(split.series) != null or
+        madara.mangaUrlFromRoute(split.series) != null or std.mem.startsWith(u8, split.series, mt.SCHEME) or
+        heancms.slugFromRoute(split.series) != null;
 }
 
 /// Start preloading `route` (the open chapter's next). Nothing when it is
@@ -103,6 +108,10 @@ const Urls = struct {
     urls: [state.MAX_COMIC_PAGES][512]u8 = undefined,
     lens: [state.MAX_COMIC_PAGES]usize = @splat(0),
     count: usize = 0,
+    /// The chapter's address, for image servers that want it (Madara,
+    /// MangaThemesia), as the reader sends it.
+    referer: [512]u8 = undefined,
+    referer_len: usize = 0,
     next: std.atomic.Value(usize) = .init(0),
 };
 
@@ -121,6 +130,10 @@ fn preloadWorker(job: Job) void {
         @import("comic_sources/mangadex.zig").chapterPageUrls(key, &urls.urls, &urls.lens)
     else if (suwayomi.mangaIdFromRoute(split.series)) |manga_id|
         @import("comic_sources/suwayomi.zig").chapterPageUrls(manga_id, key, &urls.urls, &urls.lens)
+    else if (heancms.slugFromRoute(split.series)) |slug|
+        @import("comic_sources/heancms.zig").chapterPageUrls(slug, key, &urls.urls, &urls.lens)
+    else if (madara.mangaUrlFromRoute(split.series) != null or std.mem.startsWith(u8, split.series, mt.SCHEME))
+        @import("comic_sources/wp_manga.zig").chapterPageUrls(split.series, key, &urls.urls, &urls.lens, &urls.referer, &urls.referer_len)
     else
         0;
     if (urls.count == 0 or !current(job.gen)) return;
@@ -152,8 +165,12 @@ fn fetchPages(urls: *Urls, gen: u32) void {
             var key_buf: [48]u8 = undefined;
             if (pure.pageRateKey(url, &key_buf)) |key| @import("../core/rate_limit.zig").acquire(key, rate);
         }
+        const referer = urls.referer[0..urls.referer_len];
+        const accept = [_]@import("reliable_fetch.zig").Header{.{ .name = "Accept", .value = "image/avif,image/webp,image/png,image/jpeg,*/*" }};
         const body = @import("reliable_fetch.zig").fetch(url, buf, .{
             .user_agent = pure.userAgentFor(url, @import("../core/app_meta.zig").user_agent_with_url),
+            .referer = if (referer.len > 0) referer else null,
+            .headers = if (referer.len > 0) &accept else &.{},
             .timeout_secs = 15,
             .cancel_epoch = .{ .epoch32 = .{ .value = &generation, .expected = gen } },
         }) orelse continue;
@@ -173,7 +190,8 @@ test "Comic prefetch: only a named chapter of a source that lists its pages" {
     try std.testing.expect(preloadable("suwayomi:7#ch=3"));
     try std.testing.expect(preloadable("mangadex:a96676e5-8ae2-425e-b549-7f15dd34a6d8#ch=0b1c4f2e-1111-2222-3333-444455556666"));
     try std.testing.expect(!preloadable("suwayomi:7"));
-    try std.testing.expect(!preloadable("madara:https://x.test/manga/s/#ch=/s/ch-2/"));
+    try std.testing.expect(preloadable("madara:https://x.test/manga/s/#ch=/s/ch-2/"));
+    try std.testing.expect(!preloadable("https://readallcomics.example/issue-2/"));
 }
 
 test "Comic prefetch: pages are taken only for the chapter and page count held" {

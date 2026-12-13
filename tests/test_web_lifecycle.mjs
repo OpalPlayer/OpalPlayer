@@ -680,8 +680,9 @@ test('comic chapter end offers the skipped or newer chapter on other sources', (
 test('comic About panel names ComicVine issues and the publisher', () => {
   const f = fixture('media.js');
   f.run(`globalThis.aboutPanel = document.createElement('section')`);
-  f.run(`renderComicAbout(aboutPanel, {status:'found', provider:'ComicVine', unit:'issues', title:'Saga', year:2012, chapters:66, publisher:'Image', synopsis:'Lovers on the run.', related:[], recommended:[]})`);
+  f.run(`renderComicAbout(aboutPanel, {status:'found', provider:'ComicVine', unit:'issues', title:'Saga', year:2012, chapters:66, publisher:'Image', synopsis:'Lovers on the run.', related:[], recommended:[], aliases:[{relation:'', title:'Saga (Image)', anime:false}]})`);
   assert.match(f.run('aboutPanel.innerHTML'), /2012 · 66 issues · Image/);
+  assert.match(f.run('aboutPanel.innerHTML'), /Also known as<\/h4>.*data-about-aliases="0">Saga \(Image\)/s);
   assert.doesNotMatch(f.run('aboutPanel.innerHTML'), /AniList/);
 });
 

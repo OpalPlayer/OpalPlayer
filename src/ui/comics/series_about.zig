@@ -91,10 +91,11 @@ pub fn render() void {
             tl.addText(synopsis, .{});
             tl.deinit();
         }
+        relatedRow("Also known as", info.aliasesSlice(), false, 300);
         relatedRow("Related", info.relatedSlice(), true, 100);
         relatedRow("Readers also like", info.recommendedSlice(), false, 200);
     }
-    const has_more = info.synopsis_len > 0 or info.genres_len > 0 or info.related_len > 0 or info.recommended_len > 0;
+    const has_more = info.synopsis_len > 0 or info.genres_len > 0 or info.related_len > 0 or info.recommended_len > 0 or info.aliases_len > 0;
     if (has_more and components.actionButton(@src(), if (expanded) "Less" else "More about this series", .secondary, 1)) expanded = !expanded;
 }
 
