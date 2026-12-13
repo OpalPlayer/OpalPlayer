@@ -901,6 +901,7 @@ pub const LoadFailure = enum {
     too_large,
     age_confirmation,
     creator_warning,
+    publisher_only,
 
     pub fn message(self: LoadFailure) []const u8 {
         return switch (self) {
@@ -911,6 +912,7 @@ pub const LoadFailure = enum {
             .too_large => "This issue exceeds the reader limit.",
             .age_confirmation => "Image Comics requires age confirmation on its website.",
             .creator_warning => "ComicFury requires you to confirm the creator’s content warning.",
+            .publisher_only => "MangaDex only links to the official publisher for this title, so it has no chapters to read here. Try another source.",
         };
     }
 };
@@ -1039,7 +1041,7 @@ fn fetchComicThread(gen: u32, epoch: u32) void {
         const legacy: ?u32 = if (std.mem.indexOfScalar(u8, chapter_route.series["mangadex:".len..], ':') != null) offset else null;
         var series_buf: [64]u8 = undefined;
         const series = std.fmt.bufPrint(&series_buf, "mangadex:{s}", .{manga_id}) catch return;
-        const ok = mangadex_source.loadMangadexPages(series, manga_id, chapter_route.chapter, legacy, gen);
+        const ok = mangadex_source.loadMangadexPages(series, manga_id, chapter_route.chapter, legacy, gen, &failure);
         if (state.app.comic.dl_gen.load(.acquire) != gen) return;
         if (!ok) {
             loadError("MangaDex chapter failed to load");

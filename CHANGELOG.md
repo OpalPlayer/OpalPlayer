@@ -12,6 +12,7 @@ match the tag exactly.
 
 ## Unreleased
 
+- **MangaDex says why a series won't open.** Popular licensed series such as Solo Leveling list only links to the official publisher on MangaDex. Opening one now says so, instead of "Could not load this comic. Try again".
 - **One place for helper tools.** Settings → Tools lists yt-dlp, Deno, FFmpeg, gallery-dl, Java and Python: whether each was found, its version, and where. Install puts Opal's own verified copy in Opal's folder, and you can point Opal at a copy of your own. Nothing is downloaded until you press Install. See [docs/tools.md](docs/tools.md).
 - **Tools are found when Opal starts from a shortcut.** Clip export, Live TV recording, thumbnails and gallery downloads look in Opal's folder and the usual system folders, not only on `PATH`. The Windows build ships FFmpeg.
 - **Suwayomi starts without setup.** Start server downloads a Java runtime when the computer has none, checks the server download against a pinned SHA-256, and says when the port is taken. New installs keep the manga library in Opal's folder and listen on this computer only. A server you left running starts again with Opal.
