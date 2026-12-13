@@ -179,18 +179,19 @@ async function toggleComicAbout(button){
 function renderComicAbout(panel, d){
   if (d.status !== 'found') { panel.textContent = 'No series by this name was found.'; return; }
   const meta = [d.series_status, d.year, d.chapters ? `${d.chapters} ${d.unit || 'chapters'}` : '', d.publisher, d.score ? `${d.score}% on ${d.provider || 'AniList'}` : ''].filter(Boolean).join(' · ');
-  const row = (heading, rows, withRelation) => rows && rows.length ? `<h4>${esc(heading)}</h4><div class="cx-about-row">${rows.map((r, i) =>
-    `<button class="more" data-about-${withRelation ? 'related' : 'recommended'}="${i}">${esc(`${withRelation ? `${r.relation}${r.anime ? ' (anime)' : ''}: ` : ''}${r.title}${!withRelation && r.anime ? ' (anime)' : ''}`)}</button>`).join('')}</div>` : '';
+  const row = (heading, rows, kind) => rows && rows.length ? `<h4>${esc(heading)}</h4><div class="cx-about-row">${rows.map((r, i) =>
+    `<button class="more" data-about-${kind}="${i}">${esc(`${kind === 'related' ? `${r.relation}${r.anime ? ' (anime)' : ''}: ` : ''}${r.title}${kind !== 'related' && r.anime ? ' (anime)' : ''}`)}</button>`).join('')}</div>` : '';
   panel.innerHTML = `<h3>${esc(d.title)}</h3>${meta ? `<p class="cx-about-meta">${esc(meta)}</p>` : ''}
     ${d.genres ? `<p class="cx-about-meta">${esc(d.genres)}</p>` : ''}${d.coverage ? `<p class="cx-end-gap">${esc(d.coverage)}</p>` : ''}
     ${d.synopsis ? `<p class="cx-about-synopsis">${esc(d.synopsis)}</p>` : ''}
-    ${row('Related', d.related, true)}${row('Readers also like', d.recommended, false)}`;
+    ${row('Also known as', d.aliases, 'aliases')}${row('Related', d.related, 'related')}${row('Readers also like', d.recommended, 'recommended')}`;
   const pick = r => {
     if (r.anime) { closeComic(); openPage('search'); $('q').value = r.title; runSearch(); return; }
     closeComic(); $('cx-q').value = r.title; if ($('cx-source')) $('cx-source').value = 'all'; runComics(true);
   };
   panel.querySelectorAll('[data-about-related]').forEach(b => { b.onclick = () => pick(d.related[Number(b.dataset.aboutRelated)]); });
   panel.querySelectorAll('[data-about-recommended]').forEach(b => { b.onclick = () => pick(d.recommended[Number(b.dataset.aboutRecommended)]); });
+  panel.querySelectorAll('[data-about-aliases]').forEach(b => { b.onclick = () => pick(d.aliases[Number(b.dataset.aboutAliases)]); });
 }
 
 // Same marks as the desktop drawer: "Ch. 6 · Read", "Ch. 7 · 12/40".

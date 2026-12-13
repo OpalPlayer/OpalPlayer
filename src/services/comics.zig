@@ -99,8 +99,9 @@ pub fn searchSeries(name: []const u8) void {
 
 fn searchAllSources(name: []const u8) void {
     var query_buf: [256]u8 = undefined;
-    const query = query_buf[0..@min(name.len, query_buf.len)];
-    @memcpy(query, name[0..query.len]);
+    // Without the tags one source adds ("[Official]", "(Colored)"): other
+    // sources do not use them.
+    const query = @import("comic_info_pure.zig").lookupName(name, &query_buf);
     found_chapter = null;
     closeComic();
     mihon.close();

@@ -12,6 +12,9 @@ match the tag exactly.
 
 ## Unreleased
 
+- **More sources preload the next chapter.** Madara, MangaThemesia and HeanCms chapters now download the next chapter's pages in the background too, sending the chapter address their image servers ask for.
+- **Series names match more often.** Looking a series up, or finding it on other sources, leaves out the tags a source adds ("[Official]", "(Colored)", "(2019)", a trailing "Raw" or "Webtoon"), and names compare equal across accents (Pokemon, Pokémon) and "&"/"and". About this series lists the other names AniList or ComicVine knows the series by; picking one searches every source for it.
+- **ComicVine key on the web.** The web setup page has a ComicVine key field next to TMDB and TheTVDB (POST /api/setup/comicvine, host administration).
 - **Comic pages download faster.** Pages now come from a pool of six downloads, each taking the next page as soon as it is free, instead of batches of eight that waited for their slowest page. A Suwayomi or library server on your own computer or network is no longer held to two requests a second; MangaDex's image network allows eight, other sites six.
 - **The next chapter is ready before you get there.** Once a MangaDex or Suwayomi chapter has every page, the next chapter's pages download quietly in the background (up to 48 MB), and Read next chapter opens them without waiting.
 - **New-chapter counts for more sources.** The Reading shelf now checks Madara, MangaThemesia and HeanCms series for new chapters in the background, as it does MangaDex and Suwayomi.

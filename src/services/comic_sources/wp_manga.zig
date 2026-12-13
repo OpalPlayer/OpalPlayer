@@ -227,6 +227,46 @@ pub fn loadMadaraPages(series_route: []const u8, manga_url: []const u8, requeste
 /// The series page's chapter list into `list`: the inline list, else the
 /// WordPress admin-ajax endpoint (data-id form), else the newer
 /// `{mangaUrl}ajax/chapters` endpoint. Also stages the series title.
+/// A Madara or MangaThemesia chapter's page image URLs, in reading order, for
+/// preloading the next chapter (comic_prefetch). `series` is the series
+/// route, `key` the chapter's route key. The chapter's address goes in
+/// `referer`: their image servers refuse requests without it.
+pub fn chapterPageUrls(series: []const u8, key: []const u8, urls: [][512]u8, lens: []usize, referer: *[512]u8, referer_len: *usize) usize {
+    const themesia = std.mem.startsWith(u8, series, mt.SCHEME);
+    var base_buf: [256]u8 = undefined;
+    const base = blk: {
+        const b = (if (themesia) themesiaBase() else madaraBase()) orelse
+            (if (themesia) series[mt.SCHEME.len..] else return 0);
+        const n = @min(b.len, base_buf.len);
+        @memcpy(base_buf[0..n], b[0..n]);
+        break :blk base_buf[0..n];
+    };
+    var chap_buf: [640]u8 = undefined;
+    const resolved = if (themesia) mt.resolveUrl(base, key, chap_buf[0..512]) else madara.resolveUrl(base, key, &chap_buf);
+    if (resolved.len == 0 or resolved.len > referer.len or !std.mem.startsWith(u8, resolved, "http")) return 0;
+    std.mem.copyForwards(u8, referer[0..resolved.len], resolved);
+    referer_len.* = resolved.len;
+    const chapter_url = referer[0..resolved.len];
+    const html = alloc.alloc(u8, 2 * 1024 * 1024) catch return 0;
+    defer alloc.free(html);
+    const n = core.fetchMaybeUnblocked(chapter_url, html);
+    if (n == 0 or workers.isQuitting()) return 0;
+    if (themesia) return mt.parsePages(html[0..n], base, urls, lens);
+    if (madara.isProtected(html[0..n])) return 0;
+    var count: usize = 0;
+    var pit = madara.PageIter.init(html[0..n]);
+    while (pit.next()) |raw| {
+        if (count >= urls.len) break;
+        var pbuf: [700]u8 = undefined;
+        const abs = madara.resolveUrl(base, raw, &pbuf);
+        if (abs.len == 0 or abs.len >= urls[count].len) continue;
+        @memcpy(urls[count][0..abs.len], abs);
+        lens[count] = abs.len;
+        count += 1;
+    }
+    return count;
+}
+
 /// A MangaThemesia series' chapter list alone (the Reading shelf's refresh).
 pub fn fetchThemesiaList(detail_url: []const u8, list: *chapter_list.Builder) bool {
     if (!std.mem.startsWith(u8, detail_url, "http")) return false;

@@ -1600,6 +1600,14 @@ pub fn setOmdbKey(key: []const u8) void {
     app.omdb_api_key_is_default = false;
 }
 
+/// Copy a user-supplied ComicVine key into app state (empty clears it).
+pub fn setComicVineKey(key: []const u8) void {
+    const len = @min(key.len, app.comicvine_api_key.len);
+    @memcpy(app.comicvine_api_key[0..len], key[0..len]);
+    @memset(app.comicvine_api_key[len..], 0);
+    app.comicvine_api_key_len = len;
+}
+
 /// Copy a user-supplied TheTVDB key into app state.
 pub fn setTvdbKey(key: []const u8) void {
     const trimmed = std.mem.trim(u8, key, " \t\r\n");

@@ -56,8 +56,10 @@ pub fn ensure(name: []const u8, manga: bool) void {
     const gen = generation;
     mutex.unlock();
     var job: Job = .{ .gen = gen, .manga = manga };
-    @memcpy(job.name[0..name.len], name);
-    job.name_len = name.len;
+    // Asked without the tags a source adds ("[Official]", "(Colored)").
+    const asked = pure.lookupName(name, &job.name);
+    if (@intFromPtr(asked.ptr) != @intFromPtr(&job.name)) std.mem.copyForwards(u8, job.name[0..asked.len], asked);
+    job.name_len = asked.len;
     if (key.len <= job.key.len) {
         @memcpy(job.key[0..key.len], key);
         job.key_len = key.len;
