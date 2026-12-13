@@ -647,11 +647,7 @@ pub const MediaPlayer = struct {
     np_art_h: u32 = 0,
     np_art_tex: ?dvui.Texture = null,
     np_art_fetching: bool = false,
-    // FNV-1a of the art URL currently owning np_art_tex/pixels. When a new item
-    // is set while a prior fetch is still in flight, the render path uses this to
-    // free the stale texture and re-fetch the correct art once the worker lands
-    // (same leak-free swap the podcasts cover slots use).
-    np_art_url_hash: u64 = 0,
+    np_art_attempted: bool = false,
 
     /// Allocation-free render snapshot. All fields are mirrors maintained by
     /// mpv property-change events, so callers never synchronously cross into
@@ -698,19 +694,15 @@ pub const MediaPlayer = struct {
     }
 
     /// Set (or clear, with empty args) the now-playing audio metadata + cover
-    /// art. UI-thread only. Copies the strings in (clamped) and releases any
-    /// prior art — but only when no fetch is mid-flight for this slot: freeing
-    /// while a detached poster worker still owns the slot would orphan the slice
-    /// it is about to write. When a fetch IS in flight the strings still update
-    /// and the render path's url-hash guard swaps to the new art once that worker
-    /// lands, so nothing leaks and the wrong art never sticks.
+    /// art. UI-thread only. Keep the current texture across metadata updates.
     pub fn setNowPlaying(self: *MediaPlayer, art_url: []const u8, title: []const u8, subtitle: []const u8) void {
-        if (!self.np_art_fetching) {
+        const ulen = @min(art_url.len, self.np_art_url.len);
+        if (!std.mem.eql(u8, self.np_art_url[0..self.np_art_url_len], art_url[0..ulen])) {
             @import("../core/poster.zig").deinitPoster(&self.np_art_pixels, &self.np_art_tex);
+            self.np_art_attempted = false;
             self.np_art_w = 0;
             self.np_art_h = 0;
         }
-        const ulen = @min(art_url.len, self.np_art_url.len);
         @memcpy(self.np_art_url[0..ulen], art_url[0..ulen]);
         self.np_art_url_len = ulen;
         const tlen = @min(title.len, self.np_title.len);
@@ -724,23 +716,16 @@ pub const MediaPlayer = struct {
     /// Advance the now-playing cover-art fetch/upload state machine one frame.
     /// Idempotent and UI-thread only, so every render site that shows the art
     /// (the player pane AND the footer bar) can call it each frame — whichever
-    /// runs first arms the async fetch; the rest just observe. The URL-hash
-    /// guard gives a leak-free swap when the item changes while a prior fetch is
-    /// still in flight (mirrors the podcast cover slots). No-op when no art URL.
+    /// runs first arms the async fetch. A full queue can retry next frame.
     pub fn tickNowPlayingArt(self: *MediaPlayer) void {
         if (self.np_art_url_len == 0) return;
         const poster = @import("../core/poster.zig");
         const art = self.np_art_url[0..self.np_art_url_len];
-        const h = std.hash.Fnv1a_64.hash(art);
-        if (self.np_art_url_hash != h and !self.np_art_fetching) {
-            poster.deinitPoster(&self.np_art_pixels, &self.np_art_tex);
-            self.np_art_w = 0;
-            self.np_art_h = 0;
-            self.np_art_url_hash = h;
-        }
         _ = poster.uploadIfReady(&self.np_art_pixels, self.np_art_w, self.np_art_h, &self.np_art_tex);
-        if (self.np_art_tex == null and !self.np_art_fetching and self.np_art_pixels == null)
+        if (!self.np_art_attempted and self.np_art_tex == null and !self.np_art_fetching and self.np_art_pixels == null) {
             poster.fetchAsync(art, &self.np_art_pixels, &self.np_art_w, &self.np_art_h, &self.np_art_fetching);
+            self.np_art_attempted = self.np_art_fetching;
+        }
     }
 
     /// Torrent playback hands mpv a proxy URL. Use the selected file or the
@@ -1090,7 +1075,7 @@ pub const MediaPlayer = struct {
         self.np_art_h = 0;
         self.np_art_tex = null;
         self.np_art_fetching = false;
-        self.np_art_url_hash = 0;
+        self.np_art_attempted = false;
         @memset(std.mem.asBytes(&self.dialogue_lines), 0);
         @memset(&self.dialogue_line_lens, 0);
         @memset(&self.dialogue_line_ts, 0);

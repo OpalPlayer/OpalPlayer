@@ -1031,6 +1031,7 @@ pub fn appDeinit() void {
     @import("services/browser_privacy.zig").shutdown();
     @import("services/wallpaper_desktop.zig").deinitNative();
     workers.beginShutdownAndDrain(800);
+    @import("core/poster.zig").shutdown();
     @import("services/podcasts.zig").closeEpisodes();
     @import("ui/local_library_ui.zig").deinit();
     @import("services/source_request.zig").deinit();
@@ -1346,6 +1347,7 @@ fn appFrame() !dvui.App.Result {
     // Profile switch: quit normally; appDeinit re-executes into the new profile.
     if (@import("services/profiles.zig").restartRequested()) return .close;
     if (@import("services/updater.zig").restartRequested()) return .close;
+    @import("core/poster.zig").collectPending();
     @import("services/updater.zig").tick();
 
     // A true startup_frame_submitted means the preceding callback returned,

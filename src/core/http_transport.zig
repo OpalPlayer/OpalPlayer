@@ -115,7 +115,7 @@ pub fn fetch(client: *std.http.Client, url: []const u8, buf: []u8, opts: Options
         }
         // Completion wakes immediately; timeout only polls external cancellation.
         done.waitTimeout(client.io, .{ .duration = .{
-            .raw = .fromMilliseconds(5),
+            .raw = .fromMilliseconds(@min(if (opts.cancel_epoch != null) @as(i64, 10) else 50, @max(1, wd.deadline_ms - io.monotonicMilliTimestamp()))),
             .clock = .awake,
         } }) catch |err| switch (err) {
             error.Timeout => {},

@@ -40,7 +40,7 @@ const LogoSlot = struct {
     w: u32 = 0,
     h: u32 = 0,
     fetching: bool = false,
-    failed: bool = false,
+    attempted: bool = false,
     url_hash: u64 = 0,
 };
 var logo_slot: LogoSlot = .{};
@@ -51,18 +51,13 @@ fn logoTexture(ch: *const ipure.IptvChannel) ?dvui.Texture {
     const h = std.hash.Fnv1a_64.hash(logo);
     const slot = &logo_slot;
     if (slot.url_hash != h) {
-        if (slot.fetching) return null; // let the in-flight fetch land first
         poster.deinitPoster(&slot.pixels, &slot.tex);
         slot.* = .{ .url_hash = h };
     }
     _ = poster.uploadIfReady(&slot.pixels, slot.w, slot.h, &slot.tex);
-    if (slot.tex == null and slot.pixels == null and !slot.fetching and !slot.failed) {
+    if (slot.tex == null and slot.pixels == null and !slot.fetching and !slot.attempted) {
         poster.fetchAsync(logo, &slot.pixels, &slot.w, &slot.h, &slot.fetching);
-        // fetchAsync failing to start (or finishing with nothing) must not
-        // retry every frame.
-        if (!slot.fetching) slot.failed = true;
-    } else if (!slot.fetching and slot.tex == null and slot.pixels == null) {
-        slot.failed = true;
+        slot.attempted = slot.fetching;
     }
     return slot.tex;
 }

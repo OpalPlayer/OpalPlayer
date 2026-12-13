@@ -210,7 +210,7 @@ fn cacheSelect(stmt: *db.Stmt, key: i64) ?[]u8 {
     db.bindInt64(stmt, 1, key);
     if (db.step(stmt) == db.c.SQLITE_ROW) {
         if (db.columnBlob(stmt, 0)) |blob| {
-            if (blob.len == 0) return null;
+            if (blob.len == 0 or blob.len > 512 * 1024) return null;
             const copy = c_alloc.alloc(u8, blob.len) catch return null;
             @memcpy(copy, blob);
             return copy;
@@ -322,19 +322,42 @@ pub const PosterRequest = struct {
     fetching_flag: *bool,
 };
 
-/// Fetch a poster image from URL in a background thread.
-/// Sets fetching_flag while working, writes pixels/w/h on success.
-//
-// Legacy callers must keep output fields alive while the worker runs. New
-// callers should stage their outputs and use fetchAsyncPublished's atomic
-// completion handoff, as the catalog does, before reading or recycling them.
+const Pending = @import("poster_pending.zig").Pending;
+var pending: [MAX_CONCURRENT]Pending = @splat(.{});
+
+/// Only the UI thread touches live rows. Retire a row with deinitPoster
+/// before reusing or freeing it. The worker owns only fixed staging storage.
 pub fn fetchAsync(url: []const u8, pixels_out: *?[]u8, w_out: *u32, h_out: *u32, fetching_flag: *bool) void {
-    _ = fetchAsyncPublished(url, pixels_out, w_out, h_out, fetching_flag, null);
+    if (fetching_flag.* or pixels_out.* != null) return;
+    for (&pending) |*job| {
+        if (job.active) continue;
+        if (startFetch(url, &job.pixels, &job.w, &job.h, &job.fetching, &job.done, false)) {
+            job.attach(pixels_out, w_out, h_out, fetching_flag);
+        }
+        return;
+    }
+}
+
+pub fn collectPending() void {
+    for (&pending) |*job| job.collect(c_alloc);
+}
+
+/// Called after the worker barrier. Destinations may already be retired.
+pub fn shutdown() void {
+    for (&pending) |*job| {
+        job.destination = null;
+        job.collect(c_alloc);
+    }
+    memCacheClear();
 }
 
 /// Optional completion handoff for callers that stage images outside live rows.
 /// Output storage must survive until completion is acquired by the caller.
 pub fn fetchAsyncPublished(url: []const u8, pixels_out: *?[]u8, w_out: *u32, h_out: *u32, fetching_flag: *bool, completion: ?*std.atomic.Value(bool)) bool {
+    return startFetch(url, pixels_out, w_out, h_out, fetching_flag, completion, completion != null);
+}
+
+fn startFetch(url: []const u8, pixels_out: *?[]u8, w_out: *u32, h_out: *u32, fetching_flag: *bool, completion: ?*std.atomic.Value(bool), deduplicate: bool) bool {
     if (fetching_flag.*) return false;
     // Bound the URL and copy it by value into the worker args (CLAUDE.md:
     // never pass a slice into a mutable array to a detached thread). Callers
@@ -350,7 +373,7 @@ pub fn fetchAsyncPublished(url: []const u8, pixels_out: *?[]u8, w_out: *u32, h_o
     // of filling the pool with identical HTTP requests. Legacy callers can
     // treat a refusal as permanent, so leave their admission unchanged.
     var slot: ?usize = null;
-    if (completion != null) {
+    if (deduplicate) {
         const key = cacheKey(url);
         artwork_lock.lock();
         slot = artwork_requests.claim(key);
@@ -512,6 +535,7 @@ pub fn uploadIfReady(pixels: *?[]u8, w: u32, h: u32, tex: *?dvui.Texture) bool {
 
 /// Free a poster texture and associated memory.
 pub fn deinitPoster(pixels: *?[]u8, tex: *?dvui.Texture) void {
+    for (&pending) |*job| job.detach(pixels);
     if (tex.*) |t| {
         // textureDestroyLater needs a frame in progress. Shutdown teardown
         // (search.deinitGallery) runs after the last frame, when dvui has no
