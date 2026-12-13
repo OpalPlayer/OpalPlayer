@@ -176,6 +176,7 @@ function renderComicEnd(d){
     ${next ? `<p>${esc(next)}</p>` : ''}${gap ? `<p class="cx-end-gap">${esc(gap)}</p>` : ''}
     ${s && s.chapters ? `<p class="cx-series-stats">${comicSeriesStats(s)}</p>` : ''}
     <div class="cx-end-actions">${d.next_url ? `<button class="play" data-comic-end-next>${s ? 'Read next chapter' : 'Next issue'}</button>` : ''}
+    ${s && s.find_chapter ? `<button class="more" data-comic-end-find>${esc(s.gap_from ? `Find Ch. ${s.find_chapter} on other sources` : 'Find newer chapters on other sources')}</button>` : ''}
     <button class="more" data-comic-end-close>Back to comics</button></div>`;
   end.hidden = false;
   if (end.dataset.signature === html) return;
@@ -184,6 +185,29 @@ function renderComicEnd(d){
   const nextButton = end.querySelector('[data-comic-end-next]');
   if (nextButton) nextButton.onclick = () => openComic(d.next_url);
   end.querySelector('[data-comic-end-close]').onclick = () => closeComic();
+  const find = end.querySelector('[data-comic-end-find]');
+  if (find) find.onclick = () => findComicElsewhere(s.find_chapter);
+}
+
+// Search every source for the series being read (a chapter this one skips,
+// newer chapters, or after a load failed). The host runs the search and
+// opens the chosen series at `chapter`; here the reader gives way to results.
+async function findComicElsewhere(chapter){
+  let d;
+  try { d = await api('/comics/find' + (chapter ? '?chapter=' + encodeURIComponent(chapter) : '')); }
+  catch { $('cx-progress').textContent = 'Could not search other sources. Try again.'; return; }
+  ++comicGeneration;
+  clearInterval(cxPages);
+  $('cx-pages').innerHTML = '';
+  comicPageSlots.clear(); comicSeen.disconnect();
+  $('cx-reader').style.display = 'none';
+  $('cx-results').style.display = '';
+  if ($('cx-shelf')) $('cx-shelf').style.display = '';
+  $('cx-q').value = d.query || '';
+  if ($('cx-source')) $('cx-source').value = 'all';
+  renderComics([], true);
+  $('cx-hint').textContent = d.chapter ? `Choose a source to read Ch. ${d.chapter}: ${d.query}` : `Choose a source for ${d.query}`;
+  pollComics(++comicSearchGeneration);
 }
 
 async function openComic(url, resume = false){

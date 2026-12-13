@@ -367,6 +367,23 @@ test "Browse regression chapter gap between a chapter and the next one read" {
     try std.testing.expectEqual(@as(?Gap, null), gapBetween(5_000, 3_000));
 }
 
+/// The chapter (×1000) to look for on other sources from the end of one:
+/// the first this source skips before its next chapter, else (caught up) the
+/// one after the chapter just read. Null when nothing is missing.
+pub fn findTarget(gap: ?Gap, has_next: bool, current: ?u32) ?u32 {
+    if (gap) |g| return g.from *| 1000;
+    if (has_next) return null;
+    const n = current orelse return null;
+    return (whole(n) +| 1) *| 1000;
+}
+
+test "Browse regression the chapter to find elsewhere from the end of one" {
+    try std.testing.expectEqual(@as(?u32, 6000), findTarget(.{ .from = 6, .to = 8 }, true, 5000));
+    try std.testing.expectEqual(@as(?u32, null), findTarget(null, true, 5000));
+    try std.testing.expectEqual(@as(?u32, 22000), findTarget(null, false, 21500));
+    try std.testing.expectEqual(@as(?u32, null), findTarget(null, false, null));
+}
+
 /// Chapters missing in total (summed over `found`).
 pub fn missingCount(found: []const Gap) u32 {
     var total: u32 = 0;

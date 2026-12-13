@@ -226,6 +226,28 @@ class ChapterNavigation(unittest.TestCase):
         back = self.until('comics/shelf', lambda d: d['items'] and d['items'][0]['finished'])
         self.assertEqual(back['items'][0]['new'], 3)
 
+    def test_find_elsewhere_opens_the_series_at_the_chapter_looked_for(self):
+        series = f'suwayomi:{MANGA}'
+        self.open(series)
+        found = self.api('comics/find?' + urlencode({'chapter': '4'}))
+        self.assertTrue(found['query'])
+        self.assertEqual(found['chapter'], 4)
+        # The reader gives way to a search of every source.
+        self.until('comics', lambda d: d['pages'] == 0 and not d['loading'])
+        # Picking the series from the results opens chapter 4, and the route names it.
+        self.api('comics/load?' + urlencode({'url': series}))
+        picked = self.until('comics', lambda d: d['url'] == series + '#ch=4' and not d['loading'] and d['downloaded'] == d['pages'] > 0)
+        self.assertEqual(picked['title'], 'Chapter 4')
+        self.assertEqual(picked['prev_url'], series + '#ch=3')
+        # Only that pick: the series route opens chapter 1 again after.
+        self.assertEqual(self.open(series)['title'], 'Chapter 1')
+
+    def test_the_end_of_the_newest_chapter_offers_newer_chapters_elsewhere(self):
+        series = f'suwayomi:{MANGA}'
+        self.assertEqual(self.open(series + '#ch=3')['series']['find_chapter'], 3)
+        self.assertEqual(self.open(series + '#ch=4')['series']['find_chapter'], 5)
+        self.assertNotIn('find_chapter', self.open(series)['series'])
+
     def test_a_chapter_the_list_no_longer_has_fetches_the_list_again(self):
         series = f'suwayomi:{MANGA}'
         self.open(series)

@@ -16,6 +16,7 @@ const western = @import("../../services/western_comics.zig");
 const narration = @import("../../services/comic_narration.zig");
 const core = @import("../../services/comics.zig");
 const chapter_list = @import("../../services/comic_chapter_list.zig");
+const chapters_pure = @import("../../services/comic_chapters_pure.zig");
 
 // ══════════════════════════════════════════════════════════
 // Main Pane Content Rendering (full-area comic viewer)
@@ -286,6 +287,11 @@ pub fn renderPaneContent(pane_idx: usize) void {
         var actions = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_x = 0.5 });
         defer actions.deinit();
         if (components.actionButton(@src(), "Back to comics", .secondary, 1)) core.closeComic();
+        // The series may be on another installed source.
+        if (failure != .age_confirmation and failure != .creator_warning and components.actionButton(@src(), "Find on other sources", .primary, 3)) {
+            core.findElsewhere(core.openChapterNumber());
+            return;
+        }
         if (failure == .age_confirmation or failure == .creator_warning) {
             const comic = &state.app.comic;
             var publisher_buf: [512]u8 = undefined;
@@ -554,6 +560,21 @@ fn renderEndOfChapter() void {
         _ = dvui.label(@src(), "{s}", .{stats_buf[0..w.end]}, .{ .font = dvui.themeGet().font_body.withSize(theme.font_size.small), .color_text = .{ .color = theme.colors.text_tertiary }, .gravity_x = 0.5 });
     };
 
+    // Chapters this source skips, or newer than it has: search the others.
+    // Its own row, so narrow windows keep every button whole.
+    if (listed) if (chapters_pure.findTarget(end.gap, end.has_next, core.openChapterNumber())) |wanted| {
+        var find_buf: [64]u8 = undefined;
+        const label = if (end.gap != null)
+            std.fmt.bufPrint(&find_buf, "Find Ch. {d} on other sources", .{wanted / 1000}) catch "Find on other sources"
+        else
+            "Find newer chapters on other sources";
+        var find_row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_x = 0.5, .margin = .{ .y = 6 } });
+        defer find_row.deinit();
+        if (components.actionButton(@src(), label, .secondary, 4)) {
+            core.findElsewhere(wanted);
+            return;
+        }
+    };
     var actions = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_x = 0.5, .margin = .{ .y = 8 } });
     defer actions.deinit();
     if (comic.next_url_len > 0) {

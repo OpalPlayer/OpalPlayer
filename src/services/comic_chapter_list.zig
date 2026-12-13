@@ -104,12 +104,39 @@ pub const Builder = struct {
         }
         const order = chainFor(rows, "") orelse return 0;
         defer alloc.free(order.storage);
+        // "Find elsewhere": the chapter the search was for, when this source has it.
+        const wanted = wanted_active.load(.acquire);
+        if (wanted != 0) for (order.chain) |i| if (rows[i].number == wanted - 1 and !rows[i].locked) return i;
         for (order.chain) |i| if (!rows[i].locked) return i;
         return if (order.chain.len > 0) order.chain[0] else 0;
     }
 };
 
 const Chain = struct { storage: []usize, chain: []usize };
+
+/// The chapter number (+1; 0: none) the load in progress opens when its route
+/// names no chapter: set per load by comics.loadComicIssue, from a "find
+/// elsewhere" search.
+var wanted_active = std.atomic.Value(u32).init(0);
+
+pub fn armWanted(number_plus_one: u32) void {
+    wanted_active.store(number_plus_one, .release);
+}
+
+/// A series route names its first chapter. When a load of one opened another
+/// (a "find elsewhere" chapter, or a locked first chapter), the reader's route
+/// names the chapter open, so resume, marks and next/previous follow it.
+/// Loader thread, before pages are staged, as western.zig does.
+fn nameOpenChapter(series: []const u8, key: []const u8) void {
+    const cm = &state.app.comic;
+    if (!std.mem.eql(u8, cm.url_buf[0..cm.url_len], series)) return;
+    var buf: [512]u8 = undefined;
+    const route = chapters.buildRoute(&buf, series, key) orelse return;
+    if (route.len > cm.url_buf.len) return;
+    @memcpy(cm.url_buf[0..route.len], route);
+    cm.url_len = route.len;
+    @import("comics.zig").armResumeForCurrent();
+}
 
 fn chainFor(rows: []const Row, preferred_group: []const u8) ?Chain {
     const releases = alloc.alloc(chapters.Release, rows.len) catch return null;
@@ -266,6 +293,7 @@ pub fn publish(builder: *Builder, series: []const u8, open: usize) void {
     };
     const reads = readsFor(series, owned);
     noteListing(series, owned, kept_chain);
+    if (kept_chain.len > 0 and kept_chain[0] != open) nameOpenChapter(series, owned[open].keySlice());
 
     mutex.lock();
     defer mutex.unlock();
