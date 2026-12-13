@@ -16,12 +16,22 @@ var pending: ?pure.AudioDevice = null;
 var last_poll: i64 = 0;
 var missing_output: pure.MissingOutput = .{};
 var dropped_audio: pure.DroppedAudio = .{};
+/// The output that connected most recently this session (usually headphones).
+/// If it vanishes while playback follows the system default, the OS reroutes
+/// sound to the speakers, so playback pauses instead.
+var arrived: ?pure.AudioDevice = null;
+var arrived_missing: pure.MissingOutput = .{};
 
-fn pauseAll() void {
+/// Pause every player; true if any of them was playing.
+fn pauseAll() bool {
+    var was_playing = false;
     for (state.app.players.items) |p| {
-        var paused: c_int = 1;
+        var paused: c_int = 0;
+        if (c.mpv.mpv_get_property(p.mpv_ctx, "pause", c.mpv.MPV_FORMAT_FLAG, &paused) >= 0 and paused == 0) was_playing = true;
+        paused = 1;
         _ = c.mpv.mpv_set_property(p.mpv_ctx, "pause", c.mpv.MPV_FORMAT_FLAG, &paused);
     }
+    return was_playing;
 }
 
 /// Does the loaded file have an audio track at all? `track-list` is populated
@@ -104,6 +114,8 @@ pub fn render() void {
         pending = null;
         missing_output = .{};
         dropped_audio = .{};
+        arrived = null;
+        arrived_missing = .{};
         return;
     }
     const timer_id = dvui.Id.extendId(null, @src(), 0);
@@ -129,6 +141,8 @@ pub fn render() void {
                         defer c.mpv.mpv_free(@ptrCast(current));
                         const selected = std.mem.span(current);
                         if (missing_output.update(selected, devices[0..count]) and c.mpv.mpv_set_property_string(p.mpv_ctx, "audio-device", "auto") >= 0) {
+                            // Losing the output must not move sound to the speakers.
+                            const was_playing = pauseAll();
                             // Switching the device is not enough if the open
                             // already failed: the track stays dropped until it
                             // is re-selected.
@@ -152,16 +166,30 @@ pub fn render() void {
                                 state.markConfigDirty();
                             }
                             missing_output = .{};
-                            state.showToast("Audio output disconnected. Switched to automatic output.");
+                            arrived = null;
+                            arrived_missing = .{};
+                            state.showToast(if (was_playing) "Audio output disconnected. Paused." else "Audio output disconnected. Switched to automatic output.");
                         }
                     }
                 } else missing_output = .{};
                 if (pending) |device| {
                     if (!pure.Connections.contains(devices[0..count], device.nameSlice())) pending = null;
                 }
+                // A newly connected output only offers the switch; playback
+                // keeps going where it is until the viewer chooses.
                 if (connections.update(devices[0..count])) |device| {
-                    pauseAll();
                     pending = device;
+                    arrived = device;
+                    arrived_missing = .{};
+                }
+                if (complete) {
+                    if (arrived) |device| {
+                        if (arrived_missing.update(device.nameSlice(), devices[0..count])) {
+                            arrived = null;
+                            arrived_missing = .{};
+                            if (pauseAll()) state.showToast("Audio output disconnected. Paused.");
+                        }
+                    }
                 }
             } else missing_output = .{};
         } else missing_output = .{};
@@ -276,7 +304,7 @@ fn renderPrompt() void {
             });
             if (!std.mem.eql(u8, short_name, device_name)) components.tip(@src(), device_wd, device_name);
             var hint_buf: [96]u8 = undefined;
-            _ = dvui.label(@src(), "{s}", .{fitText(small, "Paused. Switch to listen here.", text_w, &hint_buf)}, .{
+            _ = dvui.label(@src(), "{s}", .{fitText(small, "Switch to listen here.", text_w, &hint_buf)}, .{
                 .font = small,
                 .color_text = @import("color_compat.zig").wrap(theme.colors.text_tertiary),
             });
