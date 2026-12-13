@@ -252,6 +252,29 @@ pub fn renderNetworkTab() void {
         }
     }
 
+    // ── ComicVine key ── (optional, free; About this series for western comics)
+    settingRow("ComicVine API Key", 3390, @src());
+    {
+        var te = dvui.textEntry(@src(), .{ .text = .{ .buffer = &state.app.comicvine_api_key }, .placeholder = "Optional — free key from comicvine.gamespot.com/api", .password_char = "•" }, .{
+            .id_extra = 3391,
+            .expand = .horizontal,
+            .min_size_content = .{ .w = 250, .h = 20 },
+            .color_fill = @import("../color_compat.zig").wrap(theme.colors.bg_elevated),
+            .color_border = @import("../color_compat.zig").wrap(theme.colors.border_subtle),
+            .color_text = @import("../color_compat.zig").wrap(theme.colors.text_primary),
+            .border = dvui.Rect.all(1),
+            .corners = theme.dims.rad_sm,
+        });
+        const changed = te.text_changed;
+        te.deinit();
+        state.app.comicvine_api_key_len = std.mem.indexOfScalar(u8, &state.app.comicvine_api_key, 0) orelse state.app.comicvine_api_key.len;
+        if (changed) state.markConfigDirty();
+    }
+    components.bodyText(@src(), if (state.app.comicvine_api_key_len > 0)
+        "About this series uses ComicVine for western comics."
+    else
+        "Add a free ComicVine key to see publisher and issue counts for western comics.", theme.colors.text_secondary);
+
     // ── Reading server (OPDS) — Komga / Kavita / Calibre-Web / LANraragi ──
     // Mirrors the Jellyfin connection surface: catalog URL + Basic-auth creds +
     // a Test Connection button (opds.connect fetches the root feed).

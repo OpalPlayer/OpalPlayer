@@ -80,6 +80,7 @@ class Fixture(BaseHTTPRequestHandler):
         elif len(tail) == 2 and tail[0] == 'chapter':
             body, kind = json.dumps({'index': int(tail[1]), 'pageCount': 3}, separators=(',', ':')).encode(), 'application/json'
         elif len(tail) == 4 and tail[0] == 'chapter' and tail[2] == 'page':
+            self.server.page_requests[tail[1]] = self.server.page_requests.get(tail[1], 0) + 1
             body, kind = PIXELS, 'image/png'
         else:
             self.send_error(404)
@@ -98,6 +99,7 @@ class ChapterNavigation(unittest.TestCase):
         # Per test, so one can add a chapter as a source would.
         self.fixture.chapters = [dict(c) for c in CHAPTERS]
         self.fixture.anilist_requests = 0
+        self.fixture.page_requests = {}
         threading.Thread(target=self.fixture.serve_forever, daemon=True).start()
         self.addCleanup(self.fixture.server_close)
         self.addCleanup(self.fixture.shutdown)
@@ -295,6 +297,17 @@ class ChapterNavigation(unittest.TestCase):
         self.open(series + '#ch=2')
         self.assertEqual(self.api('comics/info')['status'], 'found')
         self.assertEqual(self.fixture.anilist_requests, 1)
+
+    def test_the_next_chapter_is_downloaded_while_this_one_is_read(self):
+        series = f'suwayomi:{MANGA}'
+        self.open(series)
+        # Chapter 1 is complete: chapter 2's three pages arrive in the background.
+        self.until('comics', lambda d: d['next_ready'] == 3)
+        self.assertEqual(self.fixture.page_requests.get('2'), 3)
+        # Opening it uses them: no page of chapter 2 is fetched again.
+        second = self.open(series + '#ch=2')
+        self.assertEqual(second['downloaded'], 3)
+        self.assertEqual(self.fixture.page_requests.get('2'), 3)
 
     def test_a_chapter_the_list_no_longer_has_fetches_the_list_again(self):
         series = f'suwayomi:{MANGA}'

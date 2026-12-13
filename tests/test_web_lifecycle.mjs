@@ -677,6 +677,14 @@ test('comic chapter end offers the skipped or newer chapter on other sources', (
   assert.doesNotMatch(f.$('cx-end').innerHTML, /data-comic-end-find/);
 });
 
+test('comic About panel names ComicVine issues and the publisher', () => {
+  const f = fixture('media.js');
+  f.run(`globalThis.aboutPanel = document.createElement('section')`);
+  f.run(`renderComicAbout(aboutPanel, {status:'found', provider:'ComicVine', unit:'issues', title:'Saga', year:2012, chapters:66, publisher:'Image', synopsis:'Lovers on the run.', related:[], recommended:[]})`);
+  assert.match(f.run('aboutPanel.innerHTML'), /2012 · 66 issues · Image/);
+  assert.doesNotMatch(f.run('aboutPanel.innerHTML'), /AniList/);
+});
+
 test('comic About panel shows AniList facts, coverage and related titles', () => {
   const f = fixture('media.js');
   f.run(`globalThis.aboutPanel = document.createElement('section')`);
@@ -687,7 +695,7 @@ test('comic About panel shows AniList facts, coverage and related titles', () =>
   assert.match(html, /Adaptation \(anime\): Beck/);
   assert.match(html, /data-about-recommended="0">Solanin/);
   f.run(`renderComicAbout(aboutPanel, {status:'not_found'})`);
-  assert.match(f.run('aboutPanel.textContent'), /no series by this name/);
+  assert.match(f.run('aboutPanel.textContent'), /No series by this name/);
 });
 
 test('radio responses cannot overwrite a newer search generation', async () => {

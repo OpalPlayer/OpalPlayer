@@ -169,6 +169,7 @@ fn saveChecked() !void {
     setSecretKey("omdb_api_key", if (state.app.omdb_api_key_is_default) "" else state.app.omdb_api_key[0..state.app.omdb_api_key_len]);
     setSecretKey("subdl_api_key", state.app.subdl_api_key[0..state.app.subdl_api_key_len]);
     setSecretKey("tvdb_api_key", state.app.tvdb_api_key[0..state.app.tvdb_api_key_len]);
+    setSecretKey("comicvine_api_key", state.app.comicvine_api_key[0..state.app.comicvine_api_key_len]);
     setKey("sponsorblock_enabled", if (state.app.sponsorblock_enabled) "1" else "0");
     setKey("anime_skip_enabled", if (state.app.anime_skip_enabled) "1" else "0");
     setKey("anime_skip_intro", if (state.app.anime_skip_intro) "1" else "0");
@@ -881,6 +882,11 @@ fn applyConfig(key: []const u8, val: []const u8) void {
         var restored_len: usize = 0;
         if (val.len > 0 and loadSecretValue(key, val, &state.app.tvdb_api_key, &restored_len) and restored_len > 0) {
             state.app.tvdb_api_key_len = restored_len;
+        }
+    } else if (std.mem.eql(u8, key, "comicvine_api_key")) {
+        var restored_len: usize = 0;
+        if (val.len > 0 and loadSecretValue(key, val, &state.app.comicvine_api_key, &restored_len) and restored_len > 0) {
+            state.app.comicvine_api_key_len = restored_len;
         }
     } else if (std.mem.eql(u8, key, "subdl_api_key")) {
         var restored_len: usize = 0;

@@ -1274,6 +1274,68 @@ test "comic catalog JSON accommodates all 120 maximally escaped rows" {
 
 /// A valid small comic image need not exceed an arbitrary 100-byte threshold.
 /// The bounded downstream decoder validates complete format/dimensions before GPU allocation.
+/// Page images fetched at once, from the reader's download pool.
+pub const PAGE_WORKERS = 6;
+
+/// Page image requests per second to `url`'s host, or null for no limit: a
+/// Suwayomi or library server on this computer or the local network serves
+/// its own cache; MangaDex's image network is built for parallel reads;
+/// other sites get a polite cap. Metadata requests keep their own 2/s.
+pub fn pageRate(url: []const u8) ?f64 {
+    var host_buf: [64]u8 = undefined;
+    const host = pageHost(url, &host_buf) orelse return 6.0;
+    if (localHost(host)) return null;
+    if (std.mem.endsWith(u8, host, ".mangadex.network") or std.mem.eql(u8, host, "uploads.mangadex.org")) return 8.0;
+    return 6.0;
+}
+
+fn localHost(host: []const u8) bool {
+    if (std.mem.eql(u8, host, "localhost") or std.mem.endsWith(u8, host, ".local") or std.mem.eql(u8, host, "[::1]")) return true;
+    if (std.mem.startsWith(u8, host, "127.") or std.mem.startsWith(u8, host, "10.") or std.mem.startsWith(u8, host, "192.168.")) return true;
+    if (std.mem.startsWith(u8, host, "172.")) {
+        // 172.16.0.0/12
+        const rest = host[4..];
+        const dot = std.mem.indexOfScalar(u8, rest, '.') orelse return false;
+        const second = std.fmt.parseInt(u8, rest[0..dot], 10) catch return false;
+        return second >= 16 and second <= 31;
+    }
+    return false;
+}
+
+/// The page-request bucket for `url`'s host, apart from its metadata bucket.
+pub fn pageRateKey(url: []const u8, out: []u8) ?[]const u8 {
+    var host_buf: [64]u8 = undefined;
+    const host = pageHost(url, &host_buf) orelse return null;
+    return std.fmt.bufPrint(out, "pg:{s}", .{host[0..@min(host.len, 28)]}) catch null;
+}
+
+/// `url`'s host, lower-case, without a port or "www.".
+fn pageHost(url: []const u8, out: *[64]u8) ?[]const u8 {
+    var rest = url;
+    if (std.mem.indexOf(u8, rest, "://")) |i| rest = rest[i + 3 ..];
+    var host = rest[0 .. std.mem.indexOfAny(u8, rest, "/?#") orelse rest.len];
+    if (std.mem.lastIndexOfScalar(u8, host, '@')) |at| host = host[at + 1 ..];
+    if (host.len > 0 and host[0] == '[') {
+        host = host[0 .. (std.mem.indexOfScalar(u8, host, ']') orelse return null) + 1];
+    } else if (std.mem.indexOfScalar(u8, host, ':')) |colon| host = host[0..colon];
+    if (host.len >= 4 and std.ascii.eqlIgnoreCase(host[0..4], "www.")) host = host[4..];
+    if (host.len == 0 or host.len > out.len) return null;
+    for (host, 0..) |ch, i| out[i] = std.ascii.toLower(ch);
+    return out[0..host.len];
+}
+
+test "Comic pages: local servers are not throttled, other hosts are, MangaDex's CDN faster" {
+    try std.testing.expect(pageRate("http://127.0.0.1:4567/api/v1/manga/7/chapter/1/page/0") == null);
+    try std.testing.expect(pageRate("http://192.168.1.20:4567/x") == null);
+    try std.testing.expect(pageRate("http://172.20.0.5/x") == null);
+    try std.testing.expect(pageRate("http://nas.local:25600/x") == null);
+    try std.testing.expectEqual(@as(?f64, 6.0), pageRate("http://172.40.0.5/x"));
+    try std.testing.expectEqual(@as(?f64, 8.0), pageRate("https://abc.xyz.mangadex.network:443/data/h/1.png"));
+    try std.testing.expectEqual(@as(?f64, 6.0), pageRate("https://cdn.example.com/wp-content/p1.jpg"));
+    var key: [40]u8 = undefined;
+    try std.testing.expectEqualStrings("pg:cdn.example.com", pageRateKey("https://cdn.example.com/a.jpg", &key).?);
+}
+
 pub fn acceptsPageBody(bytes: []const u8) bool {
     if (bytes.len >= 33 and std.mem.eql(u8, bytes[0..8], "\x89PNG\r\n\x1a\n")) return true;
     if (bytes.len >= 4 and bytes[0] == 0xff and bytes[1] == 0xd8 and bytes[2] == 0xff) return true;

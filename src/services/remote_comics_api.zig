@@ -204,7 +204,8 @@ pub fn apiComics(stream: std.Io.net.Stream, api_path: []const u8, query: []const
     escJsonWrite(&w, cm.url_buf[0..cm.url_len]);
     w.writeAll("\",\"next_url\":\"") catch return;
     escJsonWrite(&w, cm.next_url[0..@min(cm.next_url_len, cm.next_url.len)]);
-    w.writeAll("\",\"prev_url\":\"") catch return;
+    // Pages of the next chapter already downloaded (comic_prefetch).
+    w.print("\",\"next_ready\":{d},\"prev_url\":\"", .{@import("comic_prefetch.zig").heldPages(cm.next_url[0..@min(cm.next_url_len, cm.next_url.len)])}) catch return;
     escJsonWrite(&w, cm.prev_url[0..@min(cm.prev_url_len, cm.prev_url.len)]);
     const comics_svc = @import("comics.zig");
     if (!reader_loading) if (comics_svc.loadFailure()) |failure| {
@@ -290,7 +291,7 @@ fn sendSeriesInfo(stream: std.Io.net.Stream) void {
         sendJson(stream, "{\"status\":\"none\"}");
         return;
     }
-    comic_info.ensure(name);
+    comic_info.ensure(name, @import("comic_info_pure.zig").mangaRoute(state.app.comic.url_buf[0..state.app.comic.url_len]));
     const a = @import("../core/alloc.zig").allocator;
     const info = a.create(comic_info.Info) catch {
         sendJsonStatus(stream, "500 Internal Server Error", "{\"error\":\"info unavailable\"}");
@@ -315,8 +316,10 @@ fn writeSeriesInfo(w: *std.Io.Writer, status: @import("comic_info.zig").Status, 
     const info_pure = @import("comic_info_pure.zig");
     try w.print("{{\"status\":\"{s}\"", .{@tagName(status)});
     if (status != .found) return w.writeAll("}");
-    try w.writeAll(",\"title\":\"");
+    try w.print(",\"provider\":\"{s}\",\"unit\":\"{s}\",\"title\":\"", .{ info.provider.label(), info.provider.unit() });
     escJsonWrite(w, txt.safeUtf8(info.titleSlice()));
+    try w.writeAll("\",\"publisher\":\"");
+    escJsonWrite(w, txt.safeUtf8(info.publisherSlice()));
     try w.writeAll("\",\"synopsis\":\"");
     escJsonWrite(w, txt.safeUtf8(info.synopsisSlice()));
     try w.writeAll("\",\"genres\":\"");

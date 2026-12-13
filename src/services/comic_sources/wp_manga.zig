@@ -227,6 +227,38 @@ pub fn loadMadaraPages(series_route: []const u8, manga_url: []const u8, requeste
 /// The series page's chapter list into `list`: the inline list, else the
 /// WordPress admin-ajax endpoint (data-id form), else the newer
 /// `{mangaUrl}ajax/chapters` endpoint. Also stages the series title.
+/// A MangaThemesia series' chapter list alone (the Reading shelf's refresh).
+pub fn fetchThemesiaList(detail_url: []const u8, list: *chapter_list.Builder) bool {
+    if (!std.mem.startsWith(u8, detail_url, "http")) return false;
+    var base_buf: [256]u8 = undefined;
+    const base = if (themesiaBase()) |b| blk: {
+        const n = @min(b.len, base_buf.len);
+        @memcpy(base_buf[0..n], b[0..n]);
+        break :blk base_buf[0..n];
+    } else detail_url;
+    const html = alloc.alloc(u8, 512 * 1024) catch return false;
+    defer alloc.free(html);
+    const n = core.fetchMaybeUnblocked(detail_url, html);
+    if (n == 0 or workers.isQuitting()) return false;
+    var it = mt.chapterIter(html[0..n]);
+    while (it.next()) |ch| {
+        var abs_buf: [512]u8 = undefined;
+        const abs = mt.resolveUrl(base, ch.url, &abs_buf);
+        if (abs.len == 0) continue;
+        list.add(.{ .key = chapters.chapterKey(abs), .title = ch.name });
+    }
+    return list.rows.items.len > 0;
+}
+
+/// A Madara series' chapter list alone (the Reading shelf's refresh).
+pub fn fetchMadaraList(manga_url: []const u8, list: *chapter_list.Builder) bool {
+    const base = madaraBase() orelse return false;
+    var base_buf: [256]u8 = undefined;
+    if (base.len > base_buf.len) return false;
+    @memcpy(base_buf[0..base.len], base);
+    return collectMadaraChapters(base_buf[0..base.len], manga_url, list) and list.rows.items.len > 0;
+}
+
 fn collectMadaraChapters(base: []const u8, manga_url: []const u8, list: *chapter_list.Builder) bool {
     // A long-running series lists 1000+ inline chapters: ~750 KB observed,
     // which overflowed 512 KB into a failed fetch.

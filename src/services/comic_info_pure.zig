@@ -1,6 +1,7 @@
-//! What AniList knows about a manga series: the request, and the answer read
-//! into fixed buffers for the reader's "About this series" block. Pure: no
-//! I/O, testable on any target.
+//! What AniList (manga) or ComicVine (western comics, with the user's key)
+//! knows about a series: the requests, and the answers read into fixed
+//! buffers for the reader's "About this series" block. Pure: no I/O,
+//! testable on any target.
 const std = @import("std");
 
 pub const MAX_RELATED = 8;
@@ -23,7 +24,31 @@ pub const Related = struct {
     }
 };
 
+/// Where an About block came from.
+pub const Provider = enum {
+    anilist,
+    comicvine,
+
+    pub fn label(self: Provider) []const u8 {
+        return switch (self) {
+            .anilist => "AniList",
+            .comicvine => "ComicVine",
+        };
+    }
+    /// What the provider counts: manga chapters, comic issues.
+    pub fn unit(self: Provider) []const u8 {
+        return switch (self) {
+            .anilist => "chapters",
+            .comicvine => "issues",
+        };
+    }
+};
+
 pub const Info = struct {
+    provider: Provider = .anilist,
+    /// "DC Comics" (ComicVine).
+    publisher: [64]u8 = undefined,
+    publisher_len: usize = 0,
     title: [256]u8 = undefined,
     title_len: usize = 0,
     synopsis: [2048]u8 = undefined,
@@ -48,6 +73,9 @@ pub const Info = struct {
 
     pub fn titleSlice(self: *const Info) []const u8 {
         return self.title[0..self.title_len];
+    }
+    pub fn publisherSlice(self: *const Info) []const u8 {
+        return self.publisher[0..self.publisher_len];
     }
     pub fn synopsisSlice(self: *const Info) []const u8 {
         return self.synopsis[0..self.synopsis_len];
@@ -329,12 +357,106 @@ pub fn cleanSynopsis(raw: []const u8, out: []u8) usize {
     return n;
 }
 
+/// A series from a manga source (looked up on AniList first); anything else
+/// is looked up on ComicVine first when the user has a key.
+pub fn mangaRoute(route: []const u8) bool {
+    const schemes = [_][]const u8{ "mangadex:", "suwayomi:", "madara:", "themesia:", "heancms:" };
+    for (schemes) |s| if (std.mem.startsWith(u8, route, s)) return true;
+    return std.mem.indexOf(u8, route, "mangadex.org") != null;
+}
+
+/// ComicVine's volume search for `name`. The key is part of the address, so
+/// the caller sends it with reliable_fetch's `secret_url`.
+pub fn buildComicVineUrl(out: []u8, base: []const u8, key: []const u8, name: []const u8) ?[]const u8 {
+    var w = std.Io.Writer.fixed(out);
+    w.print("{s}/search/?api_key={s}&format=json&resources=volume&limit=10" ++
+        "&field_list=name,aliases,start_year,count_of_issues,publisher,deck,description,site_detail_url&query=", .{ base, key }) catch return null;
+    for (name) |ch| {
+        if (std.ascii.isAlphanumeric(ch) or ch == '-' or ch == '_' or ch == '.' or ch == '~') {
+            w.writeByte(ch) catch return null;
+        } else w.print("%{X:0>2}", .{ch}) catch return null;
+    }
+    return out[0..w.end];
+}
+
+/// ComicVine says the key was not accepted (status_code 100).
+pub fn comicVineKeyRejected(json: []const u8) bool {
+    return std.mem.indexOf(u8, json, "\"status_code\":100") != null;
+}
+
+/// Read ComicVine's volume search for `asked`. The volume whose name is the
+/// series asked about wins, the longest-running of equals; false when none
+/// of them is.
+pub fn parseComicVine(allocator: std.mem.Allocator, json: []const u8, asked: []const u8, out: *Info) bool {
+    out.* = .{ .provider = .comicvine };
+    const doc = std.json.parseFromSlice(std.json.Value, allocator, json, .{ .ignore_unknown_fields = true }) catch return false;
+    defer doc.deinit();
+    if (doc.value != .object) return false;
+    var best: ?std.json.ObjectMap = null;
+    var best_rank: i64 = -1;
+    var a_buf: [256]u8 = undefined;
+    const asked_norm = normalized(asked, &a_buf);
+    for (arr(doc.value.object, "results")) |r| {
+        if (r != .object) continue;
+        const name = str(r.object, "name");
+        var b_buf: [256]u8 = undefined;
+        const exact = asked_norm.len > 0 and std.mem.eql(u8, asked_norm, normalized(name, &b_buf));
+        if (!exact and !titleMatches(asked, name)) continue;
+        const issues = int(r.object, "count_of_issues") orelse 0;
+        const rank: i64 = (if (exact) @as(i64, 1) << 40 else 0) + @min(issues, 1 << 30);
+        if (rank > best_rank) {
+            best_rank = rank;
+            best = r.object;
+        }
+    }
+    const v = best orelse return false;
+    out.title_len = copyInto(&out.title, str(v, "name"));
+    const deck = str(v, "deck");
+    out.synopsis_len = cleanSynopsis(if (deck.len > 0) deck else str(v, "description"), &out.synopsis);
+    if (obj(v, "publisher")) |p| out.publisher_len = copyInto(&out.publisher, str(p, "name"));
+    if (int(v, "count_of_issues")) |n| if (n > 0) {
+        out.chapters = @intCast(@min(n, std.math.maxInt(u32)));
+    };
+    const year = std.fmt.parseInt(u16, std.mem.trim(u8, str(v, "start_year"), " "), 10) catch 0;
+    if (year > 0) out.year = year;
+    out.url_len = copyInto(&out.url, str(v, "site_detail_url"));
+    return true;
+}
+
 /// "AniList lists 280 chapters; this source has 250." when a finished
 /// series has more chapters than this source lists. Null otherwise.
 pub fn coverageLine(out: []u8, anilist_chapters: ?u32, finished: bool, source_chapters: usize) ?[]const u8 {
     const total = anilist_chapters orelse return null;
     if (!finished or source_chapters == 0 or source_chapters >= total) return null;
     return std.fmt.bufPrint(out, "AniList lists {d} chapters; this source has {d}.", .{ total, source_chapters }) catch null;
+}
+
+test "Comic info: ComicVine's longest-running volume of the name asked about wins" {
+    const body =
+        \\{"error":"OK","status_code":1,"results":[
+        \\{"name":"Saga of the Swamp Thing","start_year":"1982","count_of_issues":64,"publisher":{"name":"DC Comics"}},
+        \\{"name":"Saga","start_year":"2012","count_of_issues":66,"publisher":{"name":"Image"},"deck":"Star-crossed lovers <i>on the run</i>.","site_detail_url":"https://comicvine.gamespot.com/saga/4050-43494/"},
+        \\{"name":"Saga","start_year":"2009","count_of_issues":2,"publisher":{"name":"Other"}}]}
+    ;
+    var info: Info = .{};
+    try std.testing.expect(parseComicVine(std.testing.allocator, body, "Saga", &info));
+    try std.testing.expectEqual(Provider.comicvine, info.provider);
+    try std.testing.expectEqualStrings("Saga", info.titleSlice());
+    try std.testing.expectEqualStrings("Image", info.publisherSlice());
+    try std.testing.expectEqualStrings("Star-crossed lovers on the run.", info.synopsisSlice());
+    try std.testing.expectEqual(@as(?u32, 66), info.chapters);
+    try std.testing.expectEqual(@as(?u16, 2012), info.year);
+    try std.testing.expect(!parseComicVine(std.testing.allocator, body, "Watchmen", &info));
+    try std.testing.expect(comicVineKeyRejected("{\"error\":\"Invalid API Key\",\"status_code\":100}"));
+}
+
+test "Comic info: the ComicVine address escapes the name, and manga routes go to AniList" {
+    var buf: [512]u8 = undefined;
+    const url = buildComicVineUrl(&buf, "https://comicvine.gamespot.com/api", "k", "Batman & Robin").?;
+    try std.testing.expect(std.mem.endsWith(u8, url, "&query=Batman%20%26%20Robin"));
+    try std.testing.expect(mangaRoute("suwayomi:7#ch=2"));
+    try std.testing.expect(mangaRoute("madara:https://x.test/manga/s/"));
+    try std.testing.expect(!mangaRoute("https://readallcomics.com/category/batman/"));
 }
 
 test "Comic info: the request carries the name and the adult filter" {

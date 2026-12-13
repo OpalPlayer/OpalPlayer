@@ -897,6 +897,9 @@ pub const AppState = struct {
     // see config.zig. Downloads arrive as ZIP archives (extracted in-process).
     subdl_api_key: [128]u8 = std.mem.zeroes([128]u8),
     subdl_api_key_len: usize = 0,
+    /// ComicVine (comicvine.gamespot.com/api): About this series for western comics.
+    comicvine_api_key: [64]u8 = std.mem.zeroes([64]u8),
+    comicvine_api_key_len: usize = 0,
     // ── TheTVDB v4 (anime / obscure-show fallback) ──
     // User-supplied key only; nothing is shipped. Empty -> services/tvdb.zig is
     // fully inert. Persisted as a secret like the other keys (config.zig);
