@@ -234,6 +234,40 @@ pub fn positionLabel(out: []u8, current: usize, count: usize, downloaded: usize,
     return std.fmt.bufPrint(out, "{d}/{d} · {d} loaded", .{ page, count, downloaded }) catch "";
 }
 
+/// The toolbar's place in a series: "Ch. 3/95 · 4/20". Just the page label
+/// when the open chapter has no place in a reading chain.
+pub fn chapterPositionLabel(out: []u8, position: ?usize, total: usize, page_label: []const u8) []const u8 {
+    const p = position orelse return page_label;
+    if (total == 0) return page_label;
+    if (page_label.len == 0) return std.fmt.bufPrint(out, "Ch. {d}/{d}", .{ p, total }) catch page_label;
+    return std.fmt.bufPrint(out, "Ch. {d}/{d} · {s}", .{ p, total, page_label }) catch page_label;
+}
+
+test "Reader toolbar shows the chapter's place in the series before the page" {
+    var buf: [64]u8 = undefined;
+    try std.testing.expectEqualStrings("Ch. 3/95 · 4/20", chapterPositionLabel(&buf, 3, 95, "4/20"));
+    try std.testing.expectEqualStrings("4/20", chapterPositionLabel(&buf, null, 95, "4/20"));
+    try std.testing.expectEqualStrings("Ch. 1/2", chapterPositionLabel(&buf, 1, 2, ""));
+}
+
+/// At the last page (or the spread holding it), the reader shows the end of
+/// the chapter and a page turn forward goes on to the next chapter.
+pub fn atChapterEnd(mode: Mode, current: usize, count: usize) bool {
+    if (count == 0) return false;
+    if (mode == .spread) {
+        const s = spreadAt(current, count);
+        return (s.second orelse s.first) + 1 >= count;
+    }
+    return current + 1 >= count;
+}
+
+test "Reader knows when the last page (or the spread holding it) is open" {
+    try std.testing.expect(!atChapterEnd(.single_page, 3, 10));
+    try std.testing.expect(atChapterEnd(.single_page, 9, 10));
+    try std.testing.expect(atChapterEnd(.scroll, 9, 10));
+    try std.testing.expect(!atChapterEnd(.scroll, 0, 0));
+}
+
 /// Re-request the pages a download pass could not fetch, but only when the
 /// source answered for at least one page. A source that is down outright
 /// should report its pages missing now, not after a second round of timeouts.

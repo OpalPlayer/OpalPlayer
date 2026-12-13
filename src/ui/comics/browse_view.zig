@@ -411,6 +411,9 @@ fn renderCoverCard(idx: usize, cw: f32) void {
         core.stageReaderCover(identity.cover[0..identity.cover_len]);
 
         const issue = if (core.browser_lookup) |lookup| (if (lookup.generation == core.search_gen.load(.acquire) and comic_handoff.matches(&lookup.target, t)) lookup.target.issue else null) else null;
-        core.loadComicIssue(identity.url[0..identity.url_len], issue);
+        // A series read before opens where the reading stopped.
+        var continue_buf: [512]u8 = undefined;
+        const route = if (issue == null) core.cardRoute(identity.url[0..identity.url_len], &continue_buf) else identity.url[0..identity.url_len];
+        core.loadComicIssue(route, issue);
     }
 }

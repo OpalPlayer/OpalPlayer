@@ -177,6 +177,30 @@ class ChapterNavigation(unittest.TestCase):
         self.assertEqual([c['read'] for c in again['chapters']], ['finished', 'started', '', ''])
         self.assertEqual(again['series']['continue_url'], series + '#ch=2')
 
+    def test_chapter_end_names_the_next_chapter_and_a_series_card_continues(self):
+        series = f'suwayomi:{MANGA}'
+        first = self.open(series)
+        self.assertEqual((first['series']['chapter_title'], first['series']['next_title']), ('Chapter 1', 'Chapter 2'))
+        self.assertNotIn('gap_from', first['series'])
+        # Chapter 3 is not on this source: the end of 2.5 says so before 4.
+        extra = self.open(series + '#ch=3')
+        self.assertEqual(extra['series']['next_title'], 'Chapter 4')
+        self.assertEqual((extra['series']['gap_from'], extra['series']['gap_to']), (3, 3))
+        latest = self.open(series + '#ch=4')
+        self.assertEqual(latest['series']['next_title'], '')
+
+        # A series card (continue=1) opens the chapter read last, at its page.
+        self.open(series + '#ch=2')
+        self.assertEqual(self.get('comics/progress?' + urlencode({'page': 1, 'url': series + '#ch=2'})).status, 200)
+        self.until('comics', lambda d: d['chapters'] and d['chapters'][1]['read'] == 'started')
+        self.api('comics/close')
+        self.until('comics', lambda d: d['pages'] == 0 and not d['loading'])
+        self.api('comics/load?' + urlencode({'url': series, 'continue': '1'}))
+        resumed = self.until('comics', lambda d: d['url'] == series + '#ch=2' and not d['loading'] and d['downloaded'] == d['pages'] > 0)
+        self.assertEqual(resumed['current'], 1)
+        # Without continue=1 the series route still opens chapter 1.
+        self.assertEqual(self.open(series)['title'], 'Chapter 1')
+
     def test_a_chapter_the_list_no_longer_has_fetches_the_list_again(self):
         series = f'suwayomi:{MANGA}'
         self.open(series)

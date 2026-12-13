@@ -434,6 +434,8 @@ fn saveResume(page: usize) void {
             .cover = reader_cover[0..reader_cover_len],
             .page = page,
             .pages = total,
+            .route = state.app.comic.url_buf[0..state.app.comic.url_len],
+            .number = open_chapter.number,
         });
         chapter_list.markOpen(page, total);
     }
@@ -547,6 +549,16 @@ fn sameSeriesAsOpen(url: []const u8) bool {
     const b = chapters.splitRoute(open);
     if (a.chapter != null or b.chapter != null) return std.mem.eql(u8, a.series, b.series);
     return false;
+}
+
+/// What a series card opens: the chapter read last when the series has been
+/// read before (at its saved page; a finished chapter opens on its end card,
+/// which offers the next one), else the card's own route (chapter 1).
+pub fn cardRoute(url: []const u8, out: []u8) []const u8 {
+    if (chapters.splitRoute(url).chapter != null) return url;
+    const last = comic_library.lastRoute(url, out) orelse return url;
+    // Only a chapter of this same series; anything else opens the card.
+    return if (std.mem.eql(u8, chapters.splitRoute(last).series, url)) last else url;
 }
 
 /// Kick off a background thread to fetch and parse a comic issue page.
@@ -1872,6 +1884,22 @@ pub fn readerChapterCount(is_western: bool) usize {
     }
     const url = state.app.comic.url_buf[0..state.app.comic.url_len];
     return if (chapter_list.covers(url)) chapter_list.displayCount() else 0;
+}
+
+/// Totals of the series the open chapter belongs to; null when the open comic
+/// has no series chapter list (a single issue, a western reader).
+pub fn openSeriesSummary() ?chapter_list.Summary {
+    const url = state.app.comic.url_buf[0..state.app.comic.url_len];
+    if (!chapter_list.covers(url)) return null;
+    return chapter_list.summary();
+}
+
+/// The end of the open chapter: its name, the next chapter's, and the
+/// chapters the source skips before it. False without a series list.
+pub fn openEndOfChapter(out: *chapter_list.EndOfChapter) bool {
+    const url = state.app.comic.url_buf[0..state.app.comic.url_len];
+    if (!chapter_list.covers(url)) return false;
+    return chapter_list.endOfChapter(url, out);
 }
 
 /// Series totals for the open chapter list, and the chapter to continue with.

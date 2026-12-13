@@ -286,7 +286,7 @@ def _web_js():
     """The ordered browser bundle as served by web/index.html."""
     names = (
         "core.js", "now-playing.js", "search.js", "catalog.js", "playback.js", "integrations.js", "access.js",
-        "source-management.js", "media.js", "drama-vndb.js", "source-details.js", "discovery.js", "boot.js",
+        "source-management.js", "media.js", "comics.js", "drama-vndb.js", "source-details.js", "discovery.js", "boot.js",
     )
     return "\n".join(_src(f"web/js/{name}") for name in names)
 

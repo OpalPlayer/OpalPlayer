@@ -535,6 +535,10 @@ button:disabled{cursor:not-allowed}
 .cx-view-controls button[aria-pressed="true"]{background:var(--accent);color:var(--on-accent)}
 .cx-page-error{min-height:160px;cursor:pointer;background:var(--bg-surface);padding:16px;object-fit:contain}
 #cx-reader,#nv-text{margin-bottom:32px}
+.cx-series-stats{color:var(--text-3);font-size:var(--fs-small)}
+.cx-end{max-width:560px;margin:16px auto;padding:16px 20px;text-align:center;background:var(--bg-elevated);border:1px solid var(--border);border-radius:var(--rad-lg)}
+.cx-end h3{margin:0 0 6px}.cx-end p{margin:4px 0;color:var(--text-2)}.cx-end .cx-end-gap{color:var(--warning)}
+.cx-end-actions{display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:10px}
 .tor{background:var(--bg-surface);border:1px solid var(--border);border-radius:var(--rad);
   padding:10px 12px;margin-bottom:6px}
 .tor .n{font-size:13px;word-break:break-word}

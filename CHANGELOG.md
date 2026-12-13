@@ -12,6 +12,9 @@ match the tag exactly.
 
 ## Unreleased
 
+- **The end of a chapter shows what comes next.** On the last page the reader names the chapter you finished and the next one, warns when this source skips chapters before it ("Chapters 6–8 are not on this source."), and offers Read next chapter, All chapters and Back to comics. Paging on from the last page opens the next chapter. When there is no next chapter it says you are caught up. The web reader shows the same card.
+- **A comic you have read opens where you stopped.** Opening a series from its card goes to the chapter you read last, at its page, on the desktop and in the web reader.
+- **The reader toolbar shows the chapter's place in the series** ("Ch. 3/95 · 4/20") next to the page.
 - **Comics remember what you have read.** Each chapter you read past its first page is saved, and a chapter read to its last page counts as read. The chapter list marks them ("Ch. 6 · Read", "Ch. 7 · 12/40"), and a copy of a chapter from another translation group counts too. The web reader's chapter list gets the same marks, the series' read and missing chapter counts, and the chapter to continue with.
 - **One Continue row per comic series.** Home's Continue rail follows the chapter you are on instead of adding a row for each chapter.
 - **Long chapters load in full.** A chapter can have up to 400 pages, up from 128, so long-strip webtoon chapters are no longer cut short.

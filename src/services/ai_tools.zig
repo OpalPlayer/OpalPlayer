@@ -1042,7 +1042,7 @@ fn executeComicControl(alloc: std.mem.Allocator, tc: *const ToolCall) ?[]u8 {
         }
         comics.ocrPage(pg);
         state.app.comic.show_ocr_overlay = true;
-        if (pg < 128 and state.app.comic.ocr_done[pg]) {
+        if (pg < state.MAX_COMIC_PAGES and state.app.comic.ocr_done[pg]) {
             const text_len = state.app.comic.ocr_lens[pg];
             if (text_len > 0) {
                 // Speak it via TTS
@@ -1087,7 +1087,7 @@ fn executeComicInfo(alloc: std.mem.Allocator) ?[]u8 {
     off += info.len;
 
     // OCR text if available
-    if (pg < 128 and state.app.comic.ocr_done[pg]) {
+    if (pg < state.MAX_COMIC_PAGES and state.app.comic.ocr_done[pg]) {
         const text_len = state.app.comic.ocr_lens[pg];
         if (text_len > 0) {
             const hdr = "\nPage text: ";

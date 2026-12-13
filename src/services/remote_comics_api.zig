@@ -26,8 +26,13 @@ pub fn apiComics(stream: std.Io.net.Stream, api_path: []const u8, query: []const
                 return;
             }
             const comics_svc = @import("comics.zig");
+            // `continue=1` (a series card): open the chapter read last, as a
+            // desktop card does. Without it the route opens as given.
+            var continue_buf: [512]u8 = undefined;
+            const wants_continue = std.mem.eql(u8, getQueryParam(query, "continue") orelse "", "1");
+            const route = if (wants_continue) comics_svc.cardRoute(comic_url, &continue_buf) else comic_url;
             // Defer to the UI thread: loadComic frees textures via dvui (UI-only).
-            comics_svc.requestLoad(comic_url);
+            comics_svc.requestLoad(route);
         }
         sendJson(stream, "{\"ok\":true,\"action\":\"load_comic\"}");
         return;
@@ -190,7 +195,19 @@ pub fn apiComics(stream: std.Io.net.Stream, api_path: []const u8, query: []const
         if (progress.summary.position) |p| w.print(",\"position\":{d}", .{p}) catch return;
         w.writeAll(",\"continue_url\":\"") catch return;
         escJsonWrite(&w, progress.continue_route[0..progress.continue_len]);
-        w.writeAll("\"}") catch return;
+        w.writeAll("\"") catch return;
+        // The end of the open chapter: the next chapter's name and the
+        // chapters this source skips before it.
+        var end: @import("comic_chapter_list.zig").EndOfChapter = .{};
+        if (comics_svc.openEndOfChapter(&end)) {
+            w.writeAll(",\"chapter_title\":\"") catch return;
+            escJsonWrite(&w, txt.safeUtf8(end.titleSlice()));
+            w.writeAll("\",\"next_title\":\"") catch return;
+            escJsonWrite(&w, txt.safeUtf8(end.nextTitleSlice()));
+            w.writeAll("\"") catch return;
+            if (end.gap) |gap| w.print(",\"gap_from\":{d},\"gap_to\":{d}", .{ gap.from, gap.to }) catch return;
+        }
+        w.writeAll("}") catch return;
     }
     w.writeAll(",\"ready_pages\":[") catch return;
     var ready_count: usize = 0;

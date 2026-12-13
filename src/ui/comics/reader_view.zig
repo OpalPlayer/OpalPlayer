@@ -15,6 +15,7 @@ const reader_pure = @import("../../services/reader_pure.zig");
 const western = @import("../../services/western_comics.zig");
 const narration = @import("../../services/comic_narration.zig");
 const core = @import("../../services/comics.zig");
+const chapter_list = @import("../../services/comic_chapter_list.zig");
 
 // ══════════════════════════════════════════════════════════
 // Main Pane Content Rendering (full-area comic viewer)
@@ -90,7 +91,6 @@ test "Native Browse comic reader toolbar stays on one row and keeps navigation r
     @memcpy(comic.url_buf[0..route.len], route);
     comic.url_len = route.len;
     // The series' chapter list, as the MangaDex loader publishes it.
-    const chapter_list = @import("../../services/comic_chapter_list.zig");
     var list: chapter_list.Builder = .{};
     list.add(.{ .key = "c1", .title = "Ch. 1", .number = "1" });
     list.add(.{ .key = "c2", .title = "Ch. 2", .number = "2" });
@@ -161,7 +161,12 @@ pub fn renderReaderToolbar() void {
     var info_buffer: [64]u8 = undefined;
     // The page being read, in scroll mode too (it used to show only how many
     // pages had downloaded, so a long strip gave no sense of place).
-    const info = reader_pure.positionLabel(&info_buffer, comic.current_page, comic.page_count, comic.dl_progress.load(.acquire), !compact);
+    const page_info = reader_pure.positionLabel(&info_buffer, comic.current_page, comic.page_count, comic.dl_progress.load(.acquire), !compact);
+    // The chapter's place in the series, then the page (reader_pure).
+    var series_info_buffer: [96]u8 = undefined;
+    const series = core.openSeriesSummary();
+    // Compact rows keep the page only, so the close button stays on the row.
+    const info = if (series != null and !compact) reader_pure.chapterPositionLabel(&series_info_buffer, series.?.position, series.?.total, page_info) else page_info;
     const saved_view = .{ comic.view_mode, comic.rtl, comic.zoom };
     // Mode, direction and zoom are remembered across restarts (core/config.zig).
     defer if (saved_view[0] != comic.view_mode or saved_view[1] != comic.rtl or saved_view[2] != comic.zoom) state.markConfigDirty();
@@ -339,6 +344,11 @@ pub fn renderPaneContent(pane_idx: usize) void {
     const zoom = reader_pure.clampZoom(state.app.comic.zoom);
 
     if (state.app.comic.view_mode != .scroll) {
+        // Page modes: the end card floats over the bottom of the last page,
+        // so the page and the way on are on screen together.
+        var stack = dvui.overlay(@src(), .{ .expand = .both });
+        defer stack.deinit();
+        defer if (reader_pure.atChapterEnd(state.app.comic.view_mode, state.app.comic.current_page, state.app.comic.page_count)) renderEndOfChapter();
         // Single page / two-page spread. Zoomed pages scroll both ways.
         var sp_scroll = dvui.scrollArea(@src(), .{ .horizontal = .auto }, .{
             .expand = .both,
@@ -418,6 +428,8 @@ pub fn renderPaneContent(pane_idx: usize) void {
 
             renderPageImage(pg, width, 0, .width, 1.0);
         }
+        // The end of the strip says what comes next.
+        if (state.app.comic.page_count > 0) renderEndOfChapter();
         // Scroll bounds are only final after layout is committed.
         const scroll_info = scroll.si;
         scroll.deinit();
@@ -432,7 +444,7 @@ pub fn renderPaneContent(pane_idx: usize) void {
     // ═══════════════════════════════════════════════════════
     if (state.app.comic.show_ocr_overlay) {
         const pg = state.app.comic.current_page;
-        if (pg < 128 and state.app.comic.ocr_done[pg]) {
+        if (pg < state.MAX_COMIC_PAGES and state.app.comic.ocr_done[pg]) {
             const text_len = state.app.comic.ocr_lens[pg];
             var ocr_panel = dvui.box(@src(), .{ .dir = .vertical }, .{
                 .expand = .horizontal,
@@ -471,7 +483,7 @@ pub fn renderPaneContent(pane_idx: usize) void {
                     .color_text = .{ .color = theme.colors.text_secondary },
                 });
             }
-        } else if (pg < 128 and !state.app.comic.ocr_done[pg]) {
+        } else if (pg < state.MAX_COMIC_PAGES and !state.app.comic.ocr_done[pg]) {
             _ = dvui.label(@src(), "Running OCR…", .{}, .{
                 .id_extra = 30002,
                 .color_text = .{ .color = theme.colors.accent },
@@ -492,10 +504,79 @@ pub fn renderPaneContent(pane_idx: usize) void {
     }
 }
 
+/// The end of a chapter: what it was, what comes next (and any chapters this
+/// source skips before it), where it sits in the series, and the way on.
+fn renderEndOfChapter() void {
+    const comic = &state.app.comic;
+    var end: chapter_list.EndOfChapter = .{};
+    const listed = core.openEndOfChapter(&end);
+    var panel = dvui.box(@src(), .{ .dir = .vertical }, .{
+        .gravity_x = 0.5,
+        .gravity_y = 1.0,
+        .background = true,
+        .color_fill = .{ .color = theme.colors.bg_elevated },
+        .color_border = .{ .color = theme.colors.border_subtle },
+        .border = dvui.Rect.all(1),
+        .corners = theme.dims.rad_md,
+        .margin = .{ .x = 8, .y = 12, .w = 8, .h = 12 },
+        .padding = .{ .x = 16, .y = 12, .w = 16, .h = 12 },
+        .min_size_content = .{ .w = 280 },
+    });
+    defer panel.deinit();
+    var line_buf: [256]u8 = undefined;
+    const heading = if (listed and end.title_len > 0)
+        std.fmt.bufPrint(&line_buf, "End of {s}", .{safeUtf8(end.titleSlice())}) catch "End of chapter"
+    else
+        "End of this issue";
+    _ = dvui.label(@src(), "{s}", .{heading}, .{ .font = dvui.themeGet().font_title, .color_text = .{ .color = theme.colors.text_primary }, .gravity_x = 0.5 });
+
+    var detail_buf: [256]u8 = undefined;
+    if (listed and end.has_next) {
+        const next_line = std.fmt.bufPrint(&detail_buf, "Next: {s}", .{safeUtf8(end.nextTitleSlice())}) catch "";
+        _ = dvui.label(@src(), "{s}", .{next_line}, .{ .color_text = .{ .color = theme.colors.text_secondary }, .gravity_x = 0.5 });
+        if (end.gap) |gap| {
+            var gap_buf: [128]u8 = undefined;
+            const gap_line = if (gap.from == gap.to)
+                std.fmt.bufPrint(&gap_buf, "Chapter {d} is not on this source.", .{gap.from}) catch ""
+            else
+                std.fmt.bufPrint(&gap_buf, "Chapters {d}–{d} are not on this source.", .{ gap.from, gap.to }) catch "";
+            _ = dvui.label(@src(), "{s}", .{gap_line}, .{ .color_text = .{ .color = theme.colors.warning }, .gravity_x = 0.5 });
+        }
+    } else if (listed) {
+        _ = dvui.label(@src(), "You're caught up: this is the newest chapter on this source.", .{}, .{ .color_text = .{ .color = theme.colors.text_secondary }, .gravity_x = 0.5 });
+    }
+    if (core.openSeriesSummary()) |s| if (s.total > 0) {
+        var stats_buf: [128]u8 = undefined;
+        var w = std.Io.Writer.fixed(&stats_buf);
+        if (s.position) |p| w.print("Chapter {d} of {d}", .{ p, s.total }) catch {} else w.print("{d} chapters", .{s.total}) catch {};
+        w.print(" · {d} read", .{s.read}) catch {};
+        if (s.missing > 0) w.print(" · {d} missing", .{s.missing}) catch {};
+        _ = dvui.label(@src(), "{s}", .{stats_buf[0..w.end]}, .{ .font = dvui.themeGet().font_body.withSize(theme.font_size.small), .color_text = .{ .color = theme.colors.text_tertiary }, .gravity_x = 0.5 });
+    };
+
+    var actions = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_x = 0.5, .margin = .{ .y = 8 } });
+    defer actions.deinit();
+    if (comic.next_url_len > 0) {
+        if (components.actionButton(@src(), if (listed) "Read next chapter" else "Next issue", .primary, 1)) {
+            core.loadComic(comic.next_url[0..comic.next_url_len]);
+            return;
+        }
+    }
+    if (core.hasChapterList() and components.actionButton(@src(), "All chapters", .secondary, 2)) core.md_chapter_picker = true;
+    if (components.actionButton(@src(), "Back to comics", .secondary, 3)) core.closeComic();
+}
+
 /// Step one page (or spread) in reading order. True when the page changed.
+/// Forward from the last page goes on to the next chapter.
 pub fn turnPage(dir: reader_pure.Direction) bool {
     const cm = &state.app.comic;
-    const target = reader_pure.stepPage(cm.view_mode, cm.current_page, cm.page_count, dir) orelse return false;
+    const target = reader_pure.stepPage(cm.view_mode, cm.current_page, cm.page_count, dir) orelse {
+        if (dir == .next and cm.next_url_len > 0 and reader_pure.atChapterEnd(cm.view_mode, cm.current_page, cm.page_count)) {
+            core.loadComic(cm.next_url[0..cm.next_url_len]);
+            return true;
+        }
+        return false;
+    };
     cm.current_page = target;
     cm.scroll_to_page = true;
     return true;

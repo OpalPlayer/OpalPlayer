@@ -1,4 +1,4 @@
-const CACHE = 'opal-shell-v16';
+const CACHE = 'opal-shell-v17';
 const SHELL = [
   '/',
   '/index.html',
@@ -16,6 +16,7 @@ const SHELL = [
   '/js/source-management.js',
   '/js/browse-loading.js',
   '/js/media.js',
+  '/js/comics.js',
   '/js/drama-vndb.js',
   '/js/source-details.js',
   '/js/discovery.js',

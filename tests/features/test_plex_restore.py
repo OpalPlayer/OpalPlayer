@@ -107,7 +107,7 @@ def test_plex_restored_session_loads_library():
 def test_plex_stable_web_playback():
     svc = _src("src/services/plex.zig")
     remote = _remote_api()
-    web = _src("web/js/media.js")
+    web = (_src("web/js/media.js") + _src("web/js/comics.js"))
     css = _src("web/styles/app.css")
     checks = {
         "server view state parsed": all(field in svc for field in ("viewOffset", "duration", "viewCount")),
@@ -131,7 +131,7 @@ def test_plex_stable_web_playback():
 def test_plex_hierarchy():
     svc = _src("src/services/plex.zig")
     api = _src("src/services/remote_plex_api.zig")
-    web = _src("web/js/media.js")
+    web = (_src("web/js/media.js") + _src("web/js/comics.js"))
     checks = {
         "folder types classified": all(kind in svc for kind in ('"show"', '"season"', '"artist"', '"album"')),
         "children endpoint paginated": "/library/metadata/{s}/children?X-Plex-Container-Start" in svc,
@@ -158,7 +158,7 @@ def test_plex_watched_mutation():
     svc = _src("src/services/plex.zig")
     pure = _src("src/services/plex_pure.zig")
     api = _src("src/services/remote_plex_api.zig")
-    web = _src("web/js/media.js")
+    web = (_src("web/js/media.js") + _src("web/js/comics.js"))
     checks = {
         "documented token-free mutation URL": "watchedMutationUrl" in pure and '"scrobble" else "unscrobble"' in pure,
         "server uses PUT and header auth": ".method = .PUT" in svc and '"X-Plex-Token: {s}"' in svc,
@@ -179,7 +179,7 @@ def test_plex_rating_mutation():
     svc = _src("src/services/plex.zig")
     pure = _src("src/services/plex_pure.zig")
     api = _src("src/services/remote_plex_api.zig")
-    web = _src("web/js/media.js")
+    web = (_src("web/js/media.js") + _src("web/js/comics.js"))
     checks = {
         "server rating parsed": 'm.object.get("userRating")' in svc,
         "bounded token-free URL": "pub fn ratingMutationUrl" in pure and 'identifier=com.plexapp.plugins.library&rating=' in pure,
@@ -200,7 +200,7 @@ def test_plex_favorite_mutation():
     svc = _src("src/services/plex.zig")
     api = _src("src/services/remote_plex_api.zig")
     store = _src("src/services/library_store.zig")
-    web = _src("web/js/media.js")
+    web = (_src("web/js/media.js") + _src("web/js/comics.js"))
     checks = {
         "stable local lookup": "pub fn isFavorite" in store and 'isFavorite("plex"' in svc,
         "unified library persistence": 'setFavorite("plex"' not in svc and '"plex",\n            rating_key,' in svc,
