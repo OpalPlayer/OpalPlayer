@@ -93,6 +93,24 @@ pub fn apiComics(stream: std.Io.net.Stream, api_path: []const u8, query: []const
         sendJson(stream, json_buf[0..w.end]);
         return;
     }
+    if (std.mem.eql(u8, api_path, "/comics/progress")) {
+        // The page a remote reader is on, for the comic it has open (`url`).
+        // The owner loop applies and persists it, so reading in the web UI
+        // resumes where it stopped, the same as reading on the desktop.
+        var decoded: [512]u8 = undefined;
+        const raw = getQueryParam(query, "url") orelse "";
+        const route = urlDecode(raw, &decoded) orelse raw;
+        const page = std.fmt.parseInt(usize, getQueryParam(query, "page") orelse "", 10) catch {
+            sendJsonStatus(stream, "400 Bad Request", "{\"error\":\"page must be a number\"}");
+            return;
+        };
+        if (!@import("comics.zig").requestPage(page, route)) {
+            sendJsonStatus(stream, "409 Conflict", "{\"error\":\"that comic is not the one open\"}");
+            return;
+        }
+        sendJson(stream, "{\"ok\":true,\"action\":\"comic_progress\"}");
+        return;
+    }
     if (std.mem.eql(u8, api_path, "/comics/close")) {
         // closeComic frees dvui textures → UI thread only; requestClose defers.
         @import("comics.zig").requestClose();
@@ -111,7 +129,7 @@ pub fn apiComics(stream: std.Io.net.Stream, api_path: []const u8, query: []const
         if (reader_loading) "true" else "false",
         cm.page_count,
         cm.dl_progress.load(.acquire),
-        cm.current_page,
+        @import("comics.zig").readingPage(),
         if (cm.next_url_len > 0) "true" else "false",
         if (cm.prev_url_len > 0) "true" else "false",
     }) catch return;
@@ -135,9 +153,12 @@ pub fn apiComics(stream: std.Io.net.Stream, api_path: []const u8, query: []const
         }
     };
     w.writeAll("\",\"chapters\":[") catch return;
-    if (@import("comics_pure.zig").mangaIdFromRoute(cm.url_buf[0..@min(cm.url_len, cm.url_buf.len)]) != null and !reader_loading) {
+    // Every source with a chapter list (MangaDex, western issues, Madara,
+    // MangaThemesia, Suwayomi), the same rows as the desktop drawer.
+    if (comics_svc.hasChapterList() and !reader_loading) {
+        const western_reader = @import("western_comics_pure.zig").splitRoute(cm.url_buf[0..@min(cm.url_len, cm.url_buf.len)]) != null;
         var i: usize = 0;
-        while (comics_svc.mangaDexChapterRow(i)) |row| : (i += 1) {
+        while (comics_svc.readerChapterRow(i, western_reader)) |row| : (i += 1) {
             if (i > 0) w.writeAll(",") catch return;
             w.writeAll("{\"title\":\"") catch return;
             escJsonWrite(&w, txt.safeUtf8(row.title()));

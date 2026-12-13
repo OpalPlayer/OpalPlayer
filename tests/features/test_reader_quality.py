@@ -206,3 +206,75 @@ def test_local_cbz_open_routes():
     }
     bad = [k for k, ok in checks.items() if not ok]
     return ("fail", ", ".join(bad)) if bad else ("pass", "drop, CLI and forwarded opens send absolute .cbz paths to loadCbzFile")
+
+
+@test("Comic reader can be left, retried and resumed from every surface", "Reader")
+def test_reader_never_traps_or_forgets():
+    """The reader must have a way out while loading, must not report a page
+    missing after one dropped request, and must keep the reading position on
+    every path that changes it (chapter switch, web reader, headless host)."""
+    comics = _src("src/services/comics.zig")
+    pure = _src("src/services/reader_pure.zig")
+    remote = _src("src/services/remote_comics_api.zig")
+    media = _src("web/js/media.js")
+    config = _src("src/core/config.zig")
+    store = _src("src/services/library_store.zig")
+    issue = comics.split("fn loadComicIssue(", 1)[-1].split("\n}\n", 1)[0]
+    drain = comics.split("pub fn drainPendingLoad(", 1)[-1].split("\n}\n", 1)[0]
+    checks = {
+        # A way out: Escape, mobile Back and a visible Cancel while loading.
+        "escape leaves the reader": "dismissReader()" in _src("src/ui/input.zig"),
+        "mobile back leaves the reader": "dismissReader()" in _src("src/ui/ios_frame.zig"),
+        "a load can be cancelled": "pub fn cancelLoad()" in comics and '"Cancel loading"' in comics,
+        "a pick during a load is queued, not dropped": "queueCardLoad(url)" in issue,
+        "cancel aborts the loader's requests": "load_epoch" in comics.split("fn browseEpoch(", 1)[-1].split("\n}\n", 1)[0],
+        # Pages: one automatic second pass, then a manual retry in place.
+        "second pass is a tested decision": "pub fn retryPassWorthwhile(" in pure and "reader_pure.retryPassWorthwhile(" in comics,
+        "missing page offers retry": '"Retry page"' in comics and "fn retryPage(" in comics,
+        # Position: shown in every mode, flushed on a chapter switch, restored
+        # and saved by the owner loop (so web and headless keep it too).
+        "toolbar shows the page in scroll mode": "pub fn positionLabel(" in pure and "reader_pure.positionLabel(" in comics,
+        "chapter switch flushes the page": issue.find("tickResume(true)") != -1 and issue.find("tickResume(true)") < issue.find("freeComicPages()"),
+        "owner loop keeps the position": "tickReadingPosition()" in drain,
+        "an unrestored page is never saved over": "if (cm.pending_resume_page > 0) return;" in comics,
+        "web reports its page": '"/comics/progress"' in remote and "requestPage(page, route)" in remote
+            and "api('/comics/progress?page='" in media,
+        "web opens on the resume page": "readingPage()" in remote,
+        # Settings and artwork survive.
+        "reader settings persist": all(k in config for k in ('"comic_view_mode"', '"comic_rtl"', '"comic_zoom"'))
+            and "state.markConfigDirty()" in _toolbar(comics),
+        "continue card keeps its cover": "stageReaderCover(" in comics
+            and "excluded.poster!='' THEN excluded.poster ELSE library_items.poster" in store,
+    }
+    bad = [k for k, ok in checks.items() if not ok]
+    return ("fail", ", ".join(bad)) if bad else ("pass", "exit paths, page retry, position on every surface, persisted settings and cover")
+
+
+@test("Comic chapters follow numbers on every source that lists them", "Reader")
+def test_chapter_intelligence_wiring():
+    """Madara, MangaThemesia and Suwayomi used to open only the oldest chapter
+    with no way on. Every listing source now publishes its chapter list; next
+    and previous follow the reading chain (one release per number, extras out
+    of line), and the drawer and the web reader show the same rows."""
+    comics = _src("src/services/comics.zig")
+    pure = _src("src/services/comic_chapters_pure.zig")
+    listing = _src("src/services/comic_chapter_list.zig")
+    wp = _src("src/services/comic_sources/wp_manga.zig")
+    suwa = _src("src/services/comic_sources/suwayomi.zig")
+    remote = _src("src/services/remote_comics_api.zig")
+    build = _src("build.zig")
+    checks = {
+        "chapter rules are pure and tested": all(f"pub fn {fn}(" in pure for fn in ("parseName", "readingChain", "neighbor", "gaps"))
+            and '"comic_chapters_pure"' in build,
+        "themesia lists every chapter": "chapter_list.publish(&list, series_route, open_row)" in wp.split("pub fn loadThemesiaPages(", 1)[-1].split("\n}\n", 1)[0],
+        "madara lists every chapter": "chapter_list.publish(&list, series_route, open_row)" in wp.split("pub fn loadMadaraPages(", 1)[-1].split("\n}\n", 1)[0],
+        "suwayomi lists every chapter": "chapter_list.publish(&list, series_route, open_row)" in suwa,
+        "stepping on reuses the list": wp.count("chapter_list.cached(series_route)") == 2 and "chapter_list.cached(series_route)" in suwa,
+        "chapter routes reach the loaders": "chapters.splitRoute(url)" in comics and "chapter_route.chapter" in comics,
+        "neighbours come from the chain": "chapters.neighbor(" in listing and "chapters.readingChain(" in listing,
+        "drawer and web share rows": "pub fn hasChapterList()" in comics and "comics_svc.hasChapterList()" in remote
+            and "core.hasChapterList()" in comics,
+        "end-to-end fixture exists": os.path.exists(os.path.join(PROJECT_DIR, "tests", "test_comic_chapters_live.py")),
+    }
+    bad = [k for k, ok in checks.items() if not ok]
+    return ("fail", ", ".join(bad)) if bad else ("pass", "listing sources publish chapters; neighbours by number; one list for drawer and web")

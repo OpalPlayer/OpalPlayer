@@ -12,6 +12,12 @@ match the tag exactly.
 
 ## Unreleased
 
+- **Leave a comic at any time.** Escape, and Back on phones, close the reader. A chapter that is slow to load has a Cancel button, and picking another comic while one loads opens the new one instead of being ignored.
+- **Comics remember where you were.** The last page is saved when you switch chapters, and reading in the web UI now saves your place too, including on a server with no desktop window. Reading mode, direction and zoom carry over to the next launch, and comics on Home's Continue rail keep their cover.
+- **Fewer missing pages.** Pages that fail to download are requested a second time, and a page that is still missing has a Retry button. The toolbar shows the page you are on in scroll mode.
+- **Suwayomi sources open with titles.** Choosing an installed extension shows its popular list instead of an empty grid.
+- **Read a manga chapter after chapter.** Madara, MangaThemesia and Suwayomi series used to open only their first chapter. They now have next and previous chapter buttons and the chapter list, like MangaDex. Next and previous follow chapter numbers: an extra such as chapter 21.5 sits in its place, and when several groups translated a chapter you get one copy, from the group you are reading. MangaDex works the same way, and its chapter list now covers the whole series instead of 100 chapters at a time.
+
 ## v0.9.10 — 2026-12-06
 
 - **Pages that build their content with JavaScript.** On Apple silicon Macs, Opal ships a built-in Lightpanda renderer, on by default. When a Standard Ebooks or Wuxia novel listing comes back empty, Opal renders the page and reads it again. Turn it off under Settings → Network.

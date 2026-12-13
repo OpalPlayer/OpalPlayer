@@ -86,8 +86,12 @@ pub fn buildSourceListUrl(out: []u8, base: []const u8) ?[]const u8 {
 }
 
 /// Search one installed source: `<base>/api/v1/source/{sourceId}/search?searchTerm=&pageNum=`.
+/// An empty query browses the source's popular list
+/// (`<base>/api/v1/source/{sourceId}/popular/{pageNum}`, same response shape),
+/// so picking a freshly installed extension shows titles instead of nothing.
 pub fn buildSearchUrl(out: []u8, base: []const u8, source_id: []const u8, query: []const u8, page: u32) ?[]const u8 {
-    if (!isValidBase(base) or !isNumericId(source_id) or query.len == 0) return null;
+    if (!isValidBase(base) or !isNumericId(source_id)) return null;
+    if (query.len == 0) return std.fmt.bufPrint(out, "{s}/api/v1/source/{s}/popular/{d}", .{ trimBase(base), source_id, @max(page, 1) }) catch null;
     var enc: [512]u8 = undefined;
     const n = percentEncode(query, &enc);
     if (n == 0) return null;
@@ -216,25 +220,38 @@ pub fn parseManga(obj: []const u8, id_buf: []u8, title_buf: []u8, thumb_buf: []u
     return .{ .id = id, .title = title_buf[0..tn], .thumb = thumb_buf[0..hn] };
 }
 
-/// From a `/chapters` array, the `index` of the chapter to open first — the
-/// smallest `sourceOrder` (Tachidesk's stable source ordering; sourceOrder 0 is
-/// the earliest chapter). Falls back to the first object's `index`. Returns the
-/// index as text in `out` (for the page URL), or null on an empty/garbage list.
-pub fn firstChapterIndex(chapters_json: []const u8, out: []u8) ?[]const u8 {
-    var best_order: i64 = std.math.maxInt(i64);
-    var best_index: ?i64 = null;
-    var it = MangaIter{ .json = chapters_json }; // reuse the `"id":`-delimited walker
-    while (it.next()) |obj| {
-        const idx = jsonInt(obj, "\"index\":") orelse continue;
-        const order = jsonInt(obj, "\"sourceOrder\":") orelse idx;
-        if (order < best_order) {
-            best_order = order;
-            best_index = idx;
-        }
-    }
-    const bi = best_index orelse return null;
-    if (bi < 0) return null;
-    return std.fmt.bufPrint(out, "{d}", .{bi}) catch null;
+/// One chapter of a `/chapters` array, for the shared chapter list.
+pub const Chapter = struct {
+    /// `index` as text: the chapter's identity in page and metadata URLs.
+    index: []const u8,
+    name: []const u8,
+    /// `chapterNumber` as the source sent it ("21.5"); null when the source
+    /// does not know it (Tachiyomi sends -1).
+    number: ?[]const u8,
+    scanlator: []const u8,
+};
+
+/// Raw text of a numeric JSON field (`"key":21.5` → "21.5").
+fn jsonNumberText(scope: []const u8, key: []const u8) ?[]const u8 {
+    const at = std.mem.indexOf(u8, scope, key) orelse return null;
+    var i = at + key.len;
+    while (i < scope.len and scope[i] == ' ') i += 1;
+    var end = i;
+    while (end < scope.len and (std.ascii.isDigit(scope[end]) or scope[end] == '.' or scope[end] == '-')) end += 1;
+    return if (end > i) scope[i..end] else null;
+}
+
+pub fn parseChapter(obj: []const u8, index_buf: []u8, name_buf: []u8, group_buf: []u8) ?Chapter {
+    const idx = jsonInt(obj, "\"index\":") orelse return null;
+    if (idx < 0) return null;
+    const index = std.fmt.bufPrint(index_buf, "{d}", .{idx}) catch return null;
+    const name = name_buf[0..jsonStr(obj, "\"name\":\"", name_buf)];
+    const group = group_buf[0..jsonStr(obj, "\"scanlator\":\"", group_buf)];
+    var number = jsonNumberText(obj, "\"chapterNumber\":");
+    if (number) |n| if (n.len == 0 or n[0] == '-') {
+        number = null;
+    };
+    return .{ .index = index, .name = name, .number = number, .scanlator = group };
 }
 
 /// `pageCount` from a chapter metadata object (0 if absent/invalid).
@@ -282,8 +299,18 @@ test "URL builders produce the Tachidesk REST paths (trimming a trailing slash)"
         "http://localhost:4567/api/v1/manga/42/chapter/1/page/0",
         buildPageUrl(&b, "http://localhost:4567", "42", "1", 0).?,
     );
+    // No query = the source's popular list, never an empty grid.
+    try std.testing.expectEqualStrings(
+        "http://localhost:4567/api/v1/source/9999/popular/2",
+        buildSearchUrl(&b, "http://localhost:4567/", "9999", "", 2).?,
+    );
+    try std.testing.expectEqualStrings(
+        "http://localhost:4567/api/v1/source/9999/popular/1",
+        buildSearchUrl(&b, "http://localhost:4567", "9999", "", 0).?,
+    );
     // Path-escape guards.
     try std.testing.expect(buildSearchUrl(&b, "http://x", "1/../2", "q", 1) == null);
+    try std.testing.expect(buildSearchUrl(&b, "http://x", "1/../2", "", 1) == null);
     try std.testing.expect(buildChapterUrl(&b, "http://x", "42", "1?x") == null);
 }
 
@@ -327,15 +354,27 @@ test "parse search mangaList rows" {
     try std.testing.expect(it.next() == null);
 }
 
-test "firstChapterIndex picks the earliest (sourceOrder 0) + pageCount" {
-    const chapters =
-        \\[{"id":300,"index":3,"name":"Ch 3","chapterNumber":3.0,"sourceOrder":2},
-        \\{"id":100,"index":1,"name":"Ch 1","chapterNumber":1.0,"sourceOrder":0},
-        \\{"id":200,"index":2,"name":"Ch 2","chapterNumber":2.0,"sourceOrder":1}]
-    ;
-    var ib: [16]u8 = undefined;
-    try std.testing.expectEqualStrings("1", firstChapterIndex(chapters, &ib).?);
-    try std.testing.expect(firstChapterIndex("[]", &ib) == null);
+test "pageCount reads a chapter's page total" {
     try std.testing.expectEqual(@as(u32, 18), pageCount("{\"id\":100,\"pageCount\":18,\"read\":false}"));
     try std.testing.expectEqual(@as(u32, 0), pageCount("{\"id\":100}"));
+}
+
+test "every listed chapter carries its index, number and group for the chapter list" {
+    const json =
+        \\[{"id":300,"index":3,"name":"Ch. 21.5 Extra","chapterNumber":21.5,"scanlator":"Alpha","sourceOrder":2},
+        \\{"id":100,"index":1,"name":"Oneshot","chapterNumber":-1.0,"sourceOrder":0},
+        \\{"id":200,"index":2,"name":"Ch 2","chapterNumber":2.0,"sourceOrder":1}]
+    ;
+    var it = MangaIter{ .json = json };
+    var index_buf: [16]u8 = undefined;
+    var name_buf: [64]u8 = undefined;
+    var group_buf: [32]u8 = undefined;
+    const first = parseChapter(it.next().?, &index_buf, &name_buf, &group_buf).?;
+    try std.testing.expectEqualStrings("3", first.index);
+    try std.testing.expectEqualStrings("21.5", first.number.?);
+    try std.testing.expectEqualStrings("Alpha", first.scanlator);
+    const second = parseChapter(it.next().?, &index_buf, &name_buf, &group_buf).?;
+    try std.testing.expect(second.number == null);
+    try std.testing.expectEqualStrings("", second.scanlator);
+    try std.testing.expectEqualStrings("Oneshot", second.name);
 }

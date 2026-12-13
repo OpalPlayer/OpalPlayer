@@ -59,7 +59,7 @@ def test_manga_madara_engine():
         problems.append("Source.madara not present in the Source enum")
     if "fetchMadaraPage" not in comics or "parseMadaraResults" not in comics:
         problems.append("comics.zig missing Madara search fetch/parse fns")
-    if not all(token in comics for token in ("sourceActive(src)", "Source.madara", ".madara => fetchMadaraPage(q, wave.page, gen, 0)", "runComicWave(gen, 1)", "runComicWave(gen, next_page)")):
+    if not all(token in comics for token in ("sourceActive(src)", "Source.madara", ".madara => wp_manga_source.fetchMadaraPage(q, wave.page, gen, 0)", "runComicWave(gen, 1)", "runComicWave(gen, next_page)")):
         problems.append("searchWorker has no sourceActive(.madara) branch")
 
     # 5) source_config-gated: inert without a base (exactly like readallcomics).
@@ -72,7 +72,7 @@ def test_manga_madara_engine():
     #    pipeline MangaDex uses (loadMadaraPages stages page_urls → downloadPages).
     if "loadMadaraPages" not in comics:
         problems.append("comics.zig missing loadMadaraPages reader chain")
-    if "mangaUrlFromRoute(url)" not in comics:
+    if "mangaUrlFromRoute(chapter_route.series)" not in comics:
         problems.append("fetchComicThread does not dispatch the madara: route")
     if "state.app.comic.page_urls" not in comics or "downloadPages" not in comics:
         problems.append("Madara pages do not stage into the shared reader pipeline")
