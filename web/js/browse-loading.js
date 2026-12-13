@@ -27,6 +27,13 @@ function showComicLoadFailure(state) {
     link.rel = 'noopener noreferrer';
     link.textContent = 'Open publisher website';
     status.append(' ', link);
+  } else {
+    // The series may be on another installed source (comics.js).
+    const find = document.createElement('button');
+    find.className = 'more';
+    find.textContent = 'Find on other sources';
+    find.onclick = () => findComicElsewhere();
+    status.append(' ', find);
   }
   $('cx-pages').replaceChildren();
   return true;

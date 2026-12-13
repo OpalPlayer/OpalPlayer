@@ -667,6 +667,16 @@ test('comic reading shelf shows new chapters, continues and removes', async () =
   assert.equal(f.$('cx-shelf').hidden, true);
 });
 
+test('comic chapter end offers the skipped or newer chapter on other sources', () => {
+  const f = fixture('media.js');
+  f.run(`renderComicEnd({pages:3, loading:false, next_url:'suwayomi:7#ch=9', series:{chapters:3, read:1, missing:3, position:2, chapter_title:'Ch. 5', next_title:'Ch. 9', gap_from:6, gap_to:8, find_chapter:6}})`);
+  assert.match(f.$('cx-end').innerHTML, /data-comic-end-find>Find Ch\. 6 on other sources/);
+  f.run(`renderComicEnd({pages:3, loading:false, next_url:'', series:{chapters:3, read:3, missing:0, position:3, chapter_title:'Ch. 9', next_title:'', find_chapter:10}})`);
+  assert.match(f.$('cx-end').innerHTML, /data-comic-end-find>Find newer chapters on other sources/);
+  f.run(`renderComicEnd({pages:3, loading:false, next_url:'suwayomi:7#ch=2', series:{chapters:3, read:0, missing:0, position:1, chapter_title:'Ch. 1', next_title:'Ch. 2'}})`);
+  assert.doesNotMatch(f.$('cx-end').innerHTML, /data-comic-end-find/);
+});
+
 test('radio responses cannot overwrite a newer search generation', async () => {
   const f = fixture('media.js', 'discovery.js');
   const first = f.run('loadRadio()');

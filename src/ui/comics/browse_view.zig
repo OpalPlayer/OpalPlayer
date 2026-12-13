@@ -154,7 +154,15 @@ pub fn renderContent() void {
     // ── Cover-grid discovery ──
     if (core.browser_lookup) |lookup| if (lookup.generation == core.search_gen.load(.acquire)) {
         var hint = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
-        _ = dvui.label(@src(), "{s}{s}", .{ if (core.searching()) "Finding in your sources: " else "Choose a source to browse issues: ", lookup.target.title.text() }, .{ .expand = .horizontal, .max_size_content = dvui.Options.MaxSize.width(@max(40, hint.data().contentRect().w - 130)), .color_text = .{ .color = theme.colors.text_secondary }, .padding = dvui.Rect.all(8) });
+        var lead_buf: [96]u8 = undefined;
+        // A "find elsewhere" search carries the chapter it is for.
+        const lead = if (core.found_chapter) |n|
+            (if (core.searching())
+                std.fmt.bufPrint(&lead_buf, "Finding Ch. {d} in your sources: ", .{n / 1000}) catch ""
+            else
+                std.fmt.bufPrint(&lead_buf, "Choose a source to read Ch. {d}: ", .{n / 1000}) catch "")
+        else if (core.searching()) "Finding in your sources: " else "Choose a source to browse issues: ";
+        _ = dvui.label(@src(), "{s}{s}", .{ lead, lookup.target.title.text() }, .{ .expand = .horizontal, .max_size_content = dvui.Options.MaxSize.width(@max(40, hint.data().contentRect().w - 130)), .color_text = .{ .color = theme.colors.text_secondary }, .padding = dvui.Rect.all(8) });
         if (lookup.target.issue != null and components.actionButton(@src(), "Browse series", .secondary, 97801)) core.browser_lookup.?.target.issue = null;
         hint.deinit();
     };

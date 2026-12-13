@@ -116,6 +116,31 @@ pub fn apiComics(stream: std.Io.net.Stream, api_path: []const u8, query: []const
         sendJson(stream, "{\"ok\":true,\"action\":\"comic_progress\"}");
         return;
     }
+    if (std.mem.eql(u8, api_path, "/comics/find")) {
+        // Search every source for the series being read; opening it from the
+        // results goes to `chapter` (default: the chapter open or that failed).
+        const comics_svc = @import("comics.zig");
+        var name_buf: [256]u8 = undefined;
+        const name = comics_svc.openSeriesName(&name_buf);
+        if (name.len == 0) {
+            sendJsonStatus(stream, "409 Conflict", "{\"error\":\"no series is open\"}");
+            return;
+        }
+        const chapter: ?u32 = if (getQueryParam(query, "chapter")) |text|
+            @import("comic_chapters_pure.zig").parseNumber(text)
+        else
+            comics_svc.openChapterNumber();
+        comics_svc.requestFindElsewhere(chapter);
+        var buf: [1024]u8 = undefined;
+        var w = std.Io.Writer.fixed(&buf);
+        w.writeAll("{\"ok\":true,\"action\":\"comic_find\",\"query\":\"") catch return;
+        escJsonWrite(&w, txt.safeUtf8(name));
+        w.writeAll("\"") catch return;
+        if (chapter) |n| w.print(",\"chapter\":{d}", .{n / 1000}) catch return;
+        w.writeAll("}") catch return;
+        sendJson(stream, buf[0..w.end]);
+        return;
+    }
     if (std.mem.eql(u8, api_path, "/comics/shelf")) {
         sendShelf(stream);
         return;
@@ -228,6 +253,9 @@ pub fn apiComics(stream: std.Io.net.Stream, api_path: []const u8, query: []const
             escJsonWrite(&w, txt.safeUtf8(end.nextTitleSlice()));
             w.writeAll("\"") catch return;
             if (end.gap) |gap| w.print(",\"gap_from\":{d},\"gap_to\":{d}", .{ gap.from, gap.to }) catch return;
+            // The chapter to look for on other sources (skipped, or newer).
+            if (@import("comic_chapters_pure.zig").findTarget(end.gap, end.has_next, comics_svc.openChapterNumber())) |wanted|
+                w.print(",\"find_chapter\":{d}", .{wanted / 1000}) catch return;
         }
         w.writeAll("}") catch return;
     }

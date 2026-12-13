@@ -46,8 +46,73 @@ pub var browser_lookup: ?struct { target: comic_handoff.Target, generation: u32,
 pub var read_hint_mutex: @import("../core/sync.zig").Mutex = .{};
 pub var read_hint: struct { generation: u32 = 0, issue: ?f64 = null } = .{};
 
+/// "Find elsewhere": the chapter number (+1; 0: none) the next series opened
+/// goes to, carried from a search of every source for the series being read.
+var wanted_pending = std.atomic.Value(u32).init(0);
+/// A find asked for off the UI thread (the web reader): 0 none, 1 without a
+/// chapter, n + 2 for chapter n. drainPendingLoad runs it.
+var find_request = std.atomic.Value(u32).init(0);
+
+/// The name of the series being read: the one its chapter list remembers,
+/// else the reader header without its chapter part ("Series · Ch. 3").
+pub fn openSeriesName(out: []u8) []const u8 {
+    const cm = &state.app.comic;
+    const route = chapters.splitRoute(cm.url_buf[0..@min(cm.url_len, cm.url_buf.len)]).series;
+    const saved = chapter_list.seriesName(route, out);
+    if (saved.len > 0) return saved;
+    const title = cm.title[0..@min(cm.title_len, cm.title.len)];
+    const cut = std.mem.indexOf(u8, title, " · ") orelse title.len;
+    const n = @min(cut, out.len);
+    @memcpy(out[0..n], title[0..n]);
+    return out[0..n];
+}
+
+/// The number of the chapter open (or failed to open), when the series'
+/// list has it.
+pub fn openChapterNumber() ?u32 {
+    var open: chapter_list.OpenChapter = .{};
+    if (!chapter_list.openChapter(state.app.comic.url_buf[0..state.app.comic.url_len], &open)) return null;
+    return open.number;
+}
+
+/// Search every installed source for the series being read: for a chapter
+/// this source does not have, newer chapters, or after a load failed. Opening
+/// the series from the results goes to `chapter` (×1000) when that source has
+/// it. UI thread; requestFindElsewhere from others.
+pub fn findElsewhere(chapter: ?u32) void {
+    var name_buf: [256]u8 = undefined;
+    const name = openSeriesName(&name_buf);
+    if (name.len == 0) return;
+    var query_buf: [256]u8 = undefined;
+    const query = query_buf[0..name.len];
+    @memcpy(query, name);
+    wanted_pending.store(if (chapter) |n| n +| 1 else 0, .release);
+    found_chapter = chapter;
+    closeComic();
+    mihon.close();
+    @memset(&state.app.comic.search_buf, 0);
+    @memcpy(state.app.comic.search_buf[0..query.len], query);
+    queueComicSearch(query, .all);
+    search_rows_mutex.lock();
+    sr_count = 0;
+    search_rows_mutex.unlock();
+    var target: comic_handoff.Target = .{};
+    target.series.set(query);
+    target.title.set(query);
+    browser_lookup = .{ .target = target, .generation = search_gen.load(.acquire) };
+}
+
+/// The chapter a "find elsewhere" search is for, while its results show.
+pub var found_chapter: ?u32 = null;
+
+pub fn requestFindElsewhere(chapter: ?u32) void {
+    find_request.store(if (chapter) |n| n +| 2 else 1, .release);
+}
+
 /// Explicit browser intent searches installed sources, never the publisher URL.
 pub fn openFromBrowser(target: comic_handoff.Target) void {
+    found_chapter = null;
+    wanted_pending.store(0, .release);
     closeComic();
     mihon.close();
     @memset(&state.app.comic.search_buf, 0);
@@ -66,6 +131,7 @@ fn drainBrowserLookup() void {
     const lookup = if (browser_lookup) |*value| value else return;
     if (lookup.generation != search_gen.load(.acquire)) {
         browser_lookup = null;
+        found_chapter = null;
         return;
     }
     if (lookup.attempted or search_pending.load(.acquire) or searching()) return;
@@ -266,6 +332,8 @@ pub fn requestClose() void {
 /// Drain commands by value; connection threads can queue the next command
 /// without overwriting the URL while the UI thread is opening a comic.
 pub fn drainPendingLoad() void {
+    const find = find_request.swap(0, .acq_rel);
+    if (find != 0) findElsewhere(if (find == 1) null else find - 2);
     drainPendingSearch();
     drainBrowserLookup();
     var url: @TypeOf(state.app.comic.pending_load_url) = undefined;
@@ -576,6 +644,9 @@ pub fn loadComicIssue(url: []const u8, issue: ?f64) void {
         queueCardLoad(url);
         return;
     }
+
+    // Only the first load after a "find elsewhere" search opens its chapter.
+    chapter_list.armWanted(wanted_pending.swap(0, .acq_rel));
 
     // Leaving a chapter for another must not drop the last page turn: the
     // debounce may still be holding it, and the resume key is about to change.
