@@ -149,7 +149,7 @@ pub fn render() void {
         const hint: []const u8 = if (hint_font.textSizeEx(full_hint, .{}).w + theme.spacing.sm <= available)
             full_hint
         else
-            "↑↓ Move · Enter · Esc";
+            "Arrows · Enter · Esc";
         _ = dvui.label(@src(), "{s}", .{hint}, .{
             .data_out = &hint_data,
             .color_text = colors.wrap(theme.colors.text_secondary),
