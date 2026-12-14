@@ -453,10 +453,16 @@ def test_dvui_styles_follow_preset():
         primary = fills[1].split("}", 1)[0]
         if "bg_hover" in primary or "accent_primary" not in primary:
             missing.append("primary hover must stay on the accent hue")
-        for fn in ("pub fn actionButton", "pub fn iconActionButton"):
-            seg = comp.split(fn, 1)[-1].split("\npub fn", 1)[0]
-            if "actionFills(" not in seg:
-                missing.append(f"{fn.split()[-1]} not routed through actionFills")
+        def body_of(name):
+            return comp.split(f"pub fn {name}(", 1)[-1].split("\npub fn", 1)[0]
+
+        for name in ("actionButton", "iconActionButton"):
+            seg = body_of(name)
+            # A thin wrapper (actionButton -> actionButtonWithFocus) counts
+            # when the function it returns through uses the fills.
+            delegate = re.search(r"return (\w+)\(", seg)
+            if "actionFills(" not in seg and not (delegate and "actionFills(" in body_of(delegate.group(1))):
+                missing.append(f"{name} not routed through actionFills")
     if missing:
         return "fail", "; ".join(missing)
     return "pass", "control/window/highlight/err styles + action button fills follow the preset"
