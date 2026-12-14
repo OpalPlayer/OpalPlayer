@@ -21,3 +21,18 @@ def test_comic_requests_wake_ui():
     if missing:
         return "fail", "does not wake the UI: " + ", ".join(missing)
     return "pass", "requestLoad, requestClose and requestFindElsewhere wake the UI loop"
+
+
+@test("An idle desktop window wakes to save the comic page reached", "Comics")
+def test_comic_page_save_wakes_idle_window():
+    # Pages are saved on a 1.5 s debounce. The desktop loop sleeps when idle,
+    # so without a timer the last page turned (the one that marks a chapter
+    # read) never reached disk until something else drew a frame.
+    main = _src("src/main.zig")
+    m = re.search(r"if \(@import\(\"services/comics.zig\"\).resumeWritePending\(\)\) \{(.*?)\n        \}", main, re.S)
+    if not m or "dvui.timer(" not in m.group(1):
+        return "fail", "main.zig does not arm a timer while comics.resumeWritePending() holds"
+    comics = _src("src/services/comics.zig")
+    if "const finishing = comic_library.isFinished(page, cm.page_count);" not in comics or "!finishing" not in comics:
+        return "fail", "tickResume no longer writes the last page at once"
+    return "pass", "the last page saves at once; an idle window wakes for a debounced page"

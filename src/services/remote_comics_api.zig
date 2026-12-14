@@ -35,8 +35,12 @@ pub fn apiComics(stream: std.Io.net.Stream, api_path: []const u8, query: []const
             var title_buf: [256]u8 = undefined;
             const raw_title = getQueryParam(query, "title") orelse "";
             const title = urlDecode(raw_title, &title_buf) orelse raw_title;
+            // And its cover, for the Reading shelf.
+            var cover_buf: [512]u8 = undefined;
+            const raw_cover = getQueryParam(query, "cover") orelse "";
+            const cover = urlDecode(raw_cover, &cover_buf) orelse "";
             // Defer to the UI thread: loadComic frees textures via dvui (UI-only).
-            comics_svc.requestLoadTitled(route, txt.safeUtf8(title));
+            comics_svc.requestLoadTitled(route, txt.safeUtf8(title), cover);
         }
         sendJson(stream, "{\"ok\":true,\"action\":\"load_comic\"}");
         return;
@@ -398,7 +402,7 @@ fn writeShelf(w: *std.Io.Writer, items: []const @import("comic_library.zig").She
         escJsonWrite(w, txt.safeUtf8(item.lastRouteSlice()));
         try w.writeAll("\",\"last_title\":\"");
         escJsonWrite(w, txt.safeUtf8(item.lastTitleSlice()));
-        try w.print("\",\"new\":{d},\"finished\":{s}}}", .{ item.new_count, if (item.last_finished) "true" else "false" });
+        try w.print("\",\"new\":{d},\"unread\":{d},\"finished\":{s}}}", .{ item.new_count, item.unread_count, if (item.last_finished) "true" else "false" });
     }
     try w.writeAll("]}");
 }

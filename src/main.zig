@@ -1611,6 +1611,11 @@ fn appFrame() !dvui.App.Result {
             const save_tick_id = dvui.Id.extendId(null, @src(), 0);
             if (dvui.timerDoneOrNone(save_tick_id)) dvui.timer(save_tick_id, 250_000);
         }
+        // The comic page reached is saved on a debounce; wake to write it.
+        if (@import("services/comics.zig").resumeWritePending()) {
+            const page_tick_id = dvui.Id.extendId(null, @src(), 0);
+            if (dvui.timerDoneOrNone(page_tick_id)) dvui.timer(page_tick_id, 500_000);
+        }
     }
 
     // Stable semantic window title. Resource telemetry does not belong in the

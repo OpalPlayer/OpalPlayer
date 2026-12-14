@@ -283,7 +283,7 @@ class ChapterNavigation(unittest.TestCase):
         # Without continue=1 the series route still opens chapter 1.
         self.assertEqual(self.open(series)['title'], 'Chapter 1')
 
-    def test_reading_shelf_lists_the_series_and_counts_new_chapters(self):
+    def test_reading_shelf_lists_the_series_and_counts_new_and_unread_chapters(self):
         series = f'suwayomi:{MANGA}'
         self.assertEqual(self.api('comics/shelf')['items'], [])
         self.open(series + '#ch=2')
@@ -291,20 +291,23 @@ class ChapterNavigation(unittest.TestCase):
         shelf = self.until('comics/shelf', lambda d: d['items'])
         item = shelf['items'][0]
         self.assertEqual((item['url'], item['continue_url'], item['last_title']), (series, series + '#ch=2', 'Chapter 2'))
-        # After chapter 2 the source lists 2.5 and 4.
-        self.assertEqual((item['new'], item['finished']), (2, False))
+        # After chapter 2 the source lists 2.5 and 4: unread, but they were
+        # there when the series was read, so not new.
+        self.assertEqual((item['new'], item['unread'], item['finished']), (0, 2, False))
 
-        # The source adds chapter 5: a refresh counts it without opening the series.
+        # The source adds chapter 5: a refresh counts it as new without opening the series.
         self.fixture.chapters.append({'id': 106, 'index': 6, 'name': 'Chapter 5', 'chapterNumber': 5.0, 'scanlator': 'Alpha', 'sourceOrder': 5})
         self.api('comics/shelf/refresh')
-        self.until('comics/shelf', lambda d: not d['refreshing'] and d['items'][0]['new'] == 3)
+        fresh = self.until('comics/shelf', lambda d: not d['refreshing'] and d['items'][0]['unread'] == 3)
+        self.assertEqual(fresh['items'][0]['new'], 1)
 
         # Removed from the shelf, and back once read again; what was read is kept.
         self.api('comics/shelf/hide?' + urlencode({'url': series}))
         self.assertEqual(self.api('comics/shelf')['items'], [])
         self.assertEqual(self.get('comics/progress?' + urlencode({'page': 2, 'url': series + '#ch=2'})).status, 200)
         back = self.until('comics/shelf', lambda d: d['items'] and d['items'][0]['finished'])
-        self.assertEqual(back['items'][0]['new'], 3)
+        # Reading the series again has seen chapter 5: still unread, no longer new.
+        self.assertEqual((back['items'][0]['new'], back['items'][0]['unread']), (0, 3))
 
     def test_find_elsewhere_opens_the_series_at_the_chapter_looked_for(self):
         series = f'suwayomi:{MANGA}'

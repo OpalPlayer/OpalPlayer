@@ -12,6 +12,9 @@ match the tag exactly.
 
 ## Unreleased
 
+- **Finishing a comic chapter marks it read right away.** The last page is saved at once, and the desktop app wakes to save a page it was holding back, so a chapter finished just before the app went idle no longer shows as unfinished on the shelf and in the chapter list.
+- **The Reading shelf's "new" badge means new.** It counts chapters the source added since you last read the series, not every chapter after the one you're on (a series just started no longer shows "91 new"). The caption still says where you are, and the web API gives the backlog as `unread`.
+- **Comics opened from the web reader keep their cover and name on the Reading shelf**, including a series first opened from a pasted link and later picked from a card.
 - **Comics opened from the web reader start at once.** A chapter, close or "find on other sources" request from the web reader or the API now wakes the app. Before, with every page downloaded, the request could wait up to a minute for the desktop window's next unrelated frame.
 - **Comic series names from scraped sites are right.** Madara sites no longer name a series "Sign in" (the theme's CSS mentioned the title class before the title did), MangaThemesia series are named from their page instead of keeping the previous series' name, and chapter names lose the page's tabs and line breaks ("Chapter 1", not "Chapter    1").
 - **About this series says "not found" for a series AniList does not know**, instead of "could not reach AniList" and asking again every minute (AniList answers such names with a 404).

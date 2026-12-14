@@ -48,6 +48,12 @@ fn ensureTables() bool {
     // and whether the series was taken off the Reading shelf.
     db.exec("ALTER TABLE comic_series ADD COLUMN numbers BLOB");
     db.exec("ALTER TABLE comic_series ADD COLUMN shelf_hidden INTEGER NOT NULL DEFAULT 0");
+    // The newest chapter number the source listed when the series was last
+    // read: chapters after it are "new", the rest after the last read are
+    // only unread. A series read before this column existed has seen what
+    // it lists now (badging its whole backlog as new would be wrong).
+    db.exec("ALTER TABLE comic_series ADD COLUMN seen_number INTEGER");
+    db.exec("UPDATE comic_series SET seen_number = latest_number WHERE seen_number IS NULL AND last_read_ms > 0");
     db.exec(
         "CREATE TABLE IF NOT EXISTS comic_chapter_reads(" ++
             "series TEXT NOT NULL," ++
@@ -73,7 +79,9 @@ pub fn noteListed(series: []const u8, chapter_count: usize, latest_number: ?u32,
     const stmt = db.prepare(
         "INSERT INTO comic_series(route, chapter_count, latest_number, listed_ms, numbers) VALUES(?1, ?2, ?3, ?4, ?5) " ++
             "ON CONFLICT(route) DO UPDATE SET chapter_count = excluded.chapter_count, " ++
-            "latest_number = excluded.latest_number, listed_ms = excluded.listed_ms, numbers = excluded.numbers",
+            "latest_number = excluded.latest_number, listed_ms = excluded.listed_ms, numbers = excluded.numbers, " ++
+            // Read before its first listing: that listing is what was seen.
+            "seen_number = CASE WHEN seen_number IS NULL AND last_read_ms > 0 THEN excluded.latest_number ELSE seen_number END",
     ) orelse return;
     defer db.finalize(stmt);
     db.bindText(stmt, 1, series);
@@ -138,6 +146,8 @@ pub fn noteRead(p: Progress) void {
             "cover = CASE WHEN excluded.cover <> '' THEN excluded.cover ELSE cover END, " ++
             "last_chapter = excluded.last_chapter, last_chapter_title = excluded.last_chapter_title, " ++
             "last_read_ms = excluded.last_read_ms, last_route = excluded.last_route, last_number = excluded.last_number, " ++
+            // Reading the series is seeing what it lists.
+            "seen_number = COALESCE(latest_number, seen_number), " ++
             // Reading again puts a series back on the shelf.
             "shelf_hidden = 0",
     ) orelse return;
@@ -170,8 +180,10 @@ pub const ShelfItem = struct {
     last_route_len: usize = 0,
     last_title: [160]u8 = undefined,
     last_title_len: usize = 0,
-    /// Chapters the source lists after the one read last.
+    /// Chapters the source added since the series was last read.
     new_count: u32 = 0,
+    /// Chapters the source lists after the one read last.
+    unread_count: u32 = 0,
     /// The chapter read last was read to its end.
     last_finished: bool = false,
     /// When the source's chapter list was last fetched (0: never).
@@ -200,7 +212,7 @@ pub fn loadShelf(out: []ShelfItem) usize {
     if (out.len == 0 or !ensureTables()) return 0;
     const stmt = db.prepare(
         "SELECT s.route, s.title, s.cover, s.last_route, s.last_chapter_title, s.last_number, s.numbers, s.listed_ms, " ++
-            "COALESCE(r.finished, 0) FROM comic_series s " ++
+            "COALESCE(r.finished, 0), s.seen_number FROM comic_series s " ++
             "LEFT JOIN comic_chapter_reads r ON r.series = s.route AND r.chapter = s.last_chapter " ++
             "WHERE s.last_read_ms > 0 AND s.shelf_hidden = 0 AND s.last_route <> '' " ++
             "ORDER BY s.last_read_ms DESC LIMIT ?1",
@@ -218,12 +230,28 @@ pub fn loadShelf(out: []ShelfItem) usize {
         db.copyColumn(stmt, 4, &item.last_title, &item.last_title_len);
         const has_number = db.c.sqlite3_column_type(stmt, 5) != db.c.SQLITE_NULL;
         const last_number: u32 = @intCast(std.math.clamp(db.columnInt64(stmt, 5), 0, std.math.maxInt(u32)));
-        if (has_number) item.new_count = chapters.countAfter(db.columnBlob(stmt, 6) orelse "", last_number);
+        if (has_number) {
+            const numbers = db.columnBlob(stmt, 6) orelse "";
+            const seen: ?u32 = if (db.c.sqlite3_column_type(stmt, 9) == db.c.SQLITE_NULL) null else @intCast(std.math.clamp(db.columnInt64(stmt, 9), 0, std.math.maxInt(u32)));
+            const counts = shelfCounts(numbers, last_number, seen);
+            item.new_count = counts.new;
+            item.unread_count = counts.unread;
+        }
         item.listed_ms = db.columnInt64(stmt, 7);
         item.last_finished = db.columnInt(stmt, 8) != 0;
         n += 1;
     }
     return n;
+}
+
+pub const ShelfCounts = struct { new: u32, unread: u32 };
+
+/// Unread: listed after the chapter read last. New: listed after both that
+/// and the newest chapter the source had when the series was last read.
+pub fn shelfCounts(numbers: []const u8, last_number: u32, seen_number: ?u32) ShelfCounts {
+    const unread = chapters.countAfter(numbers, last_number);
+    const seen = seen_number orelse return .{ .new = unread, .unread = unread };
+    return .{ .new = chapters.countAfter(numbers, @max(last_number, seen)), .unread = unread };
 }
 
 /// Take a series off the Reading shelf; reading it again puts it back.
@@ -306,6 +334,22 @@ pub fn forgetSeries(series: []const u8) void {
     defer db.finalize(stmt);
     db.bindText(stmt, 1, series);
     _ = db.step(stmt);
+}
+
+test "Comic library: new counts what arrived since the last read, unread the backlog" {
+    var buf: [24]u8 = undefined;
+    for ([_]u32{ 1000, 2000, 3000, 4000, 5000, 6000 }, 0..) |n, i| std.mem.writeInt(u32, buf[i * 4 ..][0..4], n, .little);
+    const numbers: []const u8 = &buf;
+    // Read chapter 2 when the source listed up to 4; it now lists 6.
+    const c = shelfCounts(numbers, 2000, 4000);
+    try std.testing.expectEqual(@as(u32, 2), c.new);
+    try std.testing.expectEqual(@as(u32, 4), c.unread);
+    // Nothing added since: no badge, still a backlog.
+    try std.testing.expectEqual(@as(u32, 0), shelfCounts(numbers, 2000, 6000).new);
+    // Read ahead of what was seen (the listing grew while reading).
+    try std.testing.expectEqual(@as(u32, 1), shelfCounts(numbers, 5000, 4000).new);
+    // No seen mark: everything after the read counts.
+    try std.testing.expectEqual(@as(u32, 4), shelfCounts(numbers, 2000, null).new);
 }
 
 test "Comic library: reaching the last page finishes a chapter" {

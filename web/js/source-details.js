@@ -142,7 +142,7 @@ function openSourceDetails(source, item, trigger){
       await queueMedia(url, item.title || ''); closeSourceDetails();
     }));
   } else if (source === 'Comic') {
-    actions.append(detailAction('Read', () => { closeSourceDetails(); openComic(item.url); }, true));
+    actions.append(detailAction('Read', () => { closeSourceDetails(); openComic(item.url, false, item.title || '', item.cover || item.poster || ''); }, true));
   } else if (source === 'Novel') {
     actions.append(detailAction(item.kind === 'chapter' ? 'Read' : 'Open', async () => {
       if (item.kind !== 'chapter') novelIdx = item.index;

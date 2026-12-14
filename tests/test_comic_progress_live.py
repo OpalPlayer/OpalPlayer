@@ -112,6 +112,28 @@ class ComicProgress(unittest.TestCase):
 
         self.assertEqual(self.open(url)['current'], 4)
 
+    def test_last_page_marks_the_chapter_read_at_once_and_the_shelf_keeps_the_card(self):
+        url, opened = self.series_with_a_next_chapter()
+        self.close()
+        # Picked from a web card: its title and cover go with the load.
+        cover = 'https://uploads.mangadex.org/covers/x/cover.jpg'
+        self.api('comics/load?' + urlencode({'url': url, 'title': 'Shelf Test', 'cover': cover}))
+        self.until('comics', lambda d: d['url'] == url and not d['loading'] and d['pages'] > 0)
+        last = opened['pages'] - 1
+        self.assertEqual(self.report(url, 1).status, 200)
+        self.until('comics', lambda d: d['current'] == 1)
+        # The last page lands inside the save debounce; it is what finishes
+        # the chapter, so it is written at once rather than when (or if) the
+        # host's loop next ticks.
+        self.assertEqual(self.report(url, last).status, 200)
+        shelf = self.until('comics/shelf', lambda d: any(i['finished'] for i in d['items']), 1.2)
+        item = shelf['items'][0]
+        self.assertEqual(item['cover'], cover)
+        self.assertEqual(item['title'], 'Shelf Test')
+        # Read just now: the chapters after it are unread, none of them new.
+        self.assertEqual(item['new'], 0, item)
+        self.assertGreater(item['unread'], 0, item)
+
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()

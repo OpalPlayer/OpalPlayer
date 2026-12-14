@@ -23,10 +23,11 @@ async function refreshComics(generation = comicSearchGeneration){
 }
 function loadComics(){ pollComics(++comicSearchGeneration); loadComicShelf(); }
 
-// ── Reading shelf: series read recently, what is new since the last chapter ──
-// Same rules as services/comic_shelf.zig (caption, "N new").
+// ── Reading shelf: series read recently, what is new since the last read ──
+// Same rules as services/comic_shelf.zig (caption, "N new"). `new`: chapters
+// added since the series was last read; `unread`: listed after the last read.
 function comicShelfCaption(item){
-  if (item.finished && !item.new) return 'Caught up';
+  if (item.finished && !(item.unread ?? item.new)) return 'Caught up';
   if (!item.last_title) return item.finished ? 'Read' : 'Reading';
   return `${item.finished ? 'Read' : 'On'} ${item.last_title}`;
 }
@@ -61,7 +62,7 @@ function renderComicShelf(items){
   shelf.innerHTML = html;
   shelf.querySelectorAll('[data-shelf-open]').forEach(button => {
     const item = items[Number(button.dataset.shelfOpen)];
-    button.onclick = () => openComic(item.continue_url, false, item.title);
+    button.onclick = () => openComic(item.continue_url, false, item.title, item.cover);
   });
   shelf.querySelectorAll('[data-shelf-hide]').forEach(button => {
     const item = items[Number(button.dataset.shelfHide)];
@@ -114,7 +115,7 @@ function renderComics(rows, loading = false){
   $('cx-results').innerHTML = html;
   $('cx-results').querySelectorAll('button[data-cx]').forEach(b => {
     // A series read before continues where the reading stopped.
-    b.onclick = () => openComic(decodeURIComponent(b.dataset.cx), true, rows[Number(b.dataset.row)]?.title || '');
+    b.onclick = () => openComic(decodeURIComponent(b.dataset.cx), true, rows[Number(b.dataset.row)]?.title || '', rows[Number(b.dataset.row)]?.cover || '');
   });
   $('cx-results').querySelectorAll('.comic-details').forEach(button => {
     const comic = rows[Number(button.dataset.details)] || {};
@@ -256,7 +257,7 @@ async function findComicElsewhere(chapter){
   pollComics(++comicSearchGeneration);
 }
 
-async function openComic(url, resume = false, title = ''){
+async function openComic(url, resume = false, title = '', cover = ''){
   const generation = ++comicGeneration;
   clearInterval(cxPages);
   $('cx-pages').innerHTML = '';
@@ -265,7 +266,7 @@ async function openComic(url, resume = false, title = ''){
   comicPageSlots.clear(); comicSeen.disconnect();
   comicView.synced = false;
   if ($('cx-chapter-controls')) { $('cx-chapter-controls').innerHTML = ''; delete $('cx-chapter-controls').dataset.signature; }
-  try { await api('/comics/load?url=' + encodeURIComponent(url) + (resume ? '&continue=1' : '') + (title ? '&title=' + encodeURIComponent(title) : '')); }
+  try { await api('/comics/load?url=' + encodeURIComponent(url) + (resume ? '&continue=1' : '') + (title ? '&title=' + encodeURIComponent(title) : '') + (title && cover ? '&cover=' + encodeURIComponent(cover) : '')); }
   catch { if (generation === comicGeneration) $('cx-progress').textContent = 'Could not open comic. Try again.'; return; }
   if (generation !== comicGeneration) return;
   $('cx-results').style.display = 'none';
