@@ -111,6 +111,25 @@ class Fixture(BaseHTTPRequestHandler):
             self.server.page_requests['mt' + chapter] = self.server.page_requests.get('mt' + chapter, 0) + 1
             self.reply(PIXELS, 'image/png')
             return
+        # Madara stand-in: the series page lists its chapters inline; page
+        # images also need the chapter as Referer.
+        if path == '/manga/blue/':
+            rows = ''.join(f'<li class="wp-manga-chapter"><a href="{self.server.base}/manga/blue/chapter-{n}/">Chapter {n}</a></li>' for n in (3, 2, 1))
+            self.reply(f'<html><body><div class="post-title"><h1>Blue Period</h1></div><ul>{rows}</ul></body></html>'.encode(), 'text/html')
+            return
+        if path.startswith('/manga/blue/chapter-'):
+            n = path.strip('/').rsplit('-', 1)[1]
+            imgs = ''.join(f'<div class="page-break"><img src="{self.server.base}/mimg/{n}/{p}.png"></div>' for p in range(3))
+            self.reply(f'<html><body><div class="reading-content">{imgs}</div></body></html>'.encode(), 'text/html')
+            return
+        if path.startswith('/mimg/'):
+            chapter = path.split('/')[2]
+            if not (self.headers.get('Referer') or '').endswith(f'/manga/blue/chapter-{chapter}/'):
+                self.send_error(403)
+                return
+            self.server.page_requests['md' + chapter] = self.server.page_requests.get('md' + chapter, 0) + 1
+            self.reply(PIXELS, 'image/png')
+            return
         prefix = f'/api/v1/manga/{MANGA}/'
         if not path.startswith(prefix):
             self.send_error(404)
@@ -163,7 +182,9 @@ class ChapterNavigation(unittest.TestCase):
         self.addCleanup(os.environ.pop, 'OPAL_COMICVINE_URL', None)
         (sources / 'suwayomi.json').write_text(json.dumps({'base': base, 'source': '1', '_v': '1.0.0'}))
         (sources / 'mangathemesia.json').write_text(json.dumps({'base': base, '_v': '1.0.0'}))
+        (sources / 'madara.json').write_text(json.dumps({'base': base, '_v': '1.0.0'}))
         self.base = base
+        self.fixture.base = base
         with live.database(profile / 'opal.db') as db:
             db.execute("CREATE TABLE config(key TEXT PRIMARY KEY,value TEXT NOT NULL DEFAULT '')")
             db.executemany('INSERT INTO config VALUES(?,?)', [('web_port', str(live.PORT)), ('web_bind', 'loopback'), ('auto_download_subs', '0'), ('content_cache_enabled', '0')])
@@ -397,6 +418,16 @@ class ChapterNavigation(unittest.TestCase):
         second = self.open(series + '#ch=/beck-chapter-2/')
         self.assertEqual(second['downloaded'], 3)
         self.assertEqual(self.fixture.page_requests.get('mt2'), 3)
+
+    def test_a_madara_sites_next_chapter_is_downloaded_too(self):
+        series = f'madara:{self.base}/manga/blue/'
+        first = self.open(series)
+        self.assertEqual(first['title'], 'Blue Period · Chapter 1')
+        self.until('comics', lambda d: d['next_ready'] == 3)
+        self.assertEqual(self.fixture.page_requests.get('md2'), 3)
+        second = self.open(first['next_url'])
+        self.assertEqual(second['downloaded'], 3)
+        self.assertEqual(self.fixture.page_requests.get('md2'), 3)
 
     def test_a_chapter_the_list_no_longer_has_fetches_the_list_again(self):
         series = f'suwayomi:{MANGA}'
