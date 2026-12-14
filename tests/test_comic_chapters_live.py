@@ -54,8 +54,8 @@ class Fixture(BaseHTTPRequestHandler):
         self.server.anilist_requests += 1
         self.server.anilist_asked.append(asked)
         if asked == 'Saga':
-            # A western comic: AniList has no such manga.
-            self.reply(json.dumps({'data': {'Media': None}}).encode(), 'application/json')
+            # A western comic: AniList has no such manga, and says so with a 404.
+            self.reply(json.dumps({'errors': [{'message': 'Not Found.', 'status': 404}], 'data': {'Media': None}}).encode(), 'application/json', 404)
             return
         media = {
             'siteUrl': 'https://anilist.co/manga/7', 'title': {'romaji': asked, 'english': None}, 'synonyms': [],
@@ -72,8 +72,8 @@ class Fixture(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def reply(self, body, kind):
-        self.send_response(200)
+    def reply(self, body, kind, status=200):
+        self.send_response(status)
         self.send_header('Content-Type', kind)
         self.send_header('Content-Length', str(len(body)))
         self.end_headers()

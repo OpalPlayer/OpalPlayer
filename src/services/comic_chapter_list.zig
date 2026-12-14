@@ -79,10 +79,14 @@ pub const Builder = struct {
         if (entry.key.len == 0 or entry.key.len > 384 or self.rows.items.len >= MAX_ROWS) return;
         var row: Row = .{};
         row.key_len = @intCast(copyInto(&row.key, entry.key));
-        row.title_len = @intCast(copyInto(&row.title, entry.title));
+        // Scraped names keep the page's layout ("Chapter\t\t\t1"): one space
+        // between words, as the header and the drawer show them.
+        var title_buf: [256]u8 = undefined;
+        const title = chapters.collapseSpace(entry.title, &title_buf);
+        row.title_len = @intCast(copyInto(&row.title, title));
         row.group_len = @intCast(copyInto(&row.group, entry.group));
         row.locked = entry.locked;
-        const parsed = chapters.parseName(entry.title);
+        const parsed = chapters.parseName(title);
         row.kind = parsed.kind;
         row.volume = parsed.volume;
         row.number = parsed.number;

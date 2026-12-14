@@ -63,6 +63,15 @@ pub fn loadThemesiaPages(series_route: []const u8, detail_url: []const u8, reque
         defer alloc.free(detail_html);
         const dn = core.fetchMaybeUnblocked(detail_url, detail_html);
         if (dn == 0 or workers.isQuitting()) return false;
+        // The series name, as Madara stages it: never another series' name.
+        const details = mt.parseDetails(detail_html[0..dn]);
+        if (details.title.len > 0) {
+            var name_buf: [256]u8 = undefined;
+            const name = std.mem.trim(u8, name_buf[0..core.decodeEntities(details.title, &name_buf)], " \t\r\n");
+            const tl = @min(name.len, state.app.comic.title.len);
+            @memcpy(state.app.comic.title[0..tl], name[0..tl]);
+            state.app.comic.title_len = tl;
+        }
         var it = mt.chapterIter(detail_html[0..dn]);
         while (it.next()) |ch| {
             var abs_buf: [512]u8 = undefined;

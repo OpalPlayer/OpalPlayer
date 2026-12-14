@@ -204,6 +204,33 @@ pub fn imgTagAt(scope: []const u8, from: usize) ?struct { tag: []const u8, end: 
 /// after a `>` and before the next `<`, trimmed. Skipping empty runs lets a
 /// nested wrapper (e.g. `<span…><i>June 1, 2021</i></span>`) still yield its text
 /// rather than the empty gap between the two opening tags. Returns "" if none.
+/// The first `class_name` inside a tag's attributes, not in text or CSS.
+fn classAttrIndex(html: []const u8, class_name: []const u8) ?usize {
+    var from: usize = 0;
+    while (std.mem.indexOfPos(u8, html, from, class_name)) |at| {
+        from = at + class_name.len;
+        const lt = std.mem.lastIndexOfScalar(u8, html[0..at], '<') orelse continue;
+        const gt = std.mem.lastIndexOfScalar(u8, html[0..at], '>');
+        if (gt != null and gt.? > lt) continue; // between tags: text or CSS
+        if (std.mem.indexOf(u8, html[lt..at], "class=") == null) continue;
+        return at;
+    }
+    return null;
+}
+
+test "parseDetails: the title comes from the post-title element, not the theme's CSS" {
+    const html =
+        \\<style>body.manga-page .profile-manga .post-title h1, .x{color:#fff}</style>
+        \\<div class="modal"><h3>Sign in</h3></div>
+        \\<div class="post-title">
+        \\  <span class="manga-title-badges custom ss">SS</span>
+        \\  <h1>
+        \\    Martial Peak </h1>
+        \\</div><h3>Comments</h3>
+    ;
+    try std.testing.expectEqualStrings("Martial Peak", parseDetails(html).title);
+}
+
 fn innerText(scope: []const u8, open: usize) []const u8 {
     var p = open;
     while (std.mem.indexOfScalarPos(u8, scope, p, '>')) |gt| {
@@ -420,14 +447,15 @@ pub fn mapStatus(word_in: []const u8) Status {
 pub fn parseDetails(html: []const u8) Details {
     var d = Details{};
 
-    // Title: `div.post-title h3, div.post-title h1`.
-    if (std.mem.indexOf(u8, html, "post-title")) |pt| {
+    // Title: `div.post-title h1, div.post-title h3`, the first heading inside
+    // the element (themes put a badge <span> before it). Only a class
+    // attribute counts: the theme's inline CSS names `.post-title` first, and
+    // the heading after that is the login box's "Sign in".
+    if (classAttrIndex(html, "post-title")) |pt| {
         const scope = html[pt..];
-        var idx: ?usize = null;
-        if (std.mem.indexOf(u8, scope, "<h3")) |h| idx = h;
-        if (idx == null) {
-            if (std.mem.indexOf(u8, scope, "<h1")) |h| idx = h;
-        }
+        const h1 = std.mem.indexOf(u8, scope, "<h1");
+        const h3 = std.mem.indexOf(u8, scope, "<h3");
+        const idx = if (h1 != null and h3 != null) @min(h1.?, h3.?) else h1 orelse h3;
         if (idx) |h| {
             const t = innerText(scope, h);
             if (t.len > 0) d.title = t;

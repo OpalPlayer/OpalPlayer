@@ -123,6 +123,7 @@ pub var found_chapter: ?u32 = null;
 
 pub fn requestFindElsewhere(chapter: ?u32) void {
     find_request.store(if (chapter) |n| n +| 2 else 1, .release);
+    state.wakeUi();
 }
 
 /// Explicit browser intent searches installed sources, never the publisher URL.
@@ -261,13 +262,18 @@ var comic_command_mutex: @import("../core/sync.zig").Mutex = .{};
 
 pub fn requestLoad(url: []const u8) void {
     if (url.len == 0 or url.len >= state.app.comic.pending_load_url.len) return;
-    comic_command_mutex.lock();
-    defer comic_command_mutex.unlock();
-    @memcpy(state.app.comic.pending_load_url[0..url.len], url);
-    state.app.comic.pending_load_len = url.len;
-    queued_card = null;
-    state.app.comic.pending_close.store(false, .release);
-    state.app.comic.pending_load.store(true, .release);
+    {
+        comic_command_mutex.lock();
+        defer comic_command_mutex.unlock();
+        @memcpy(state.app.comic.pending_load_url[0..url.len], url);
+        state.app.comic.pending_load_len = url.len;
+        queued_card = null;
+        state.app.comic.pending_close.store(false, .release);
+        state.app.comic.pending_load.store(true, .release);
+    }
+    // The UI loop runs the load; an idle desktop window would otherwise wait
+    // for its next unrelated frame.
+    state.wakeUi();
 }
 
 /// A card picked while another comic was still loading. The pick is queued
@@ -357,11 +363,14 @@ pub fn readingPage() usize {
 
 /// Last reader command wins, including a close before the owner loop drains.
 pub fn requestClose() void {
-    comic_command_mutex.lock();
-    defer comic_command_mutex.unlock();
-    queued_card = null;
-    state.app.comic.pending_load.store(false, .release);
-    state.app.comic.pending_close.store(true, .release);
+    {
+        comic_command_mutex.lock();
+        defer comic_command_mutex.unlock();
+        queued_card = null;
+        state.app.comic.pending_load.store(false, .release);
+        state.app.comic.pending_close.store(true, .release);
+    }
+    state.wakeUi();
 }
 
 /// Drain commands by value; connection threads can queue the next command
@@ -667,7 +676,12 @@ pub fn cardRoute(url: []const u8, out: []u8) []const u8 {
 
 /// Kick off a background thread to fetch and parse a comic issue page.
 pub fn loadComic(url: []const u8) void {
-    if (!sameSeriesAsOpen(url)) reader_cover_len = 0;
+    if (!sameSeriesAsOpen(url)) {
+        reader_cover_len = 0;
+        // Another series: its loader names it. Callers that know the name
+        // (a card, the shelf) stage it and call loadComicIssue instead.
+        state.app.comic.title_len = 0;
+    }
     loadComicIssue(url, null);
 }
 pub fn loadComicIssue(url: []const u8, issue: ?f64) void {

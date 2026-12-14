@@ -135,6 +135,7 @@ from features import (  # noqa: F401
     test_parity,
     test_plugin_permissions,
     test_rate_limit_rollout,
+    test_comic_commands,
     test_settings_split,
     test_cast_native,
 )
