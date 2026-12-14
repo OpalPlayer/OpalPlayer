@@ -134,6 +134,14 @@ class ComicProgress(unittest.TestCase):
         self.assertEqual(item['new'], 0, item)
         self.assertGreater(item['unread'], 0, item)
 
+        # Continue from the shelf in a fresh session, as the desktop shelf
+        # does: the link carries no name, so the header (and the About
+        # lookup) take the one the library saved, not the bare chapter title.
+        self.opal.stop_process()
+        self.opal.start(require_setup=False)
+        resumed = self.open(item['continue_url'])
+        self.assertTrue(resumed['title'].startswith('Shelf Test · '), resumed['title'])
+
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
