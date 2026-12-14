@@ -278,6 +278,20 @@ pub fn lastRoute(series: []const u8, out: []u8) ?[]const u8 {
     return out[0..route.len];
 }
 
+/// The name `series` was saved under (from a card or its series page), or
+/// empty when it has none (or the database is unavailable).
+pub fn seriesTitle(series: []const u8, out: []u8) []const u8 {
+    if (series.len == 0 or !ensureTables()) return "";
+    const stmt = db.prepare("SELECT title FROM comic_series WHERE route = ?1") orelse return "";
+    defer db.finalize(stmt);
+    db.bindText(stmt, 1, series);
+    if (db.step(stmt) != db.c.SQLITE_ROW) return "";
+    const title = db.columnText(stmt, 0) orelse return "";
+    const n = @min(title.len, out.len);
+    @memcpy(out[0..n], title[0..n]);
+    return out[0..n];
+}
+
 pub const Mark = enum(u8) { unread, started, finished };
 
 pub const ChapterRead = struct {

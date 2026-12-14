@@ -12,6 +12,7 @@ match the tag exactly.
 
 ## Unreleased
 
+- **Continuing a comic from the Reading shelf keeps the series name.** The reader header reads "Series · Chapter" again instead of the chapter alone, and About this series and Find elsewhere look up the series rather than "Vol. 2 Ch. 5".
 - **Finishing a comic chapter marks it read right away.** The last page is saved at once, and the desktop app wakes to save a page it was holding back, so a chapter finished just before the app went idle no longer shows as unfinished on the shelf and in the chapter list.
 - **The Reading shelf's "new" badge means new.** It counts chapters the source added since you last read the series, not every chapter after the one you're on (a series just started no longer shows "91 new"). The caption still says where you are, and the web API gives the backlog as `unread`.
 - **Comics opened from the web reader keep their cover and name on the Reading shelf**, including a series first opened from a pasted link and later picked from a card.

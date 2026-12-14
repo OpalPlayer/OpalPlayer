@@ -190,6 +190,17 @@ pub fn setReaderTitle(series_route: []const u8, chapter_title: []const u8) void 
             }
         }
     }
+    if (series.len == 0) {
+        // Nothing staged a name (the shelf's Continue, a restored session):
+        // the one the library saved for this series, if any.
+        series = library.seriesTitle(series_route, &series_buf_local);
+        if (series.len > 0) {
+            mutex.lock();
+            defer mutex.unlock();
+            if (title_route_len == series_route.len and std.mem.eql(u8, title_route[0..title_route_len], series_route))
+                title_series_len = copyInto(&title_series, series);
+        }
+    }
     var buf: [256]u8 = undefined;
     const text = if (series.len > 0 and !std.mem.eql(u8, series, chapter_title))
         std.fmt.bufPrint(&buf, "{s} · {s}", .{ series, chapter_title }) catch chapter_title
