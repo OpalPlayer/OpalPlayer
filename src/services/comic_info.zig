@@ -158,12 +158,17 @@ fn ask(provider: pure.Provider, name: []const u8, key: []const u8, buf: []u8, ou
                 var request_buf: [2048]u8 = undefined;
                 const request = pure.buildRequest(&request_buf, name, state.app.nsfw_filter_enabled) orelse return .not_found;
                 @import("../core/rate_limit.zig").acquire("anilist", 1.5);
-                body = fetch.fetch(anilistEndpoint(), buf, .{
+                var head_buf: [4096]u8 = undefined;
+                const result = fetch.request(anilistEndpoint(), buf, &head_buf, .{
                     .post_body = request,
                     .headers = &.{.{ .name = "Content-Type", .value = "application/json" }},
                     .timeout_secs = 10,
                     .impersonate = false,
                 });
+                // AniList answers a name it does not know with 404 and
+                // `"Media":null`: that is "no such series", not a failure.
+                if (result.status == 404) return .not_found;
+                if (result.ok()) body = result.body;
             },
             .comicvine => {
                 var url_buf: [1024]u8 = undefined;

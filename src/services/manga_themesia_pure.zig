@@ -339,8 +339,14 @@ fn mapStatus(text: []const u8) Status {
 pub fn parseDetails(html: []const u8) Details {
     var d = Details{};
 
-    if (std.mem.indexOf(u8, html, "entry-title")) |et| {
+    // Only a class attribute counts: inline CSS can name `.entry-title` first.
+    var from: usize = 0;
+    while (std.mem.indexOfPos(u8, html, from, "entry-title")) |et| {
+        from = et + "entry-title".len;
+        const lt = std.mem.lastIndexOfScalar(u8, html[0..et], '<') orelse continue;
+        if (std.mem.lastIndexOfScalar(u8, html[0..et], '>')) |gt| if (gt > lt) continue;
         if (innerAfterMarker(html, et, "entry-title")) |t| d.title = t;
+        break;
     }
 
     // Thumbnail: prefer a `.thumb` wrapper, else an `itemprop="image"` wrapper.
@@ -811,6 +817,8 @@ test "SearchIter / parseDetails / chapterIter: malformed input never crashes" {
 
     _ = parseDetails("");
     _ = parseDetails("<h1 class=\"entry-title\">unclosed");
+    const styled = parseDetails("<style>.entry-title{color:red}</style><h3>Login</h3><h1 class=\"entry-title\" itemprop=\"name\">28 The prime of youth!</h1>");
+    try std.testing.expectEqualStrings("28 The prime of youth!", styled.title);
 
     var c = chapterIter("<ul id=\"chapterlist\"><li>garbage");
     try std.testing.expect(c.next() == null);

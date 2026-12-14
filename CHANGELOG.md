@@ -12,6 +12,9 @@ match the tag exactly.
 
 ## Unreleased
 
+- **Comics opened from the web reader start at once.** A chapter, close or "find on other sources" request from the web reader or the API now wakes the app. Before, with every page downloaded, the request could wait up to a minute for the desktop window's next unrelated frame.
+- **Comic series names from scraped sites are right.** Madara sites no longer name a series "Sign in" (the theme's CSS mentioned the title class before the title did), MangaThemesia series are named from their page instead of keeping the previous series' name, and chapter names lose the page's tabs and line breaks ("Chapter 1", not "Chapter    1").
+- **About this series says "not found" for a series AniList does not know**, instead of "could not reach AniList" and asking again every minute (AniList answers such names with a 404).
 - **More sources preload the next chapter.** Madara, MangaThemesia and HeanCms chapters now download the next chapter's pages in the background too, sending the chapter address their image servers ask for.
 - **Series names match more often.** Looking a series up, or finding it on other sources, leaves out the tags a source adds ("[Official]", "(Colored)", "(2019)", a trailing "Raw" or "Webtoon"), and names compare equal across accents (Pokemon, Pokémon) and "&"/"and". About this series lists the other names AniList or ComicVine knows the series by; picking one searches every source for it.
 - **ComicVine key on the web.** The web setup page has a ComicVine key field next to TMDB and TheTVDB (POST /api/setup/comicvine, host administration).

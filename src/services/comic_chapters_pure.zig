@@ -651,3 +651,43 @@ test "a source that lists only volumes reads volume to volume" {
     const chain = readingChain(&releases, "", &scratch);
     try t.expectEqualSlices(usize, &.{ 1, 0 }, chain);
 }
+
+/// `text` trimmed, with each run of spaces, tabs and line breaks made one
+/// space. Cut at `out`'s length, never inside a UTF-8 character.
+pub fn collapseSpace(text: []const u8, out: []u8) []const u8 {
+    var n: usize = 0;
+    var gap = false;
+    const src = std.mem.trim(u8, text, " \t\r\n");
+    var i: usize = 0;
+    while (i < src.len) {
+        const ch = src[i];
+        if (ch == ' ' or ch == '\t' or ch == '\r' or ch == '\n') {
+            gap = true;
+            i += 1;
+            continue;
+        }
+        // A whole character, or nothing: never half of one.
+        const len: usize = if (ch < 0x80) 1 else std.unicode.utf8ByteSequenceLength(ch) catch 1;
+        const end = @min(i + len, src.len);
+        const need = (end - i) + @as(usize, if (gap) 1 else 0);
+        if (n + need > out.len) break;
+        if (gap) {
+            out[n] = ' ';
+            n += 1;
+            gap = false;
+        }
+        @memcpy(out[n..][0 .. end - i], src[i..end]);
+        n += end - i;
+        i = end;
+    }
+    return out[0..n];
+}
+
+test "collapseSpace: a scraped name's layout becomes single spaces" {
+    var buf: [64]u8 = undefined;
+    try std.testing.expectEqualStrings("Chapter 1", collapseSpace("\n  Chapter\t\t\t\t\t\t\t1 \n", &buf));
+    try std.testing.expectEqualStrings("Vol. 2 Ch. 10", collapseSpace("Vol. 2 Ch. 10", &buf));
+    try std.testing.expectEqualStrings("", collapseSpace(" \t ", &buf));
+    var small: [4]u8 = undefined;
+    try std.testing.expectEqualStrings("ab", collapseSpace("ab\u{e9}", &small[0..3].*));
+}
