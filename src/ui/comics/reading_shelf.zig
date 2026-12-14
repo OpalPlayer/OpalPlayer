@@ -141,7 +141,7 @@ pub fn render(card_w_target: f32) void {
         defer actions.deinit();
         var caption_buf: [200]u8 = undefined;
         var last_buf: [160]u8 = undefined;
-        const caption = shelf.caption(&caption_buf, safeUtf8Buf(item.lastTitleSlice(), &last_buf), item.last_finished, item.new_count);
+        const caption = shelf.caption(&caption_buf, safeUtf8Buf(item.lastTitleSlice(), &last_buf), item.last_finished, item.unread_count);
         media_card.rowText(caption, card_w - 32, if (item.new_count > 0 and item.last_finished) .accent else .secondary);
         media_card.spacer();
         if (media_card.iconAction(@src(), icons.tvg.lucide.x, "Remove from Reading · keeps what you read", i, false)) {

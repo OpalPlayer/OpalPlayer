@@ -284,13 +284,16 @@ const QueuedCard = struct {
     title_len: usize = 0,
     /// From the web reader: no cover was staged with the pick.
     remote: bool = false,
+    /// The web card's cover, for the Reading shelf (empty: none sent).
+    cover: [512]u8 = undefined,
+    cover_len: usize = 0,
 };
 var queued_card: ?QueuedCard = null; // guarded by comic_command_mutex
 
 /// A card picked in the web reader: its title names the series (the reader
-/// header, Continue, "About this series", "Find on other sources"), as a
-/// desktop card click stages it.
-pub fn requestLoadTitled(url: []const u8, title: []const u8) void {
+/// header, Continue, "About this series", "Find on other sources"), and its
+/// cover goes on the Reading shelf, as a desktop card click stages them.
+pub fn requestLoadTitled(url: []const u8, title: []const u8, cover: []const u8) void {
     requestLoad(url);
     if (title.len == 0) return;
     comic_command_mutex.lock();
@@ -298,6 +301,10 @@ pub fn requestLoadTitled(url: []const u8, title: []const u8) void {
     var card: QueuedCard = .{ .remote = true };
     card.title_len = @min(title.len, card.title.len);
     @memcpy(card.title[0..card.title_len], title[0..card.title_len]);
+    if (cover.len < card.cover.len and reader_pure.isSafeLink(cover)) {
+        @memcpy(card.cover[0..cover.len], cover);
+        card.cover_len = cover.len;
+    }
     queued_card = card;
 }
 
@@ -399,7 +406,10 @@ pub fn drainPendingLoad() void {
     if (load and n > 0 and n < url.len) {
         if (card) |picked| {
             // A queued card pick: its title, and the cover staged at the click.
-            if (picked.remote and !sameSeriesAsOpen(url[0..n])) reader_cover_len = 0;
+            if (picked.cover_len > 0)
+                stageReaderCover(picked.cover[0..picked.cover_len])
+            else if (picked.remote and !sameSeriesAsOpen(url[0..n]))
+                reader_cover_len = 0;
             @memcpy(state.app.comic.title[0..picked.title_len], picked.title[0..picked.title_len]);
             state.app.comic.title_len = picked.title_len;
             loadComicIssue(url[0..n], null);
@@ -597,11 +607,23 @@ pub fn tickResume(force: bool) void {
     if (page >= cm.page_count) return;
     if (page == resume_saved_page) return;
     const now = io_global.milliTimestamp();
-    // Not yet due: leave resume_saved_page stale so a later frame retries.
-    if (!force and now - resume_last_write_ms < RESUME_DEBOUNCE_MS) return;
+    // Not yet due: leave resume_saved_page stale so a later frame retries
+    // (resumeWritePending arms that frame on an idle desktop). The last page
+    // is written at once: it is what marks the chapter read.
+    const finishing = comic_library.isFinished(page, cm.page_count);
+    if (!force and !finishing and now - resume_last_write_ms < RESUME_DEBOUNCE_MS) return;
     resume_saved_page = page;
     resume_last_write_ms = now;
     saveResume(page);
+}
+
+/// A page reached but not yet saved (debounced). The desktop loop sleeps
+/// when idle, so it arms a timer while this holds, or the last page turned
+/// would never reach disk. UI-THREAD ONLY.
+pub fn resumeWritePending() bool {
+    const cm = &state.app.comic;
+    if (cm.page_count == 0 or cm.pending_resume_page > 0 or cm.is_loading.load(.acquire)) return false;
+    return cm.current_page < cm.page_count and cm.current_page != resume_saved_page;
 }
 
 /// Jump the reader to the persisted page once the issue's pages have staged.

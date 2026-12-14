@@ -157,6 +157,10 @@ var title_route: [512]u8 = undefined;
 var title_route_len: usize = 0;
 var title_series: [256]u8 = undefined;
 var title_series_len: usize = 0;
+/// The header this file last wrote: the same text again means nothing new
+/// was staged since, so it is not a series name.
+var title_written: [256]u8 = undefined;
+var title_written_len: usize = 0;
 
 /// The reader header becomes "<series> · <chapter>", or the chapter name
 /// alone when the series has no name (a pasted route). Loader thread, like
@@ -169,7 +173,12 @@ pub fn setReaderTitle(series_route: []const u8, chapter_title: []const u8) void 
     {
         mutex.lock();
         defer mutex.unlock();
-        if (title_route_len > 0 and std.mem.eql(u8, title_route[0..title_route_len], series_route)) {
+        const existing_header = cm.title[0..cm.title_len];
+        const same_route = title_route_len > 0 and std.mem.eql(u8, title_route[0..title_route_len], series_route);
+        // A cached empty name (the series first opened from a pasted route)
+        // gives way to one staged later, by a card or the series page.
+        const staged_since = existing_header.len > 0 and !std.mem.eql(u8, existing_header, title_written[0..title_written_len]);
+        if (same_route and (title_series_len > 0 or !staged_since)) {
             series = series_buf_local[0..copyInto(&series_buf_local, title_series[0..title_series_len])];
         } else {
             const existing = cm.title[0..cm.title_len];
@@ -187,6 +196,9 @@ pub fn setReaderTitle(series_route: []const u8, chapter_title: []const u8) void 
     else
         chapter_title;
     cm.title_len = copyInto(&cm.title, text);
+    mutex.lock();
+    defer mutex.unlock();
+    title_written_len = copyInto(&title_written, cm.title[0..cm.title_len]);
 }
 
 // ── The published list (one series at a time) ──
@@ -747,4 +759,12 @@ test "Browse regression chapter list titles keep one series name across chapters
     try t.expectEqualStrings("Chapter 1", cm.title[0..cm.title_len]);
     setReaderTitle("suwayomi:7", "Chapter 2");
     try t.expectEqualStrings("Chapter 2", cm.title[0..cm.title_len]);
+    // The same series picked later from a card: its name is taken.
+    const named = "Grand Blue";
+    @memcpy(cm.title[0..named.len], named);
+    cm.title_len = named.len;
+    setReaderTitle("suwayomi:7", "Chapter 3");
+    try t.expectEqualStrings("Grand Blue · Chapter 3", cm.title[0..cm.title_len]);
+    var name_buf: [64]u8 = undefined;
+    try t.expectEqualStrings("Grand Blue", seriesName("suwayomi:7", &name_buf));
 }

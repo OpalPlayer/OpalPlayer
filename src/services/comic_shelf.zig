@@ -95,14 +95,15 @@ fn refreshWorker(force: bool) void {
     }
 }
 
-/// The line under a shelf card: where the reading stands.
-pub fn caption(out: []u8, last_title: []const u8, last_finished: bool, new_count: u32) []const u8 {
-    if (last_finished and new_count == 0) return "Caught up";
+/// The line under a shelf card: where the reading stands. `unread_count`:
+/// chapters listed after the one read last.
+pub fn caption(out: []u8, last_title: []const u8, last_finished: bool, unread_count: u32) []const u8 {
+    if (last_finished and unread_count == 0) return "Caught up";
     if (last_title.len == 0) return if (last_finished) "Read" else "Reading";
     return std.fmt.bufPrint(out, "{s} {s}", .{ if (last_finished) "Read" else "On", last_title }) catch last_title;
 }
 
-/// The card's corner badge: chapters newer than the one read last.
+/// The card's corner badge: chapters the source added since the last read.
 pub fn newBadge(out: []u8, new_count: u32) ?[]const u8 {
     if (new_count == 0) return null;
     return std.fmt.bufPrint(out, "{d} new", .{new_count}) catch null;
