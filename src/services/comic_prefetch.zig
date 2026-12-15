@@ -35,7 +35,7 @@ pub fn preloadable(route: []const u8) bool {
     if (split.chapter == null) return false;
     return pure.mangaIdFromRoute(split.series) != null or suwayomi.mangaIdFromRoute(split.series) != null or
         madara.mangaUrlFromRoute(split.series) != null or std.mem.startsWith(u8, split.series, mt.SCHEME) or
-        heancms.slugFromRoute(split.series) != null;
+        heancms.slugFromRoute(split.series) != null or std.mem.startsWith(u8, split.series, "weebcentral:");
 }
 
 /// Start preloading `route` (the open chapter's next). Nothing when it is
@@ -132,6 +132,8 @@ fn preloadWorker(job: Job) void {
         @import("comic_sources/suwayomi.zig").chapterPageUrls(manga_id, key, &urls.urls, &urls.lens)
     else if (heancms.slugFromRoute(split.series)) |slug|
         @import("comic_sources/heancms.zig").chapterPageUrls(slug, key, &urls.urls, &urls.lens)
+    else if (std.mem.startsWith(u8, split.series, "weebcentral:"))
+        @import("comic_sources/expanded.zig").weebPageUrls(key, &urls.urls, &urls.lens)
     else if (madara.mangaUrlFromRoute(split.series) != null or std.mem.startsWith(u8, split.series, mt.SCHEME))
         @import("comic_sources/wp_manga.zig").chapterPageUrls(split.series, key, &urls.urls, &urls.lens, &urls.referer, &urls.referer_len)
     else

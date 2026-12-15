@@ -159,6 +159,42 @@ pub fn weebImages(out: []u8, base: []const u8, chapter: []const u8) ?[]const u8 
     return std.fmt.bufPrint(out, "{s}/images?is_prev=False&current_page=1&reading_style=long_strip", .{url}) catch null;
 }
 
+/// One chapter on a Weeb Central full chapter list: its link
+/// ("/chapters/<id>") and the name the site shows ("Episode. 85").
+pub const WeebChapter = struct { path: []const u8, name: []const u8 };
+
+/// The chapters on a Weeb Central full chapter list, in site order
+/// (newest first). The name is the first plain `<span class="">` inside the
+/// link; a link without one yields an empty name.
+pub const WeebChapterIter = struct {
+    html: []const u8,
+    pos: usize = 0,
+
+    pub fn next(self: *WeebChapterIter) ?WeebChapter {
+        const open = "<a href=\"";
+        while (std.mem.indexOfPos(u8, self.html, self.pos, open)) |at| {
+            const href_start = at + open.len;
+            const href_end = std.mem.indexOfScalarPos(u8, self.html, href_start, '"') orelse return null;
+            const end = std.mem.indexOfPos(u8, self.html, href_end, "</a>") orelse self.html.len;
+            self.pos = end;
+            const href = self.html[href_start..href_end];
+            const marker = std.mem.indexOf(u8, href, "/chapters/") orelse continue;
+            const path = href[marker..];
+            if (path.len <= "/chapters/".len) continue;
+            const body = self.html[href_end..end];
+            const span = "<span class=\"\">";
+            const name = if (std.mem.indexOf(u8, body, span)) |s| blk: {
+                const text_start = s + span.len;
+                const text_end = std.mem.indexOfScalarPos(u8, body, text_start, '<') orelse body.len;
+                break :blk std.mem.trim(u8, body[text_start..text_end], " \t\r\n");
+            } else "";
+            return .{ .path = path, .name = name };
+        }
+        self.pos = self.html.len;
+        return null;
+    }
+};
+
 pub const ComicViewer = struct { directory: []const u8, pages: usize, image_origin: ?[]const u8 = null };
 
 fn comicBookImageOrigin(body: []const u8, directory: []const u8) ?[]const u8 {
@@ -254,6 +290,29 @@ test "Weeb Central resolves full chapter list and image endpoint" {
     try std.testing.expectEqualStrings("https://wc.test/series/01J76XY7E9FNDZ1DBBM6PBJPFK/full-chapter-list", weebChapterList(&out, "https://wc.test", "/series/01J76XY7E9FNDZ1DBBM6PBJPFK/One-Piece").?);
     try std.testing.expect(weebChapterList(&out, "https://wc.test", "/series/short/Title") == null);
     try std.testing.expectEqualStrings("https://wc.test/chapters/id/images?is_prev=False&current_page=1&reading_style=long_strip", weebImages(&out, "https://wc.test", "/chapters/id").?);
+}
+
+test "Weeb Central chapter list gives each chapter's link and name, newest first" {
+    const body =
+        \\<div><a href="https://wc.test/series/01J76XY7E9FNDZ1DBBM6PBJPFK/One-Piece">Series</a>
+        \\<a href="/chapters/01M3JG309R9S8TTPX879FV9XC6" class="flex"><span class="me-2"><img src="/b.svg" alt=""></span>
+        \\<span class="grow"><span class="">Episode. 85</span><span class="hidden">Last Read</span></span></a>
+        \\<a href="https://wc.test/chapters/01M1021SND0HP1G3AH2ZBEXVMD"><span class="grow"><span class="">
+        \\  Chapter 84.5 </span></span></a>
+        \\<a href="/chapters/"><span class="">Broken</span></a>
+        \\<a href="/chapters/01KYFPEH6FQ2GB8V7RD0KMZ9ES">no name</a></div>
+    ;
+    var it = WeebChapterIter{ .html = body };
+    const first = it.next().?;
+    try std.testing.expectEqualStrings("/chapters/01M3JG309R9S8TTPX879FV9XC6", first.path);
+    try std.testing.expectEqualStrings("Episode. 85", first.name);
+    const second = it.next().?;
+    try std.testing.expectEqualStrings("/chapters/01M1021SND0HP1G3AH2ZBEXVMD", second.path);
+    try std.testing.expectEqualStrings("Chapter 84.5", second.name);
+    const third = it.next().?;
+    try std.testing.expectEqualStrings("/chapters/01KYFPEH6FQ2GB8V7RD0KMZ9ES", third.path);
+    try std.testing.expectEqualStrings("", third.name);
+    try std.testing.expect(it.next() == null);
 }
 
 test "ComicBookPlus viewer preserves page count and rejects unsafe paths" {

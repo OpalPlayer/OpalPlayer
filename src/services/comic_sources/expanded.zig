@@ -9,6 +9,7 @@ const expanded = @import("../expanded_reading_pure.zig");
 const comicfury = @import("../comicfury_pure.zig");
 const madara = @import("../manga_madara_pure.zig");
 const core = @import("../comics.zig");
+const chapter_list = @import("../comic_chapter_list.zig");
 
 pub fn fetchExpandedComicPage(query: []const u8, page: u32, gen: u32, start_hint: usize, id: []const u8) usize {
     const cfg = @import("../../core/source_config.zig");
@@ -185,34 +186,89 @@ pub fn loadExpandedComic(id: []const u8, raw_detail: []const u8, gen: u32) bool 
             logs.pushLog("warn", "comics", "Comic exceeds the reader's page limit", false);
             state.showToastTyped(std.fmt.comptimePrint("This issue exceeds the {d}-page reader limit", .{state.MAX_COMIC_PAGES}), .warning);
         }
-    } else {
-        var url_buf: [1200]u8 = undefined;
-        const chapters_url = expanded.weebChapterList(&url_buf, base, detail) orelse return false;
-        const n = core.fetchMaybeUnblocked(chapters_url, body);
-        var it = expanded.html.AnchorIter{ .html = body[0..n], .path = "/chapters/" };
-        // Site order is newest first; start reading at its oldest chapter.
-        var chapter_buf: [1024]u8 = undefined;
-        var chapter_len: usize = 0;
-        while (it.next()) |chapter| {
-            if (chapter.url.len > chapter_buf.len) continue;
-            @memcpy(chapter_buf[0..chapter.url.len], chapter.url);
-            chapter_len = chapter.url.len;
-        }
-        if (chapter_len == 0 or workers.isQuitting()) return false;
-        const images_url = expanded.weebImages(&url_buf, base, chapter_buf[0..chapter_len]) orelse return false;
-        const pn = core.fetchMaybeUnblocked(images_url, body);
-        var pos: usize = 0;
-        while (std.mem.indexOfPos(u8, body[0..pn], pos, "<img")) |im| {
-            if (count >= state.app.comic.page_urls.len) break;
-            const gt = std.mem.indexOfScalarPos(u8, body[0..pn], im, '>') orelse break;
-            pos = gt + 1;
-            const src = expanded.html.attr(body[im..pos], "src") orelse continue;
-            if (!std.mem.startsWith(u8, src, "https://") or src.len >= state.app.comic.page_urls[count].len) continue;
-            @memcpy(state.app.comic.page_urls[count][0..src.len], src);
-            state.app.comic.page_url_lens[count] = src.len;
-            count += 1;
-        }
-    }
+    } else return false;
     state.app.comic.page_count = count;
     return count > 0;
+}
+
+// ── Weeb Central ──
+// A series route is `weebcentral:<series page>`; its chapters are on the
+// shared chapter list (comic_chapter_list), so a chapter opens as
+// `<series route>#ch=/chapters/<id>` with next, previous and read marks like
+// the other manga sources.
+pub const WEEB_SCHEME = "weebcentral:";
+
+fn weebBase(out: []u8) ?[]const u8 {
+    const raw = @import("../../core/source_config.zig").copyValue("weebcentral", "base", out) orelse return null;
+    return out[0..raw.len];
+}
+
+/// The series' chapters, from its full chapter list page.
+pub fn fetchWeebList(detail: []const u8, list: *chapter_list.Builder) bool {
+    var base_buf: [512]u8 = undefined;
+    const base = weebBase(&base_buf) orelse return false;
+    var url_buf: [1200]u8 = undefined;
+    const chapters_url = expanded.weebChapterList(&url_buf, base, detail) orelse return false;
+    // ~1.9 KB a chapter: a 1000-chapter series is about 2 MB.
+    const body = alloc.alloc(u8, 4 * 1024 * 1024) catch return false;
+    defer alloc.free(body);
+    const n = core.fetchMaybeUnblocked(chapters_url, body);
+    if (n == 0 or workers.isQuitting()) return false;
+    var it = expanded.WeebChapterIter{ .html = body[0..n] };
+    while (it.next()) |chapter| list.add(.{ .key = chapter.path, .title = if (chapter.name.len > 0) chapter.name else "Chapter" });
+    return list.rows.items.len > 0;
+}
+
+/// The page images of chapter `path` ("/chapters/<id>"), into `urls`.
+pub fn weebPageUrls(path: []const u8, urls: [][512]u8, lens: []usize) usize {
+    var base_buf: [512]u8 = undefined;
+    const base = weebBase(&base_buf) orelse return 0;
+    var url_buf: [1200]u8 = undefined;
+    const images_url = expanded.weebImages(&url_buf, base, path) orelse return 0;
+    const body = alloc.alloc(u8, 1024 * 1024) catch return 0;
+    defer alloc.free(body);
+    const n = core.fetchMaybeUnblocked(images_url, body);
+    var count: usize = 0;
+    var pos: usize = 0;
+    while (std.mem.indexOfPos(u8, body[0..n], pos, "<img")) |im| {
+        if (count >= urls.len or count >= lens.len) break;
+        const gt = std.mem.indexOfScalarPos(u8, body[0..n], im, '>') orelse break;
+        pos = gt + 1;
+        const src = expanded.html.attr(body[im..pos], "src") orelse continue;
+        if (!std.mem.startsWith(u8, src, "https://") or src.len >= urls[count].len) continue;
+        @memcpy(urls[count][0..src.len], src);
+        lens[count] = src.len;
+        count += 1;
+    }
+    return count;
+}
+
+/// Open a Weeb Central chapter: `requested` (a chapter path), else the
+/// series' first chapter.
+pub fn loadWeebPages(series_route: []const u8, requested: ?[]const u8) bool {
+    if (!std.mem.startsWith(u8, series_route, WEEB_SCHEME)) return false;
+    const detail = series_route[WEEB_SCHEME.len..];
+    var list = chapter_list.cached(series_route) orelse chapter_list.Builder{};
+    defer list.deinit();
+    var open = list.pick(requested);
+    if (open == null) {
+        list.deinit();
+        list = .{};
+        if (!fetchWeebList(detail, &list)) return false;
+        open = list.pick(requested);
+    }
+    const open_row = open orelse {
+        logs.pushLog("warn", "comics", "Weeb Central: that chapter is not on the series' list", false);
+        return false;
+    };
+    const row = &list.rows.items[open_row];
+    var name_buf: [160]u8 = undefined;
+    const name_len = @min(row.title_len, name_buf.len);
+    @memcpy(name_buf[0..name_len], row.titleSlice()[0..name_len]);
+    const count = weebPageUrls(row.keySlice(), &state.app.comic.page_urls, &state.app.comic.page_url_lens);
+    if (count == 0 or workers.isQuitting()) return false;
+    state.app.comic.page_count = count;
+    chapter_list.setReaderTitle(series_route, name_buf[0..name_len]);
+    chapter_list.publish(&list, series_route, open_row);
+    return true;
 }

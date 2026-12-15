@@ -12,6 +12,8 @@ match the tag exactly.
 
 ## Unreleased
 
+- **Find elsewhere shows the series you're reading, best match first.** Results are ranked by how well they name the series, counting the titles About this series knows it by, and results for other series (a webcomic that shares the word "ni") are hidden unless nothing matches.
+- **Weeb Central reads chapter to chapter.** It now has the full chapter list, next and previous, read marks, Reading shelf updates and the next chapter downloaded ahead, like the other manga sources. Before, it opened only the series' first chapter.
 - **Continuing a comic from the Reading shelf keeps the series name.** The reader header reads "Series · Chapter" again instead of the chapter alone, and About this series and Find elsewhere look up the series rather than "Vol. 2 Ch. 5".
 - **Finishing a comic chapter marks it read right away.** The last page is saved at once, and the desktop app wakes to save a page it was holding back, so a chapter finished just before the app went idle no longer shows as unfinished on the shelf and in the chapter list.
 - **The Reading shelf's "new" badge means new.** It counts chapters the source added since you last read the series, not every chapter after the one you're on (a series just started no longer shows "91 new"). The caption still says where you are, and the web API gives the backlog as `unread`.
