@@ -14,6 +14,7 @@ const mangadex_source = @import("comic_sources/mangadex.zig");
 const suwayomi_source = @import("comic_sources/suwayomi.zig");
 const wp_manga_source = @import("comic_sources/wp_manga.zig");
 const heancms_source = @import("comic_sources/heancms.zig");
+const weeb_source = @import("comic_sources/expanded.zig");
 const madara = @import("manga_madara_pure.zig");
 const mt = @import("manga_themesia_pure.zig");
 const heancms = @import("manga_heancms_pure.zig");
@@ -34,7 +35,7 @@ var last_auto_ms: i64 = 0;
 pub fn refreshable(route: []const u8) bool {
     return pure.mangaIdFromRoute(route) != null or suwayomi.mangaIdFromRoute(route) != null or
         madara.mangaUrlFromRoute(route) != null or std.mem.startsWith(u8, route, mt.SCHEME) or
-        heancms.slugFromRoute(route) != null;
+        heancms.slugFromRoute(route) != null or std.mem.startsWith(u8, route, weeb_source.WEEB_SCHEME);
 }
 
 pub fn refreshing() bool {
@@ -85,6 +86,8 @@ fn refreshWorker(force: bool) void {
             wp_manga_source.fetchThemesiaList(route[mt.SCHEME.len..], &list)
         else if (heancms.slugFromRoute(route)) |slug|
             heancms_source.fetchList(slug, &list)
+        else if (std.mem.startsWith(u8, route, weeb_source.WEEB_SCHEME))
+            weeb_source.fetchWeebList(route[weeb_source.WEEB_SCHEME.len..], &list)
         else
             false;
         if (!ok) {

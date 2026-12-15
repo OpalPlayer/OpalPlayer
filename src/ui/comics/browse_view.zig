@@ -238,7 +238,7 @@ pub fn renderContent() void {
         defer row.deinit();
         var col: usize = 0;
         while (col < cols and base + col < visible_count) : (col += 1) {
-            renderCoverCard(base + col, cw);
+            renderCoverCard(core.displaySlot(base + col), cw);
         }
     }
 

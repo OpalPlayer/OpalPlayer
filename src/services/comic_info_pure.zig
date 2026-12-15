@@ -271,6 +271,86 @@ pub fn titleMatches(asked: []const u8, candidate: []const u8) bool {
     return std.mem.indexOf(u8, a, b) != null or std.mem.indexOf(u8, b, a) != null;
 }
 
+/// How well a search result's title names the series looked for, as any of
+/// `names` (the name read, AniList's title, its other titles): 4 the same
+/// name, 3 one name inside the other with at least a third of it
+/// ("The Eminence in Shadow: Master of Garden"), 2 at least two thirds of
+/// the name's words, 0 another series ("Kage Usagi" for "Kage no
+/// Jitsuryokusha ni Naritakute").
+pub fn findScore(names: []const []const u8, title: []const u8) u8 {
+    var t_buf: [256]u8 = undefined;
+    const t = normalized(title, &t_buf);
+    if (t.len == 0) return 0;
+    var best: u8 = 0;
+    for (names) |name| {
+        var n_buf: [256]u8 = undefined;
+        const n = normalized(name, &n_buf);
+        if (n.len == 0) continue;
+        if (std.mem.eql(u8, n, t)) return 4;
+        const short = @min(n.len, t.len);
+        const long = @max(n.len, t.len);
+        if (short >= 4 and short * 3 >= long and
+            (std.mem.indexOf(u8, n, t) != null or std.mem.indexOf(u8, t, n) != null))
+        {
+            best = @max(best, 3);
+        } else if (mostWordsIn(name, title)) best = @max(best, 2);
+    }
+    return best;
+}
+
+/// At least two of `name`'s words, and two thirds of them, are words of
+/// `title`. Words are runs of letters and digits; short ones ("no", "ni")
+/// and "the"/"and" do not count.
+fn mostWordsIn(name: []const u8, title: []const u8) bool {
+    var words: usize = 0;
+    var found: usize = 0;
+    var it = WordIter{ .text = name };
+    while (it.next()) |word| {
+        words += 1;
+        var in_title = WordIter{ .text = title };
+        while (in_title.next()) |other| {
+            if (std.ascii.eqlIgnoreCase(word, other)) {
+                found += 1;
+                break;
+            }
+        }
+    }
+    return words >= 2 and found * 3 >= words * 2;
+}
+
+const WordIter = struct {
+    text: []const u8,
+    pos: usize = 0,
+
+    fn next(self: *WordIter) ?[]const u8 {
+        while (self.pos < self.text.len) {
+            while (self.pos < self.text.len and !std.ascii.isAlphanumeric(self.text[self.pos])) self.pos += 1;
+            const start = self.pos;
+            while (self.pos < self.text.len and std.ascii.isAlphanumeric(self.text[self.pos])) self.pos += 1;
+            const word = self.text[start..self.pos];
+            if (word.len < 3 or std.ascii.eqlIgnoreCase(word, "the") or std.ascii.eqlIgnoreCase(word, "and")) continue;
+            return word;
+        }
+        return null;
+    }
+};
+
+test "Comic info: find results score by how well they name the series" {
+    const names = [_][]const u8{ "Kage no Jitsuryokusha ni Naritakute!", "The Eminence in Shadow" };
+    try std.testing.expectEqual(@as(u8, 4), findScore(&names, "Kage no Jitsuryokusha ni Naritakute"));
+    try std.testing.expectEqual(@as(u8, 4), findScore(&names, "The Eminence in Shadow"));
+    try std.testing.expectEqual(@as(u8, 3), findScore(&names, "The Eminence in Shadow: Master of Garden ~Seven Shadows Chronicles~"));
+    try std.testing.expectEqual(@as(u8, 3), findScore(&names, "Kage no Jitsuryokusha ni Naritakute! Shadow Gaiden"));
+    try std.testing.expectEqual(@as(u8, 0), findScore(&names, "Kage Usagi"));
+    try std.testing.expectEqual(@as(u8, 0), findScore(&names, "KAGE NO TSUMI"));
+    try std.testing.expectEqual(@as(u8, 0), findScore(&names, "NI IDEA [Espa\u{f1}ol]"));
+    try std.testing.expectEqual(@as(u8, 0), findScore(&names, "Kapangyarihan ni Juilo Sandoval"));
+    try std.testing.expectEqual(@as(u8, 0), findScore(&names, ""));
+    // Same words in another order or with extra ones.
+    const solo = [_][]const u8{"Solo Leveling Ragnarok"};
+    try std.testing.expectEqual(@as(u8, 2), findScore(&solo, "Ragnarok: Solo Leveling"));
+}
+
 fn str(o: std.json.ObjectMap, key: []const u8) []const u8 {
     const v = o.get(key) orelse return "";
     return if (v == .string) v.string else "";
@@ -483,7 +563,7 @@ pub fn cleanSynopsis(raw: []const u8, out: []u8) usize {
 /// A series from a manga source (looked up on AniList first); anything else
 /// is looked up on ComicVine first when the user has a key.
 pub fn mangaRoute(route: []const u8) bool {
-    const schemes = [_][]const u8{ "mangadex:", "suwayomi:", "madara:", "themesia:", "heancms:" };
+    const schemes = [_][]const u8{ "mangadex:", "suwayomi:", "madara:", "themesia:", "heancms:", "weebcentral:" };
     for (schemes) |s| if (std.mem.startsWith(u8, route, s)) return true;
     return std.mem.indexOf(u8, route, "mangadex.org") != null;
 }

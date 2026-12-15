@@ -111,6 +111,7 @@ fn searchAllSources(name: []const u8) void {
     search_rows_mutex.lock();
     sr_count = 0;
     search_rows_mutex.unlock();
+    setFindNames(name, query);
     var target: comic_handoff.Target = .{};
     target.series.set(query);
     target.title.set(query);
@@ -120,6 +121,98 @@ fn searchAllSources(name: []const u8) void {
 
 /// The chapter a "find elsewhere" search is for, while its results show.
 pub var found_chapter: ?u32 = null;
+
+// ── Find elsewhere ranking ──
+// Every installed source answers a series search, and the catalogs that
+// match any word ("ni", "kage") answer first. The results show best name
+// match first (comic_info_pure.findScore against the series' names: the name
+// read, AniList's title and other titles), and results naming another series
+// are hidden unless nothing matches. Rows stay where the sources wrote them
+// (covers load by slot); `display_slots` is the order shown.
+// Guarded by search_rows_mutex.
+const FIND_NAMES = 8;
+var find_names: [FIND_NAMES][160]u8 = undefined;
+var find_name_lens: [FIND_NAMES]usize = @splat(0);
+var find_name_count: usize = 0;
+/// The search the names rank; 0 when no find search is showing.
+var find_generation: u32 = 0;
+var display_slots: [MAX_SEARCH_RESULTS]usize = undefined;
+var display_len: usize = 0;
+const DisplayKey = struct { generation: u32, count: usize, busy: bool, ranked: u32 };
+var display_key: ?DisplayKey = null;
+
+/// The names a find search ranks by: `name` (as the series was read),
+/// `query`, and what About this series knows it as. UI thread.
+fn setFindNames(name: []const u8, query: []const u8) void {
+    const comic_info = @import("comic_info.zig");
+    const info = alloc.create(comic_info.Info) catch null;
+    defer if (info) |ptr| alloc.destroy(ptr);
+    const found = if (info) |ptr| comic_info.snapshot(name, ptr) == .found else false;
+    search_rows_mutex.lock();
+    defer search_rows_mutex.unlock();
+    find_name_count = 0;
+    addFindNameLocked(name);
+    addFindNameLocked(query);
+    if (found) {
+        const ptr = info.?;
+        addFindNameLocked(ptr.titleSlice());
+        for (ptr.aliasesSlice()) |*alias| addFindNameLocked(alias.titleSlice());
+    }
+    find_generation = search_gen.load(.acquire);
+    display_key = null;
+}
+
+fn addFindNameLocked(name: []const u8) void {
+    const trimmed = std.mem.trim(u8, name, " ");
+    if (trimmed.len == 0 or find_name_count >= FIND_NAMES) return;
+    const n = @min(trimmed.len, find_names[0].len);
+    for (0..find_name_count) |i| if (std.mem.eql(u8, find_names[i][0..find_name_lens[i]], trimmed[0..n])) return;
+    @memcpy(find_names[find_name_count][0..n], trimmed[0..n]);
+    find_name_lens[find_name_count] = n;
+    find_name_count += 1;
+}
+
+/// Bring `display_slots` up to date with the rows. search_rows_mutex held.
+fn refreshDisplayLocked() void {
+    const count = @min(sr_count, MAX_SEARCH_RESULTS);
+    const generation = search_gen.load(.acquire);
+    const ranked = find_name_count > 0 and find_generation == generation;
+    const key: DisplayKey = .{ .generation = generation, .count = count, .busy = searching(), .ranked = if (ranked) find_generation else 0 };
+    if (display_key) |k| if (std.meta.eql(k, key)) return;
+    display_key = key;
+    if (!ranked) {
+        for (0..count) |i| display_slots[i] = i;
+        display_len = count;
+        return;
+    }
+    var names: [FIND_NAMES][]const u8 = undefined;
+    for (0..find_name_count) |i| names[i] = find_names[i][0..find_name_lens[i]];
+    var scores: [MAX_SEARCH_RESULTS]u8 = undefined;
+    for (0..count) |i| scores[i] = @import("comic_info_pure.zig").findScore(names[0..find_name_count], sr_titles[i][0..@min(sr_title_lens[i], sr_titles[i].len)]);
+    display_len = 0;
+    var score: u8 = 4;
+    while (score > 0) : (score -= 1) {
+        for (0..count) |i| if (scores[i] == score) {
+            display_slots[display_len] = i;
+            display_len += 1;
+        };
+    }
+    // Nothing names the series: once every source has answered, show what
+    // they found rather than an empty page.
+    if (display_len == 0 and !key.busy) {
+        for (0..count) |i| display_slots[i] = i;
+        display_len = count;
+    }
+}
+
+/// The row slot shown at grid position `pos`; MAX_SEARCH_RESULTS (no row)
+/// past the end.
+pub fn displaySlot(pos: usize) usize {
+    search_rows_mutex.lock();
+    defer search_rows_mutex.unlock();
+    refreshDisplayLocked();
+    return if (pos < display_len) display_slots[pos] else MAX_SEARCH_RESULTS;
+}
 
 pub fn requestFindElsewhere(chapter: ?u32) void {
     find_request.store(if (chapter) |n| n +| 2 else 1, .release);
@@ -1198,14 +1291,19 @@ fn fetchComicThread(gen: u32, epoch: u32) void {
         if (ok) downloadOpenedComic(gen);
         return;
     }
-    inline for (.{ "weebcentral", "comicbookplus" }) |id| {
-        const scheme = id ++ ":";
-        if (std.mem.startsWith(u8, url, scheme)) {
-            const ok = expanded_source.loadExpandedComic(id, url[scheme.len..], gen);
-            if (state.app.comic.dl_gen.load(.acquire) != gen) return;
-            if (ok) downloadOpenedComic(gen) else loadError("Reading source returned no pages");
-            return;
-        }
+    if (std.mem.startsWith(u8, url, expanded_source.WEEB_SCHEME)) {
+        // `weebcentral:<series page>#ch=/chapters/<id>` from the chapter list.
+        const split = chapters.splitRoute(url);
+        const ok = expanded_source.loadWeebPages(split.series, split.chapter);
+        if (state.app.comic.dl_gen.load(.acquire) != gen) return;
+        if (ok) downloadOpenedComic(gen) else loadError("Weeb Central returned no pages");
+        return;
+    }
+    if (std.mem.startsWith(u8, url, "comicbookplus:")) {
+        const ok = expanded_source.loadExpandedComic("comicbookplus", url["comicbookplus:".len..], gen);
+        if (state.app.comic.dl_gen.load(.acquire) != gen) return;
+        if (ok) downloadOpenedComic(gen) else loadError("Reading source returned no pages");
+        return;
     }
 
     // ── MangaDex cards carry a `mangadex:<uuid>` pseudo-URL ──
@@ -1768,7 +1866,16 @@ pub fn searching() bool {
     return search_pending.load(.acquire) or sr_searching_v.load(.acquire) or loading_more.load(.acquire);
 }
 
+/// Results shown (a find search hides results naming another series).
 pub fn searchCount() usize {
+    search_rows_mutex.lock();
+    defer search_rows_mutex.unlock();
+    refreshDisplayLocked();
+    return display_len;
+}
+
+/// Results the sources wrote, shown or not: what paging counts.
+fn rowCount() usize {
     search_rows_mutex.lock();
     defer search_rows_mutex.unlock();
     return @min(sr_count, MAX_SEARCH_RESULTS);
@@ -1779,8 +1886,9 @@ pub fn searchCount() usize {
 /// yielding, and never hold it across a call that could re-enter comics.zig.
 /// (Same contract the render path already lives with; a copy per row would cost
 /// 120 × 928 bytes for no benefit.)
-pub fn searchRow(i: usize) ?SearchRow {
-    if (i >= searchCount()) return null;
+pub fn searchRow(pos: usize) ?SearchRow {
+    const i = displaySlot(pos);
+    if (i >= rowCount()) return null;
     return .{
         .url = sr_urls[i][0..@min(sr_url_lens[i], sr_urls[i].len)],
         .title = sr_titles[i][0..@min(sr_title_lens[i], sr_titles[i].len)],
@@ -1816,8 +1924,9 @@ pub fn ownedSearchRow(i: usize) ?OwnedSearchRow {
 pub fn copySearchSnapshot(out: []OwnedSearchRow) usize {
     search_rows_mutex.lock();
     defer search_rows_mutex.unlock();
-    const count = @min(@min(sr_count, MAX_SEARCH_RESULTS), out.len);
-    for (out[0..count], 0..) |*row, i| row.* = copySearchRowLocked(i);
+    refreshDisplayLocked();
+    const count = @min(display_len, out.len);
+    for (out[0..count], 0..) |*row, pos| row.* = copySearchRowLocked(display_slots[pos]);
     return count;
 }
 
@@ -1974,7 +2083,7 @@ pub fn loadPopularOnce() void {
 }
 
 pub fn hasMoreResults() bool {
-    return more_available and searchCount() < MAX_SEARCH_RESULTS;
+    return more_available and rowCount() < MAX_SEARCH_RESULTS;
 }
 pub fn loadingMoreResults() bool {
     return loading_more.load(.acquire);
@@ -2201,7 +2310,7 @@ pub fn loadMoreResults() void {
     search_command_mutex.lock();
     defer search_command_mutex.unlock();
     if (!more_available or searching()) return;
-    const count = searchCount();
+    const count = rowCount();
     if (count == 0 or count >= MAX_SEARCH_RESULTS) return;
     if (loading_more.swap(true, .acq_rel)) return;
     workers.spawn(loadMoreWorker, .{search_gen.load(.acquire)}) catch {
