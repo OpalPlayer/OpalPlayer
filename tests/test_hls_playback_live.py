@@ -8,7 +8,6 @@ from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import shutil
-import sqlite3
 import subprocess
 import threading
 import time
@@ -48,7 +47,7 @@ class HlsPlaybackLiveTest(unittest.TestCase):
         threading.Thread(target=self.fixture.serve_forever,daemon=True).start()
         self.addCleanup(self.fixture.server_close); self.addCleanup(self.fixture.shutdown)
         profile=self.opal.config_root/'opal'; profile.mkdir(parents=True)
-        with sqlite3.connect(profile/'opal.db') as db:
+        with live.database(profile/'opal.db') as db:
             db.execute("CREATE TABLE config(key TEXT PRIMARY KEY,value TEXT NOT NULL DEFAULT '')")
             db.executemany('INSERT INTO config VALUES(?,?)',[('web_port',str(live.PORT)),('web_bind','loopback'),('web_remote','1'),('auto_download_subs','0'),('playback_volume','0')])
         token=self.opal.start(); account=live.register('local-hls-fixture',host=self.opal.loopback_authority,setup_token=token)
@@ -63,6 +62,15 @@ class HlsPlaybackLiveTest(unittest.TestCase):
             if predicate(state): return state
             time.sleep(.1)
         self.fail('HLS playback did not reach expected state: '+str({key:state.get(key) for key in ('active','dur','pos','paused','buffering')}))
+    def test_load_starts_first_stream(self):
+        url=f'http://127.0.0.1:{self.fixture.server_port}/fixture.m3u8'
+        response=live.request('POST','/api/load',host=self.opal.loopback_authority,
+                              extra_headers=self.headers,form={'url':url})
+        self.assertEqual(response.status,200)
+        self.assertEqual(response.json(),{'ok':True,'action':'load'})
+        self.until(lambda d:d.get('active') and d.get('dur',0)>=15 and d.get('pos',0)>.25)
+        self.assertIn('/fixture.m3u8',HlsFiles.requests)
+
     def test_generated_hls_shared_dispatch_pause_seek_and_resume(self):
         url=f'http://127.0.0.1:{self.fixture.server_port}/fixture.m3u8'
         self.api('open?'+urlencode({'url':url,'title':'Generated local HLS fixture'}),'POST')
