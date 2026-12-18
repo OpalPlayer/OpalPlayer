@@ -43,6 +43,9 @@ const Snapshot = struct {
     key: layout.QueryKey = .{},
 };
 var snapshot_mutex: @import("../core/sync.zig").Mutex = .{};
+// The worker publishes to pending. Only the UI swaps the active snapshot,
+// before borrowing either slice for this frame.
+var pending: ?*Snapshot = null;
 var snapshot: ?*Snapshot = null;
 var requested_key: layout.QueryKey = .{};
 var snapshot_busy = false;
@@ -52,7 +55,7 @@ fn ensureSnapshot(query: []const u8) void {
     snapshot_mutex.lock();
     defer snapshot_mutex.unlock();
     requested_key = key;
-    if (snapshot_busy or (snapshot != null and snapshot.?.key.eql(key))) return;
+    if (snapshot_busy or pending != null or (snapshot != null and snapshot.?.key.eql(key))) return;
     if (@import("../core/workers.zig").isQuitting()) return;
     snapshot_busy = true;
     if (@import("../core/workers.zig").spawnLegacy(snapshotWorker, .{key})) |thread| {
@@ -74,8 +77,7 @@ fn snapshotWorker(key: layout.QueryKey) void {
     next.count = library.search(key.query[0..key.len], key.duplicates, &next.items);
     snapshot_mutex.lock();
     if (layout.acceptsSnapshot(requested_key, key, library.revision())) {
-        if (snapshot) |old| allocator.destroy(old);
-        snapshot = next;
+        pending = next;
     } else allocator.destroy(next);
     snapshot_busy = false;
     snapshot_mutex.unlock();
@@ -87,43 +89,36 @@ pub fn deinit() void {
     snapshot_mutex.lock();
     defer snapshot_mutex.unlock();
     if (snapshot) |owned| @import("../core/alloc.zig").allocator.destroy(owned);
+    if (pending) |owned| @import("../core/alloc.zig").allocator.destroy(owned);
+    pending = null;
     snapshot = null;
 }
 fn loadingSnapshot() bool {
     snapshot_mutex.lock();
     defer snapshot_mutex.unlock();
-    return snapshot_busy;
+    return snapshot_busy or pending != null;
 }
 
-fn loadRoots(out: []library.Root) usize {
-    if (@import("builtin").is_test) if (fixture_roots) |rows| {
-        const count = @min(out.len, rows.len);
-        @memcpy(out[0..count], rows[0..count]);
-        return count;
-    };
-    ensureSnapshot(std.mem.sliceTo(&query_buf, 0));
+fn loadRoots() []const library.Root {
+    if (@import("builtin").is_test) if (fixture_roots) |rows| return rows[0..@min(rows.len, library.MAX_ROOTS)];
     snapshot_mutex.lock();
-    defer snapshot_mutex.unlock();
-    const cached = snapshot orelse return 0;
-    const count = @min(out.len, cached.root_count);
-    @memcpy(out[0..count], cached.roots[0..count]);
-    return count;
+    const next = pending;
+    pending = null;
+    snapshot_mutex.unlock();
+    if (next) |ready| {
+        if (snapshot) |old| @import("../core/alloc.zig").allocator.destroy(old);
+        snapshot = ready;
+    }
+    const cached = snapshot orelse return &.{};
+    return cached.roots[0..cached.root_count];
 }
 
-fn loadItems(query: []const u8, out: []library.Item) usize {
-    if (@import("builtin").is_test) if (fixture_items) |rows| {
-        const count = @min(out.len, rows.len);
-        @memcpy(out[0..count], rows[0..count]);
-        return count;
-    };
+fn loadItems(query: []const u8) []const library.Item {
+    if (@import("builtin").is_test) if (fixture_items) |rows| return rows[0..@min(rows.len, library.MAX_RESULTS)];
     ensureSnapshot(query);
-    snapshot_mutex.lock();
-    defer snapshot_mutex.unlock();
-    const cached = snapshot orelse return 0;
-    if (!cached.key.eql(requested_key)) return 0;
-    const count = @min(out.len, cached.count);
-    @memcpy(out[0..count], cached.items[0..count]);
-    return count;
+    const cached = snapshot orelse return &.{};
+    if (!cached.key.eql(requested_key)) return &.{};
+    return cached.items[0..cached.count];
 }
 
 var query_buf: [256]u8 = std.mem.zeroes([256]u8);
@@ -186,9 +181,8 @@ pub fn render() void {
     if (@import("builtin").is_test) test_rows[1] = root_controls.data().borderRectScale().r;
     root_controls.deinit();
 
-    var roots: [library.MAX_ROOTS]library.Root = undefined;
-    const root_count = loadRoots(&roots);
-    for (roots[0..root_count], 0..) |*root, index| {
+    const roots = loadRoots();
+    for (roots, 0..) |*root, index| {
         var root_row = dvui.box(@src(), .{ .dir = .horizontal }, .{
             .id_extra = index,
             .expand = .horizontal,
@@ -242,10 +236,9 @@ pub fn render() void {
             .color_text = @import("color_compat.zig").wrap(theme.colors.text_tertiary),
         });
 
-    var items: [library.MAX_RESULTS]library.Item = undefined;
     const query = std.mem.sliceTo(&query_buf, 0);
-    const count = loadItems(query, &items);
-    for (items[0..count], 0..) |*item, index| {
+    const items = loadItems(query);
+    for (items, 0..) |*item, index| {
         var row = dvui.box(@src(), .{ .dir = .horizontal }, .{
             .id_extra = index,
             .expand = .horizontal,
@@ -275,8 +268,8 @@ pub fn render() void {
             @memcpy(edit_kind[0..item.kind_len], item.kind[0..item.kind_len]);
         }
     }
-    if (count == 0)
-        _ = dvui.labelNoFmt(@src(), if (loadingSnapshot()) "Loading indexed files…" else layout.emptyHint(query.len, duplicates_only, root_count), .{}, .{
+    if (items.len == 0)
+        _ = dvui.labelNoFmt(@src(), if (loadingSnapshot()) "Loading indexed files…" else layout.emptyHint(query.len, duplicates_only, roots.len), .{}, .{
             .expand = .horizontal,
             .margin = .{ .x = 0, .y = theme.spacing.sm, .w = 0, .h = 0 },
             .color_text = @import("color_compat.zig").wrap(theme.colors.text_tertiary),

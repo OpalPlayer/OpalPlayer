@@ -21,7 +21,7 @@ var filter_cache_len: usize = 0;
 var filter_cache_ptr: usize = 0;
 var filter_cache_count: usize = 0;
 var filter_cache_valid: bool = false;
-var filter_matches: std.ArrayListUnmanaged(bool) = .empty;
+var filter_matches: pure.FilterResults = .{};
 
 const PlaylistTab = enum { playlist, queue };
 var active_tab: PlaylistTab = .queue;
@@ -29,7 +29,7 @@ var active_tab: PlaylistTab = .queue;
 /// Free module-level caches (called from appDeinit — keeps the shutdown
 /// leak check clean).
 pub fn deinitModule() void {
-    filter_matches.deinit(alloc);
+    filter_cache_valid = false;
     shuffle_order.deinit(alloc);
 }
 
@@ -205,7 +205,7 @@ fn moveEntry(idx: usize, dir: i32) void {
     else
         (if (idx + 1 >= items.len) return else idx + 1);
     std.mem.swap(m3u.M3UEntry, &items[idx], &items[j]);
-    filter_cache_valid = false; // cached match flags are per-index
+    filter_cache_valid = false; // cached indices follow playlist order
 }
 
 /// Export the current playlist as M3U to ~/.config/opal/playlists/.
@@ -367,17 +367,7 @@ fn renderPlaylistTab() void {
             filter_cache_count == entries_count and
             std.mem.eql(u8, filter_cache_text[0..filter_cache_len], filter_text);
         if (!cache_hit) {
-            filter_matches.clearRetainingCapacity();
-            filter_matches.ensureTotalCapacity(alloc, entries_count) catch {};
-            for (pl.entries.items) |entry| {
-                var matched = true;
-                if (filter_len > 0) {
-                    const title_match = caseContains(entry.title, filter_text);
-                    const group_match = if (entry.group) |g| caseContains(g, filter_text) else false;
-                    matched = title_match or group_match;
-                }
-                filter_matches.append(alloc, matched) catch {};
-            }
+            filter_matches = pure.filterEntries(pl.entries.items, filter_text);
             @memcpy(filter_cache_text[0..filter_len], filter_text);
             filter_cache_len = filter_len;
             filter_cache_ptr = entries_ptr;
@@ -386,20 +376,8 @@ fn renderPlaylistTab() void {
         }
     }
 
-    var rendered: usize = 0;
-    for (pl.entries.items, 0..) |entry, i| {
-        // Filter: skip entries that don't match (cached above)
-        if (filter_len > 0) {
-            if (i >= filter_matches.items.len or !filter_matches.items[i]) continue;
-        }
-
-        // Cap visible items for performance
-        if (rendered >= 500) {
-            _ = dvui.label(@src(), "... and more (refine filter)", .{}, .{ .color_text = .{ .color = theme.colors.text_secondary } });
-            break;
-        }
-        rendered += 1;
-
+    for (filter_matches.indices[0..filter_matches.count]) |i| {
+        const entry = pl.entries.items[i];
         var row = dvui.box(@src(), .{ .dir = .horizontal }, .{
             .id_extra = i,
             .expand = .horizontal,
@@ -462,21 +440,6 @@ fn renderPlaylistTab() void {
             moveEntry(i, 1);
         }
     }
-}
-
-fn caseContains(haystack: []const u8, needle: []const u8) bool {
-    if (needle.len == 0) return true;
-    if (haystack.len < needle.len) return false;
-    var i: usize = 0;
-    while (i <= haystack.len - needle.len) : (i += 1) {
-        var match = true;
-        for (needle, 0..) |nc, j| {
-            if (std.ascii.toLower(haystack[i + j]) != std.ascii.toLower(nc)) {
-                match = false;
-                break;
-            }
-        }
-        if (match) return true;
-    }
-    return false;
+    if (filter_matches.more)
+        _ = dvui.label(@src(), "... and more (refine filter)", .{}, .{ .color_text = .{ .color = theme.colors.text_secondary } });
 }

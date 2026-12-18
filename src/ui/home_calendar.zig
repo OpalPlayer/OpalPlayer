@@ -26,7 +26,7 @@ const THUMB_W: f32 = 32;
 const THUMB_H: f32 = 46;
 const ID_BASE: usize = 58000;
 
-var items: [cal.MAX]cal.Item = undefined;
+var reader: cal.Reader = .{};
 /// Selected day as an index into the window; null = follow "today".
 var selected_day: ?usize = null;
 var filter: Filter = .all;
@@ -49,7 +49,7 @@ fn fontSized(size: f32, bold: bool) dvui.Font {
 /// Draws the section. Returns true when something was rendered.
 pub fn render() bool {
     cal.tick();
-    const snap = cal.snapshot(&items);
+    const snap = cal.snapshot(&reader);
     if (!snap.loaded) {
         // Nothing yet: say why only on failure; a first load is quiet (the
         // rest of Home is already filling the screen).
@@ -61,7 +61,7 @@ pub fn render() bool {
         }
         return false;
     }
-    const list = items[0..snap.count];
+    const list = reader.items[0..snap.count];
     const today_idx: usize = @intCast(-pure.FIRST_OFFSET);
     const day_idx = selected_day orelse today_idx;
     const day = snap.first_day + @as(i64, @intCast(day_idx));

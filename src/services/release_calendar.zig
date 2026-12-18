@@ -41,6 +41,7 @@ const RETRY_MS: i64 = 5 * 60 * 1000;
 // ── Published snapshot (guarded by `mutex`) ──
 var mutex: sync.Mutex = .{};
 var published: [MAX]Item = undefined;
+var generation: u64 = 0;
 var published_count: usize = 0;
 var published_first_day: i64 = 0;
 var published_tz: i64 = 0;
@@ -65,12 +66,21 @@ pub const Snapshot = struct {
     movies: bool,
 };
 
-/// Copy the published calendar into `out` (UI thread).
-pub fn snapshot(out: []Item) Snapshot {
+/// Keep each reader's rows and generation together. Status flags can
+/// change between publications, so always sample them under the lock.
+pub const Reader = struct {
+    items: [MAX]Item = undefined,
+    seen: ?u64 = null,
+};
+
+pub fn snapshot(reader: *Reader) Snapshot {
     mutex.lock();
     defer mutex.unlock();
-    const n = @min(published_count, out.len);
-    @memcpy(out[0..n], published[0..n]);
+    const n = published_count;
+    if (reader.seen != generation) {
+        @memcpy(reader.items[0..n], published[0..n]);
+        reader.seen = generation;
+    }
     return .{
         .count = n,
         .first_day = published_first_day,
@@ -203,6 +213,7 @@ fn worker(job: *Job) void {
         mutex.lock();
         const c = @min(kept, published.len);
         @memcpy(published[0..c], raw[0..c]);
+        generation +%= 1;
         published_count = c;
         published_first_day = first_day;
         published_tz = job.tz;
@@ -265,6 +276,7 @@ pub fn setFixtureForTest(on: bool) void {
     fixture = on;
     mutex.lock();
     defer mutex.unlock();
+    generation +%= 1;
     published_count = 0;
     loaded = on;
     failed = false;
