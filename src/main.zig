@@ -163,7 +163,7 @@ var ui_debug_requested = false;
 var dvui_win: ?*dvui.Window = null;
 
 // ── CLI open-file deferred queue ──
-// Parsed in appInit, consumed in appFrame once the UI thread is up.
+// Parsed in prepareCliOpen, consumed in appFrame once the UI thread is up.
 // Multi-slot: opening several files at once (Explorer multi-select,
 // `opal a.mkv b.mkv`) plays the first and queues the rest instead of
 // silently dropping all but one.
@@ -235,6 +235,9 @@ fn platformStartOptions() dvui.App.StartOptions {
         // CWD. Never let an untrusted download folder satisfy later LoadLibrary
         // calls; packaged dependencies still resolve from the application dir.
         _ = win_instance.SetDefaultDllDirectories(win_instance.load_library_search_default_dirs);
+        // Explorer opens should reach the existing player before creating a
+        // second SDL window and graphics context.
+        prepareCliOpen();
     }
     openWindowed();
     _ = c.sdl.SDL_SetHint("SDL_APP_NAME", "Opal");
@@ -759,17 +762,11 @@ fn isLocalDirectory(path: []const u8) bool {
     } else |_| return false;
 }
 
-fn appInit(win: *dvui.Window) !void {
-    player.perfInit();
-    // SDL preserves fractional trackpad deltas; use a normal desktop wheel
-    // step instead of dvui's 20 px default, which takes dozens of notches to
-    // pass one poster and makes long result lists feel stuck.
-    dvui.scroll_speed = 60;
-    // The log-ring allocator must be set before ANY pushLog call.
-    // startLocal() below logs (token loaded/created) and runs before
-    // coreInit, which used to own this assignment — without it the first
-    // launch segfaults in the allocator vtable.
-    @import("core/logs.zig").logs_allocator = @import("core/alloc.zig").allocator;
+// SDL can ask for start options more than once. Parse and forward only once.
+var cli_prepared = false;
+fn prepareCliOpen() void {
+    if (cli_prepared or dvui.App.main_init == null) return;
+    cli_prepared = true;
     // ── CLI argument handling (before anything heavy starts) ──
     // `opal /path/to/file.mp4` or `opal https://example.com/stream`.
     // Every argument is normalized and deferred: appFrame plays the first and
@@ -791,11 +788,6 @@ fn appInit(win: *dvui.Window) !void {
             cli_arg_count += 1;
             std.debug.print("[CLI] Will open: {s}\n", .{cli_args[cli_arg_count - 1][0..n]});
         }
-        // Trigger-to-play T0: the user asked for these files now. (Process
-        // start is marginally earlier — window/SDL init runs before appInit —
-        // so cold-launch totals read ~100ms short; second-instance forwards
-        // stamp their own T0 at handoff instead.)
-        if (cli_arg_count > 0) player.openTriggerNow();
     }
 
     // Claim the Windows marker even on a no-argument launch, so future
@@ -817,6 +809,21 @@ fn appInit(win: *dvui.Window) !void {
         std.debug.print("[CLI] Forwarded to running instance, exiting.\n", .{});
         std.process.exit(0);
     }
+}
+
+fn appInit(win: *dvui.Window) !void {
+    player.perfInit();
+    // SDL preserves fractional trackpad deltas; use a normal desktop wheel
+    // step instead of dvui's 20 px default, which takes dozens of notches to
+    // pass one poster and makes long result lists feel stuck.
+    dvui.scroll_speed = 60;
+    // The log-ring allocator must be set before ANY pushLog call.
+    // startLocal() below logs (token loaded/created) and runs before
+    // coreInit, which used to own this assignment — without it the first
+    // launch segfaults in the allocator vtable.
+    @import("core/logs.zig").logs_allocator = @import("core/alloc.zig").allocator;
+    prepareCliOpen();
+    if (cli_arg_count > 0) player.openTriggerNow();
 
     // Bind the always-on loopback listener NOW, synchronously, before the
     // window exists: a file double-clicked seconds from now must find a
@@ -1557,7 +1564,7 @@ fn appFrame() !dvui.App.Result {
         }
     }
 
-    // Process CLI file arguments (deferred from appInit).
+    // Process CLI file arguments (deferred from prepareCliOpen).
     // No player-exists precondition: windowed startup no longer creates a
     // player (only headless does), so gating on `players.items.len > 0` meant
     // `opal <file>` silently never opened the file on the desktop. loadContent

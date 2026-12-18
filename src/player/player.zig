@@ -3999,7 +3999,6 @@ pub fn updateTorrentBackgroundTasks() void {
                         var requested_playable = false;
                         var i: i32 = 0;
                         while (i < f_count) : (i += 1) {
-                            c.mpv.torrent_set_file_priority(state.torrentSession(), p.current_torrent_id, i, 0);
                             var fname: [512]u8 = undefined;
                             c.mpv.torrent_get_file_name(state.torrentSession(), p.current_torrent_id, i, &fname, 512);
                             const name = std.mem.sliceTo(&fname, 0);
@@ -4020,6 +4019,19 @@ pub fn updateTorrentBackgroundTasks() void {
                             }
                         }
 
+                        // Resolve the requested episode before changing priorities.
+                        // Briefly disabling every file puts libtorrent in upload-only
+                        // mode and can disconnect the only seed during startup.
+                        const pinned_idx = @import("../services/stream_source_pure.zig").pinnedTorrentFile(episode_idx, requested_idx, requested_playable);
+                        const ambiguous = pinned_idx < 0 and state.app.playing_episode.armed and playable_count > 1;
+                        if (pinned_idx >= 0) max_idx = pinned_idx;
+                        if (exec_count > 0 or ambiguous) max_idx = -1;
+                        if (max_idx >= 0) c.mpv.torrent_set_file_priority(state.torrentSession(), p.current_torrent_id, max_idx, 7);
+                        i = 0;
+                        while (i < f_count) : (i += 1) {
+                            if (i != max_idx) c.mpv.torrent_set_file_priority(state.torrentSession(), p.current_torrent_id, i, 0);
+                        }
+
                         // An executable anywhere in the torrent rejects all of
                         // it (Sonarr/Radarr do the same at grab time): fake
                         // episodes ship a decoy video beside the payload.
@@ -4034,12 +4046,7 @@ pub fn updateTorrentBackgroundTasks() void {
                             continue;
                         }
 
-                        // A season pack's episode is the file the source named
-                        // (fileIdx), not the largest one.
-                        const pinned_idx = @import("../services/stream_source_pure.zig").pinnedTorrentFile(episode_idx, requested_idx, requested_playable);
-                        if (pinned_idx >= 0) {
-                            max_idx = pinned_idx;
-                        } else if (state.app.playing_episode.armed and playable_count > 1) {
+                        if (ambiguous) {
                             p.selected_file_idx = -2;
                             p.is_loading = false;
                             _ = @import("../services/tmdb.zig").retryEpisodeSource(p.source_url[0..p.source_url_len]);
@@ -4066,7 +4073,6 @@ pub fn updateTorrentBackgroundTasks() void {
                         }
 
                         p.selected_file_idx = max_idx;
-                        c.mpv.torrent_set_file_priority(state.torrentSession(), p.current_torrent_id, max_idx, 7);
 
                         // Re-poll to apply streaming window for selected file
                         _ = c.mpv.torrent_poll(state.torrentSession(), p.current_torrent_id, p.selected_file_idx, &buffering_path, @intCast(buffering_path.len), null, null, null);

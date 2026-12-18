@@ -132,7 +132,10 @@ def test_magnet_reopen_reuses_transfer():
     body = body[:body.find("ctx->ses->add_torrent(atp, ec)")]
     # REGRESSION: a torrent restored paused from the last run made the same
     # magnet fail with "invalid magnet or already added".
-    if "hashes_match(atp.info_hashes, existing->handle.info_hashes())" not in body or "existing->handle.resume()" not in body:
+    reuse = _between(cpp, "static int reuse_transfer(", "\n}")
+    if ("reuse_transfer(ctx, atp, paused)" not in body or
+            "hashes_match(atp.info_hashes, existing->handle.info_hashes())" not in reuse or
+            "if (!restoring)" not in reuse or "existing->handle.resume()" not in reuse):
         return ("fail", "add_magnet does not reuse an existing transfer before add_torrent")
     return ("pass", "duplicate magnet resumes and returns the existing transfer id")
 
