@@ -35,36 +35,35 @@ const FileOpenState = struct {
     var file_path_len: usize = 0;
     var pending: std.atomic.Value(bool) = std.atomic.Value(bool).init(false);
     var running: std.atomic.Value(bool) = std.atomic.Value(bool).init(false);
-    var thread: ?std.Thread = null;
+    var failed = false;
 
-    fn dialogWorker() void {
+    extern "user32" fn GetActiveWindow() callconv(.winapi) ?*anyopaque;
+    extern fn opal_pick_media(owner: ?*anyopaque, out: [*]u8, capacity: c_int) c_int;
+
+    fn dialogWorker(owner: ?*anyopaque) void {
+        defer {
+            running.store(false, .release);
+            state.wakeUi();
+        }
+        if (comptime builtin.os.tag == .windows) {
+            if (comptime !build_options.headless) {
+                const n = opal_pick_media(owner, &file_path, file_path.len);
+                if (n == 0) return;
+                failed = n < 0;
+                file_path_len = if (failed) 0 else @intCast(n);
+                pending.store(true, .release);
+            }
+            return;
+        }
         const io_global = @import("../core/io_global.zig");
-        const alloc = @import("../core/alloc.zig").allocator;
-
-        var child = if (comptime builtin.os.tag == .windows) blk: {
-            // Windows: native file dialog via PowerShell + WinForms
-            const script =
-                "Add-Type -AssemblyName System.Windows.Forms; " ++
-                "$f = New-Object System.Windows.Forms.OpenFileDialog; " ++
-                "$f.Title = 'Open Media File'; " ++
-                "$f.Filter = 'Media files|*.mp4;*.mkv;*.avi;*.webm;*.mov;*.flv;*.m3u;*.m3u8;*.ts;*.mp3;*.flac;*.wav;*.ogg;*.m4a;*.opus|All files|*.*'; " ++
-                "if ($f.ShowDialog() -eq 'OK') { Write-Output $f.FileName }";
-            break :blk io_global.Child.init(
-                &.{ "powershell", "-NoProfile", "-NonInteractive", "-Command", script },
-                alloc,
-            );
-        } else blk: {
-            // Linux: zenity file chooser
-            break :blk io_global.Child.init(
-                &.{ "zenity", "--file-selection", "--title=Open Media File", "--file-filter=Media files|*.mp4 *.mkv *.avi *.webm *.mov *.flv *.m3u *.m3u8 *.ts *.mp3 *.flac *.wav *.ogg *.m4a *.opus" },
-                alloc,
-            );
-        };
+        var child = io_global.Child.init(
+            &.{ "zenity", "--file-selection", "--title=Open Media File", "--file-filter=Media files|*.mp4 *.mkv *.avi *.webm *.mov *.flv *.m3u *.m3u8 *.ts *.mp3 *.flac *.wav *.ogg *.m4a *.opus" },
+            @import("../core/alloc.zig").allocator,
+        );
         child.stdout_behavior = .Pipe;
         child.stderr_behavior = .Pipe;
         child.spawn() catch |err| {
             std.debug.print("[FileOpen] spawn failed: {}\n", .{err});
-            running.store(false, .release);
             return;
         };
 
@@ -93,7 +92,6 @@ const FileOpenState = struct {
 
         const term = child.wait() catch |err| {
             std.debug.print("[FileOpen] wait failed: {}\n", .{err});
-            running.store(false, .release);
             return;
         };
 
@@ -110,7 +108,6 @@ const FileOpenState = struct {
         } else {
             std.debug.print("[FileOpen] No file selected (cancelled) exit={}\n", .{term});
         }
-        running.store(false, .release);
     }
 };
 
@@ -123,13 +120,13 @@ pub fn triggerFileOpen() void {
         if (comptime !build_options.headless) @import("../macos/open_panel.zig").show();
         return;
     }
-    if (!FileOpenState.running.load(.acquire)) {
-        FileOpenState.running.store(true, .release);
-        FileOpenState.thread = @import("../core/workers.zig").spawnLegacy(FileOpenState.dialogWorker, .{}) catch blk: {
-            FileOpenState.running.store(false, .release);
-            break :blk null;
-        };
-    }
+    if (FileOpenState.running.load(.acquire) or FileOpenState.pending.load(.acquire)) return;
+    const owner = if (comptime builtin.os.tag == .windows and !build_options.headless) FileOpenState.GetActiveWindow() else null;
+    FileOpenState.running.store(true, .release);
+    @import("../core/workers.zig").spawn(FileOpenState.dialogWorker, .{owner}) catch {
+        FileOpenState.running.store(false, .release);
+        state.showToast("Could not open the file picker");
+    };
 }
 
 pub fn pollFileOpen() void {
@@ -141,7 +138,10 @@ pub fn pollFileOpen() void {
         }
     }
     if (FileOpenState.pending.load(.acquire)) {
-        if (FileOpenState.file_path_len > 0) {
+        if (FileOpenState.failed) {
+            state.showToast("Could not read the selected path. Try a shorter filename.");
+            FileOpenState.failed = false;
+        } else if (FileOpenState.file_path_len > 0) {
             @import("onboarding.zig").finish();
             const path = FileOpenState.file_path[0..FileOpenState.file_path_len];
             const browser = @import("../services/browser.zig");
@@ -152,10 +152,6 @@ pub fn pollFileOpen() void {
             logs.pushLog("info", "open", "Loaded local file", false);
         }
         FileOpenState.pending.store(false, .release);
-        if (comptime builtin.os.tag != .macos) if (FileOpenState.thread) |t| {
-            t.join();
-            FileOpenState.thread = null;
-        };
     }
 }
 

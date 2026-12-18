@@ -214,6 +214,9 @@ const win_instance = if (builtin.os.tag == .windows) struct {
     const load_library_search_default_dirs: u32 = 0x00001000;
 } else struct {};
 var instance_mutex_handle: ?*anyopaque = null;
+// Set before coreInit starts workers. On Windows even a non-reuse bind
+// can share the handoff port, stranding the second listener during quit.
+var owns_handoff_port = true;
 
 const app_start_options: dvui.App.StartOptions = .{
     .org = "debpalash",
@@ -595,7 +598,7 @@ pub fn coreInit() !void {
                 // to get past a Cloudflare wall, and gating that on Settings ›
                 // Web Remote meant the fallback was off by default and could only
                 // be enabled by also exposing the JSON API to the LAN.
-                if (!mobile) @import("services/remote.zig").startLocal();
+                if (!mobile and owns_handoff_port) @import("services/remote.zig").startLocal();
                 const pr = @import("services/plugin_repo.zig");
                 pr.loadLocalManifest();
                 _ = pr.migrateStaleSources();
@@ -830,7 +833,7 @@ fn appInit(win: *dvui.Window) !void {
     // single-instance endpoint already accepting. Later startLocal calls (the
     // background init worker) are no-ops via its running latch; stopLocal at
     // teardown is unchanged.
-    @import("services/remote.zig").startLocal();
+    if (owns_handoff_port) @import("services/remote.zig").startLocal();
 
     // Record THIS (UI/render) thread so theme.applyToDvui can tell UI-thread
     // calls from background-worker calls (config.load → setPreset). Must run
@@ -937,6 +940,7 @@ fn claimInstanceMarker() bool {
         return true;
     };
     if (win_instance.GetLastError() == win_instance.already_exists) {
+        owns_handoff_port = false;
         _ = win_instance.CloseHandle(handle);
         return true;
     }
@@ -968,13 +972,6 @@ fn forwardOpenToPort(port: u16, arg: []const u8, token_hex: []const u8) bool {
 }
 
 pub fn appDeinit() void {
-    if (comptime builtin.os.tag == .windows) {
-        if (instance_mutex_handle) |handle| {
-            _ = win_instance.ReleaseMutex(handle);
-            _ = win_instance.CloseHandle(handle);
-            instance_mutex_handle = null;
-        }
-    }
     // Remove the native surface immediately. Teardown can include third-party
     // media/network destructors; keeping the surface mapped while they finish
     // makes the compositor report a closing application as unresponsive.
@@ -1029,6 +1026,13 @@ pub fn appDeinit() void {
     // Stop listeners before releasing state they can still touch.
     @import("services/remote.zig").stop();
     @import("services/remote.zig").stopLocal();
+    if (comptime builtin.os.tag == .windows) {
+        if (instance_mutex_handle) |handle| {
+            _ = win_instance.ReleaseMutex(handle);
+            _ = win_instance.CloseHandle(handle);
+            instance_mutex_handle = null;
+        }
+    }
 
     // Join the stall watchdog before the torrent session goes away — it samples
     // that session every 250ms and must not outlive it.

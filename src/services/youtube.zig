@@ -2340,35 +2340,39 @@ fn renderCard(item: *const state.YtItem, idx: usize, the_card_w: f32, ymd: []con
     var card = media_card.begin(@src(), .{ .id = idx + 9000, .width = the_card_w, .aspect = .wide, .footer = footer });
     defer card.end();
 
-    // Like Movies & TV, the artwork itself is the primary click target.
-    if (item.thumb_tex) |tex| {
-        media_card.art(tex, .{ .natural = .{ .w = @floatFromInt(item.thumb_w), .h = @floatFromInt(item.thumb_h) } });
-        const elapsed = @as(i64, @intCast(@divFloor(dvui.frameTimeNS(), std.time.ns_per_ms))) - item.thumb_ready_ms;
-        if (!state.app.reduce_motion and elapsed >= 0 and elapsed < 140) {
-            const t = @as(f32, @floatFromInt(elapsed)) / 140;
-            var fade = dvui.box(@src(), .{}, .{ .id_extra = idx + 151, .expand = .both, .background = true, .color_fill = .{ .color = theme.colors.bg_elevated.opacity((1 - t) * (1 - t)) }, .corners = dvui.CornerRect.all(theme.radius.lg) });
-            fade.deinit();
-            components.animatedRefresh(16_667);
+    // Keep the cover button in keyboard navigation even when its artwork
+    // is clipped. Hidden covers need no GPU work or animation refreshes.
+    if (card.cover.stack.data().visible()) {
+        // Like Movies & TV, the artwork itself is the primary click target.
+        if (item.thumb_tex) |tex| {
+            media_card.art(tex, .{ .natural = .{ .w = @floatFromInt(item.thumb_w), .h = @floatFromInt(item.thumb_h) } });
+            const elapsed = @as(i64, @intCast(@divFloor(dvui.frameTimeNS(), std.time.ns_per_ms))) - item.thumb_ready_ms;
+            if (!state.app.reduce_motion and elapsed >= 0 and elapsed < 140) {
+                const t = @as(f32, @floatFromInt(elapsed)) / 140;
+                var fade = dvui.box(@src(), .{}, .{ .id_extra = idx + 151, .expand = .both, .background = true, .color_fill = .{ .color = theme.colors.bg_elevated.opacity((1 - t) * (1 - t)) }, .corners = dvui.CornerRect.all(theme.radius.lg) });
+                fade.deinit();
+                components.animatedRefresh(16_667);
+            }
+        } else {
+            // Quiet video canvas, never a stretched generic image glyph or a
+            // low-frame-rate shimmer competing with scroll animation.
+            media_card.placeholder(icons.tvg.lucide.play);
+            // Retry when a global fetch slot becomes free even if another
+            // provider's completion does not request a frame for this view. Only
+            // while actually waiting for a slot: an in-flight fetch wakes the UI
+            // itself when it settles, and thumb_failed ends retries. Polling for
+            // every blank card kept a 10 Hz full-window repaint alive for as long
+            // as one thumbnail was outstanding.
+            if (!item.thumb_failed and !item.thumb_fetching and item.thumbnail_url_len > 0) components.animatedRefresh(250_000);
         }
-    } else {
-        // Quiet video canvas, never a stretched generic image glyph or a
-        // low-frame-rate shimmer competing with scroll animation.
-        media_card.placeholder(icons.tvg.lucide.play);
-        // Retry when a global fetch slot becomes free even if another
-        // provider's completion does not request a frame for this view. Only
-        // while actually waiting for a slot: an in-flight fetch wakes the UI
-        // itself when it settles, and thumb_failed ends retries. Polling for
-        // every blank card kept a 10 Hz full-window repaint alive for as long
-        // as one thumbnail was outstanding.
-        if (!item.thumb_failed and !item.thumb_fetching and item.thumbnail_url_len > 0) components.animatedRefresh(250_000);
-    }
-    // Hover preview over the artwork (below the duration badge). Draws nothing
-    // until its first decoded frame, so the thumbnail never flashes.
-    if (previewingItem(item)) drawInlinePreview(@src(), idx + 160, the_card_w, media_card.coverHeight(the_card_w, .wide));
-    if (item.duration > 0) {
-        var dur_buf: [24]u8 = undefined;
-        const dur_str = yt_pure.formatDuration(item.duration, &dur_buf);
-        if (dur_str.len > 0) media_card.badge(.bottom_right, dur_str, .glass);
+        // Hover preview over the artwork (below the duration badge). Draws nothing
+        // until its first decoded frame, so the thumbnail never flashes.
+        if (previewingItem(item)) drawInlinePreview(@src(), idx + 160, the_card_w, media_card.coverHeight(the_card_w, .wide));
+        if (item.duration > 0) {
+            var dur_buf: [24]u8 = undefined;
+            const dur_str = yt_pure.formatDuration(item.duration, &dur_buf);
+            if (dur_str.len > 0) media_card.badge(.bottom_right, dur_str, .glass);
+        }
     }
     if (card.endCover()) action = .play;
     if (card.hovered()) hovered_card = idx;
