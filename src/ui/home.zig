@@ -26,6 +26,7 @@ const transparent = theme.transparent;
 const STRIP_MAX: usize = 24; // cap cards per strip (perf)
 pub var shelf_actions_visible_for_test = false;
 pub var continue_visible_for_test = false;
+pub var split_for_test = false;
 const SCROLLBAR_HOLD_NS: i128 = 900 * std.time.ns_per_ms;
 
 // Scrollbars are useful feedback while content is moving, but permanent rails
@@ -133,19 +134,50 @@ pub fn render() void {
         std.math.clamp(live_w / 13.0, 104.0, 150.0);
     // Compact Home: shelves sized so Continue, This week and Trending share
     // the first screen instead of one rail filling it.
-    const height_cap: f32 = if (live_h < 680) 86 else if (live_h < 840) 96 else if (live_h < 1080) 110 else 132;
+    const height_cap: f32 = if (live_h < 680) 86 else if (live_h < 840) 96 else if (live_h < 1080) 110 else 150;
     const card_w = @max(92.0, @min(width_card, height_cap));
 
-    // One cross-media Continue rail: films, files, podcasts, audiobooks,
-    // comics, novels and anime all enter through the same read model.
     // One cross-media resume shelf. Video, series, anime, podcasts, books,
     // comics and novels all use the unified library read model, so Home never
     // repeats the same intent across several "Continue" rows.
-    const has_continue = renderLibraryContinueRail(card_w);
+    var resume_rows: [32]library_pure.LibraryItem = undefined;
+    const items = loadContinue(&resume_rows);
+    const calendar = @import("home_calendar.zig");
+    const pane = @import("home_pure.zig").continuePane(col.data().contentRect().w, items.len);
+    const split = pane != null and state.app.init_history_loaded and calendar.canShareRow();
+    if (@import("builtin").is_test) split_for_test = split;
+    const has_continue: bool, const has_calendar: bool = blk: {
+        if (split) {
+            var top = dvui.box(@src(), .{ .dir = .horizontal }, .{
+                .expand = .horizontal,
+                .margin = .{ .y = theme.spacing.md, .h = theme.spacing.md },
+            });
+            const width = pane.?.width;
+            var left = dvui.box(@src(), .{ .dir = .vertical }, .{
+                .min_size_content = .{ .w = width },
+                .max_size_content = .{ .w = width, .h = std.math.floatMax(f32) },
+                .margin = .{ .w = theme.spacing.xl },
+            });
+            const shown = continueShelf(items, pane.?.poster);
+            left.deinit();
+            var right = dvui.box(@src(), .{ .dir = .vertical }, .{
+                .expand = .horizontal,
+                .background = true,
+                .color_fill = .{ .color = theme.colors.bg_surface },
+                .corners = dvui.CornerRect.all(theme.radius.lg),
+                .padding = .{ .x = theme.spacing.md, .w = theme.spacing.md, .h = theme.spacing.md },
+            });
+            var extra: calendar.Overflow = .{};
+            const scheduled = calendar.renderPane(&extra);
+            right.deinit();
+            top.deinit();
+            extra.draw();
+            break :blk .{ shown, scheduled };
+        }
+        const shown = continueShelf(items, card_w);
+        break :blk .{ shown, state.app.init_history_loaded and @import("home_calendar.zig").render() };
+    };
     if (@import("builtin").is_test) continue_visible_for_test = has_continue;
-    // "This week" — every notable episode and release, day by day, with the
-    // viewer's own shows first (TVmaze schedule + TMDB).
-    const has_calendar = state.app.init_history_loaded and @import("home_calendar.zig").render();
     const has_trending = renderTrendingRail(card_w);
     // "Coming up" — poster cards (like Trending) with next-episode countdowns
     // + EZTV availability for the shows the user watches.
@@ -291,7 +323,7 @@ pub fn renderComingUpRail(card_w: f32) bool {
             }
         }
         media_card.art(it.poster_tex, .{ .loading = !it.poster_failed and it.poster_path_len > 0, .placeholder = icons.tvg.lucide.tv });
-        if (e.available) media_card.badge(.top_right, "Out now", .success);
+        if (e.available) media_card.badge(.top_right, "Out now", .glass);
         const open = card.endCover();
 
         var nm_buf: [96]u8 = undefined;
@@ -310,7 +342,7 @@ pub fn renderComingUpRail(card_w: f32) bool {
             (std.fmt.bufPrint(&line_buf, "S{d:0>2}E{d:0>2} {s}", .{ @as(u32, @intCast(@max(0, e.next_season))), @as(u32, @intCast(@max(0, e.next_episode))), pure.countdownLabelLocal(now_s, e.next_air_epoch, @import("../services/epg.zig").localOffsetAt(now_s), &cd_buf) }) catch "soon")
         else
             (std.fmt.bufPrint(&line_buf, "S{d:0>2}E{d:0>2} unwatched", .{ @as(u32, @intCast(@max(0, e.last_season))), @as(u32, @intCast(@max(0, e.last_episode))) }) catch "unwatched");
-        media_card.meta(line, i, if (e.available) .success else .tertiary);
+        media_card.meta(line, i, if (e.available) .secondary else .tertiary);
     }
     return true;
 }
@@ -1058,7 +1090,11 @@ pub fn openLibItem(item: *const library_pure.LibraryItem) void {
 /// Only visible, in-progress items contribute to the Home layout.
 pub fn renderLibraryContinueRail(card_w: f32) bool {
     var items: [32]library_pure.LibraryItem = undefined;
-    const loaded = library_store.loadContinue(&items);
+    return continueShelf(loadContinue(&items), card_w);
+}
+
+fn loadContinue(items: *[32]library_pure.LibraryItem) []const library_pure.LibraryItem {
+    const loaded = library_store.loadContinue(items);
     var n = loaded;
     if (state.app.continue_hide_nsfw or state.app.nsfw_filter_enabled) {
         n = 0;
@@ -1070,7 +1106,11 @@ pub fn renderLibraryContinueRail(card_w: f32) bool {
             n += 1;
         }
     }
-    return renderLibraryItemsRail(items[0..n], "Continue", icons.tvg.lucide.play, 7600, card_w, continue_slots[0..]);
+    return items[0..n];
+}
+
+fn continueShelf(items: []const library_pure.LibraryItem, card_w: f32) bool {
+    return renderLibraryItemsRail(items, "Continue", icons.tvg.lucide.play, 7600, card_w, continue_slots[0..]);
 }
 
 fn renderLibraryRail(card_w: f32) bool {
@@ -1091,14 +1131,30 @@ fn renderLibraryItemsRail(items: []const library_pure.LibraryItem, heading: []co
         if (manage_continue) {
             var spacer = dvui.box(@src(), .{}, .{ .id_extra = base_id + 3, .expand = .horizontal });
             spacer.deinit();
-            if (library_store.hiddenContinueCount() > 0 and components.actionButton(@src(), "Restore hidden items", .secondary, base_id)) {
-                library_store.restoreHiddenContinue();
-                dvui.refresh(null, @src(), null);
-            }
-            if (components.iconButton(@src(), icons.tvg.lucide.@"trash-2", "Remove all Continue items · keeps progress", false)) {
-                library_store.hideAllContinue();
-                dvui.refresh(null, @src(), null);
-                return true;
+            // Keep bulk actions away from the individual resume targets.
+            const more = media_card.moreMenu(base_id + 4);
+            defer more.deinit();
+            if (more.anchor) |rect| {
+                var popup = dvui.floatingMenu(@src(), .{ .from = rect }, .{ .color_fill = .{ .color = theme.colors.bg_surface } });
+                defer popup.deinit();
+                var choices = dvui.menu(@src(), .vertical, .{
+                    .background = true,
+                    .color_fill = .{ .color = theme.colors.bg_surface },
+                    .padding = dvui.Rect.all(theme.spacing.xs),
+                });
+                defer choices.deinit();
+                if (library_store.hiddenContinueCount() > 0 and dvui.menuItemLabel(@src(), "Restore hidden items", .{}, .{}) != null) {
+                    library_store.restoreHiddenContinue();
+                    popup.close();
+                    dvui.refresh(null, @src(), null);
+                }
+                if (dvui.menuItemLabel(@src(), "Hide all and keep progress", .{}, .{}) != null) {
+                    library_store.hideAllContinue();
+                    state.showToast("Continue hidden. Restore from Settings → General.");
+                    popup.close();
+                    dvui.refresh(null, @src(), null);
+                    return true;
+                }
             }
         }
     }
@@ -1149,14 +1205,22 @@ fn renderLibraryItemsRail(items: []const library_pure.LibraryItem, heading: []co
         const glyph = if (manage_continue) kindIcon(kind) else heading_icon;
         const artwork = if (!has_art) null else if (revealed) slot.tex else slot.blur_tex;
         media_card.art(artwork, .{ .loading = purl.len > 0 and slot.active, .placeholder = glyph });
-        if (manage_continue and revealed) media_card.badge(.top_left, kindLabel(kind), if (item.home_pinned) .accent else .glass);
+        if (manage_continue and revealed) {
+            const label = item.next_label[0..@min(item.next_label_len, item.next_label.len)];
+            const episode = (kind == .watch or kind == .movie) and @import("home_pure.zig").episodeCaption(label);
+            media_card.badge(.top_left, if (episode) "TV" else kindLabel(kind), if (item.home_pinned) .accent else .glass);
+        }
+        if (manage_continue and revealed and card.cover.hovered()) switch (kind) {
+            .watch, .movie, .tv, .anime, .podcast, .audiobook, .music, .radio, .iptv => media_card.hoverPlayGlyph(),
+            else => {},
+        };
         if (manage_continue and std.math.isFinite(item.percent)) media_card.progress(card_w, item.percent / 100);
         if (card.endCover()) openLibItem(item);
 
         var t_safe: [200]u8 = undefined;
         const visible_title = @import("../core/text.zig").safeUtf8Buf(item.title[0..@min(item.title_len, item.title.len)], &t_safe);
         if (revealed) {
-            if (media_card.title(visible_title, footer.title_lines)) openLibItem(item);
+            if (media_card.shelfTitle(visible_title, footer.title_lines)) openLibItem(item);
         } else {
             renderPrivateTitle(i + base_id + 50, card_w);
         }

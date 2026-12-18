@@ -1188,7 +1188,11 @@ pub fn renderPosterCard(item: *state.TmdbItem, idx: usize, card_w: f32, poster_h
 
     // Keep the clickable title within its footer budget. Hover metadata and
     // The destination shows the complete title.
-    if (media_card.title(title, footer.title_lines)) openOrSearch(item);
+    const clicked_title = if (state.app.router.current == .home)
+        media_card.shelfTitle(title, footer.title_lines)
+    else
+        media_card.title(title, footer.title_lines);
+    if (clicked_title) openOrSearch(item);
 
     // Phones: year on one quiet line; source/episode and list actions move to a
     // long-press menu (a 44pt action row would not fit a 3-up poster).

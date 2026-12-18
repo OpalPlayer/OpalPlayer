@@ -401,21 +401,26 @@ pub fn progressTinted(width: f32, fraction: f64, fill_color: dvui.Color) void {
 
 // ── Footer ──
 
+/// Align captions across a horizontal shelf even when only some titles wrap.
+pub fn shelfTitle(text: []const u8, lines: u8) bool {
+    return titleWithInk(text, lines, false, true);
+}
+
 /// Clickable, top-aligned title (1 or 2 lines, ellipsized). Returns clicked.
 pub fn title(text: []const u8, lines: u8) bool {
-    return titleWithInk(text, lines, false);
+    return titleWithInk(text, lines, false, false);
 }
 
 // Kept directly under `title` so its layout contract (top/left aligned button
 // label) stays in that function's body for the source-level layout tests.
-fn titleWithInk(text: []const u8, lines: u8, watched: bool) bool {
+fn titleWithInk(text: []const u8, lines: u8, watched: bool, aligned: bool) bool {
     const font = theme.mediaTitleFont(text, titleFont());
     const width = parentWidth();
     var wrapped: [520]u8 = undefined;
     const shown = if (lines >= 2) wrappedTitle(text, font, width - 4, &wrapped) else text;
-    // Size to the lines the title actually wraps to: the card keeps its fixed
-    // footer, so a one-line title's spare line falls below the meta, not between.
-    const h = titleFont().lineHeight() * @as(f32, @floatFromInt(pure.titleLinesUsed(shown, lines)));
+    // Shelves reserve both lines for a shared caption baseline. Compact grids
+    // leave any spare line below the metadata.
+    const h = titleFont().lineHeight() * @as(f32, @floatFromInt(if (aligned) lines else pure.titleLinesUsed(shown, lines)));
     var bw: dvui.ButtonWidget = undefined;
     bw.init(@src(), .{}, .{
         .font = font,
@@ -477,7 +482,7 @@ fn wrappedTitle(text: []const u8, font: dvui.Font, width: f32, out: *[520]u8) []
 
 /// `title` in tertiary ink when `watched` (finished titles recede).
 pub fn titleInk(text: []const u8, lines: u8, watched: bool) bool {
-    return titleWithInk(text, lines, watched);
+    return titleWithInk(text, lines, watched, false);
 }
 
 /// One muted meta line (publisher, artist, caption); ellipsized.

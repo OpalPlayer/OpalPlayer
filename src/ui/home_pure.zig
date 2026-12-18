@@ -2,6 +2,41 @@
 
 const std = @import("std");
 
+/// Reserve enough space for two calendar columns. A long queue keeps
+/// the full-width horizontal rail instead of hiding most of its covers.
+pub fn continuePane(width: f32, count: usize) ?struct { width: f32, poster: f32 } {
+    if (width < 1380 or count == 0 or count > 6) return null;
+    const slots: f32 = @floatFromInt(count);
+    const pane = @min(width - 740, @max(400, slots * 192 + 12));
+    const poster = (pane - 12) / slots - 8;
+    if (poster < 132) return null;
+    return .{ .width = pane, .poster = @min(184, poster) };
+}
+
+test "Continue leaves space for calendar and keeps long queues stacked" {
+    try std.testing.expect(continuePane(1100, 4) == null);
+    try std.testing.expect(continuePane(2200, 0) == null);
+    try std.testing.expect(continuePane(2200, 7) == null);
+    const pane = continuePane(2280, 4).?;
+    try std.testing.expect(pane.poster == 184 and pane.width + 740 <= 2280);
+}
+
+pub fn episodeCaption(text: []const u8) bool {
+    if (text.len < 4 or text[0] != 'S') return false;
+    var i: usize = 1;
+    while (i < text.len and std.ascii.isDigit(text[i])) i += 1;
+    if (i == 1) return false;
+    if (i < text.len and text[i] == ' ') i += 1;
+    return i + 1 < text.len and text[i] == 'E' and std.ascii.isDigit(text[i + 1]);
+}
+
+test "season and episode captions distinguish TV from film" {
+    try std.testing.expect(episodeCaption("S1 E5"));
+    try std.testing.expect(episodeCaption("S04E10"));
+    try std.testing.expect(!episodeCaption("39m left"));
+    try std.testing.expect(!episodeCaption("Special Edition"));
+}
+
 pub fn historyFraction(percent: f64) f32 {
     if (!std.math.isFinite(percent)) return 0;
     return @floatCast(std.math.clamp(percent / 100.0, 0, 1));
