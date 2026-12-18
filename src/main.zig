@@ -1717,6 +1717,7 @@ fn appFrame() !dvui.App.Result {
                     // windowed frame.
                     if (c.sdl.SDL_SetWindowFullscreen(sw, flags) == 0) {
                         FsState.applied = want;
+                        if (!want) @import("ui/titlebar.zig").restoreAfterFullscreen(sw);
                     }
                 }
             }

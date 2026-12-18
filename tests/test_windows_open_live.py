@@ -1,6 +1,6 @@
 """Windows desktop smoke test. Pass --binary zig-out/bin/opal.exe.
 
-Exercise Ctrl+O, cancellation, Unicode media playback and closing the window.
+Exercise Ctrl+O, cancellation, Unicode playback, fullscreen exit and closing.
 Only send messages to windows owned by our isolated child.
 """
 import argparse
@@ -67,11 +67,14 @@ class WindowsOpenTest(unittest.TestCase):
 
         window = wait(lambda: find("SDL_app"))
 
-        def open_dialog():
-            for key, up in [(17, False), (79, False), (79, True), (17, True)]:
+        def send_keys(events):
+            for key, up in events:
                 flags = 1 | (user.MapVirtualKeyW(key, 0) << 16)
                 user.PostMessageW(window, 0x101 if up else 0x100, key, flags | (0xc0000000 if up else 0))
                 time.sleep(.03)
+
+        def open_dialog():
+            send_keys([(17, False), (79, False), (79, True), (17, True)])
             return wait(lambda: find("#32770"))
 
         dialog = open_dialog()
@@ -84,6 +87,19 @@ class WindowsOpenTest(unittest.TestCase):
         user.PostMessageW(dialog, 0x111, 1, user.GetDlgItem(dialog, 1))
         wait(lambda: not user.IsWindow(dialog))
         wait(lambda: app.log_contains("file-loaded(audio-only)"))
+
+        # Check Snap eligibility without sending global Win+Arrow shortcuts.
+        # SDL drops the resize frame and maximize box during true fullscreen.
+        snap_style = 0x00C00000 | 0x00040000 | 0x00010000  # caption, thick frame, maximize
+
+        def snap_enabled():
+            return user.GetWindowLongW(window, -16) & snap_style == snap_style
+
+        self.assertTrue(snap_enabled())
+        send_keys([(ord("F"), False), (ord("F"), True)] * 2)
+        wait(lambda: not snap_enabled())
+        send_keys([(27, False), (27, True)])
+        wait(snap_enabled)
         user.PostMessageW(window, 0x10, 0, 0)
         self.assertEqual(app.process.wait(timeout=8), 0, app.safe_log())
         self.assertFalse(app.log_contains("forcing process exit"), app.safe_log())
