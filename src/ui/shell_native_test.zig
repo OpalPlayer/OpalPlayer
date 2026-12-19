@@ -466,7 +466,7 @@ fn draw() !void {
         _ = try dvui.currentWindow().addEventMouseMotion(.{ .pt = .{ .x = dvui.windowRectPixels().w - 80, .y = 400 } });
         _ = try dvui.currentWindow().addEventMouseWheel(-800, .vertical, null);
     }
-    if (current.fullscreen_comics) {
+    if (current.fullscreen_comics or current.ui_scale != 1) {
         var scaled = dvui.scale(@src(), .{ .scale = &state.app.ui_scale }, .{ .expand = .both });
         try @import("shell.zig").render();
         scaled.deinit();
@@ -493,6 +493,8 @@ fn draw() !void {
     }
     if (current.route == .home and state.app.router.current == .home and frames >= 5) {
         try std.testing.expect(@import("home.zig").shelf_actions_visible_for_test);
+        if (current.calendar_fixture and current.continue_fixture == .populated)
+            try std.testing.expectEqual(std.mem.eql(u8, current.name, "home-wide"), @import("home.zig").split_for_test);
         try std.testing.expectEqual(current.continue_fixture == .populated, @import("home.zig").continue_visible_for_test);
     }
     if (std.mem.eql(u8, current.name, "jackett-connection")) {
@@ -761,6 +763,7 @@ test "Native shell offline route pixel capture" {
         .{ .name = "reading-hides-chrome", .route = .browse, .tab = .Wallpapers, .reading_mode = true },
         .{ .name = "home", .route = .home },
         .{ .name = "home-continue", .route = .home, .continue_fixture = .populated },
+        .{ .name = "home-stacked", .route = .home, .calendar_fixture = true, .continue_fixture = .populated },
         .{ .name = "home-calendar", .route = .home, .calendar_fixture = true },
         .{ .name = "home-continue-hidden", .route = .home, .continue_fixture = .hidden },
         .{ .name = "home-continue-filtered", .route = .home, .continue_fixture = .filtered },
@@ -792,6 +795,8 @@ test "Native shell offline route pixel capture" {
         .{ .name = "comic-about", .route = .browse, .tab = .Comics, .comic_reader = true, .comic_reader_end = true, .comic_about = true },
         .{ .name = "comics-all-sources", .route = .browse, .tab = .Comics, .comic_sources = true },
     };
+    current = .{ .name = "home-wide", .route = .home, .calendar_fixture = true, .continue_fixture = .populated, .sidebar = true, .ui_scale = 1.5 };
+    try captureCase(.{ 3840, 2160 });
     const browse = [_]state.DrawerTab{ .TMDB, .YouTube, .Iptv, .Anime, .Podcasts, .Radio, .Music, .Comics, .Web, .RSS, .Jellyfin, .Plex, .Audiobooks, .Opds, .Novels, .Vndb, .Drama, .Wallpapers };
     for ([_][2]u32{ .{ 1360, 1000 }, .{ 640, 800 } }) |size| {
         preset = .midnight;

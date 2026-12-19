@@ -1151,40 +1151,48 @@ pub fn renderPosterCard(item: *state.TmdbItem, idx: usize, card_w: f32, poster_h
     });
     defer card.end();
 
-    // Upload via the shared poster daemon's uploadIfReady: TMDB posters are
-    // fetched through core/poster.zig fetchAsync, which allocates pixels with
-    // the C allocator — freeing them here with the global `alloc` was an
-    // invalid-free crash (allocator mismatch). uploadIfReady frees with the
-    // matching allocator and carries the torn-publish (len==w*h*4) guard.
-    _ = @import("../core/poster.zig").uploadIfReady(&item.poster_pixels, item.poster_w, item.poster_h, &item.poster_tex);
-    if (item.poster_tex == null) {
-        if (item.poster_fetching) {
-            item.poster_attempted = true;
-        } else if (item.poster_attempted and item.poster_pixels == null and item.poster_tex == null) {
-            // Worker ran but produced no pixels — latch failure so we stop
-            // re-spawning a fetch every frame.
-            item.poster_failed = true;
-        } else if (!item.poster_failed and item.poster_pixels == null and item.poster_path_len > 0) {
-            api.fetchPoster(item);
-            if (item.poster_fetching) item.poster_attempted = true;
+    // Keep the cover button in keyboard navigation even when its artwork
+    // is clipped. Hidden covers need no GPU work or animation refreshes.
+    if (card.cover.stack.data().visible()) {
+        // Upload via the shared poster daemon's uploadIfReady: TMDB posters are
+        // fetched through core/poster.zig fetchAsync, which allocates pixels with
+        // the C allocator — freeing them here with the global `alloc` was an
+        // invalid-free crash (allocator mismatch). uploadIfReady frees with the
+        // matching allocator and carries the torn-publish (len==w*h*4) guard.
+        _ = @import("../core/poster.zig").uploadIfReady(&item.poster_pixels, item.poster_w, item.poster_h, &item.poster_tex);
+        if (item.poster_tex == null) {
+            if (item.poster_fetching) {
+                item.poster_attempted = true;
+            } else if (item.poster_attempted and item.poster_pixels == null and item.poster_tex == null) {
+                // Worker ran but produced no pixels — latch failure so we stop
+                // re-spawning a fetch every frame.
+                item.poster_failed = true;
+            } else if (!item.poster_failed and item.poster_pixels == null and item.poster_path_len > 0) {
+                api.fetchPoster(item);
+                if (item.poster_fetching) item.poster_attempted = true;
+            }
         }
-    }
-    media_card.art(item.poster_tex, .{
-        .loading = !item.poster_failed and item.poster_path_len > 0,
-        .placeholder = if (is_tv) icons.tvg.lucide.tv else icons.tvg.lucide.film,
-    });
-    // Hover reveals richer metadata (overview / rating / year) over a dimmed
-    // scrim; otherwise the artwork carries compact badges. A missing vote is
-    // not a 0% review, so unrated titles get no score badge.
-    if (card.cover.hovered()) renderHoverMeta(item, idx) else {
-        if (item.rating > 0) media_card.ratingBadge(.top_left, item.rating);
-        if (is_tv) media_card.badge(.top_right, "TV", .accent);
+        media_card.art(item.poster_tex, .{
+            .loading = !item.poster_failed and item.poster_path_len > 0,
+            .placeholder = if (is_tv) icons.tvg.lucide.tv else icons.tvg.lucide.film,
+        });
+        // Hover reveals richer metadata (overview / rating / year) over a dimmed
+        // scrim; otherwise the artwork carries compact badges. A missing vote is
+        // not a 0% review, so unrated titles get no score badge.
+        if (card.cover.hovered()) renderHoverMeta(item, idx) else {
+            if (item.rating > 0) media_card.ratingBadge(.top_left, item.rating);
+            if (is_tv) media_card.badge(.top_right, "TV", .accent);
+        }
     }
     if (card.endCover()) openOrSearch(item);
 
     // Keep the clickable title within its footer budget. Hover metadata and
     // The destination shows the complete title.
-    if (media_card.title(title, footer.title_lines)) openOrSearch(item);
+    const clicked_title = if (state.app.router.current == .home)
+        media_card.shelfTitle(title, footer.title_lines)
+    else
+        media_card.title(title, footer.title_lines);
+    if (clicked_title) openOrSearch(item);
 
     // Phones: year on one quiet line; source/episode and list actions move to a
     // long-press menu (a 44pt action row would not fit a 3-up poster).

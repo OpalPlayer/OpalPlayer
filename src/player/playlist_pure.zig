@@ -190,3 +190,42 @@ test "shuffle: stale order length yields null (playlist changed under us)" {
     try std.testing.expectEqual(@as(?usize, null), nextIndex(0, 3, .all, &order));
     try std.testing.expectEqual(@as(?usize, null), prevIndex(0, 3, .all, &order));
 }
+
+/// Only the first 500 matches are drawn. One additional hit proves that
+/// refining the filter could reveal more entries.
+pub const FilterResults = struct {
+    indices: [500]usize = undefined,
+    count: usize = 0,
+    more: bool = false,
+};
+
+pub fn filterEntries(entries: anytype, query: []const u8) FilterResults {
+    var result: FilterResults = .{};
+    for (entries, 0..) |entry, i| {
+        if (query.len != 0 and std.ascii.findIgnoreCase(entry.title, query) == null and
+            std.ascii.findIgnoreCase(entry.group orelse "", query) == null) continue;
+        if (result.count == result.indices.len) {
+            result.more = true;
+            break;
+        }
+        result.indices[result.count] = i;
+        result.count += 1;
+    }
+    return result;
+}
+
+test "playlist filter preserves sparse title and group matches and detects overflow" {
+    const Entry = struct { title: []const u8 = "", group: ?[]const u8 = null };
+    var entries: [502]Entry = @splat(.{});
+    entries[2].title = "Live news";
+    entries[501].group = "NEWS";
+    const hits = filterEntries(&entries, "News");
+    try std.testing.expectEqualSlices(usize, &.{ 2, 501 }, hits.indices[0..hits.count]);
+    try std.testing.expect(!hits.more);
+    try std.testing.expectEqual(0, filterEntries(&entries, "missing").count);
+    try std.testing.expect(!filterEntries(entries[0..500], "").more);
+    const all = filterEntries(&entries, "");
+    try std.testing.expect(all.more);
+    try std.testing.expectEqual(500, all.count);
+    try std.testing.expectEqual(499, all.indices[499]);
+}

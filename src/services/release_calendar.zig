@@ -15,6 +15,7 @@
 //! content_cache for 3 hours, so relaunching Home costs no network.
 
 const std = @import("std");
+const workers = @import("../core/workers.zig");
 const state = @import("../core/state.zig");
 const io = @import("../core/io_global.zig");
 const db = @import("../core/db.zig");
@@ -40,6 +41,7 @@ const RETRY_MS: i64 = 5 * 60 * 1000;
 // ── Published snapshot (guarded by `mutex`) ──
 var mutex: sync.Mutex = .{};
 var published: [MAX]Item = undefined;
+var generation: u64 = 0;
 var published_count: usize = 0;
 var published_first_day: i64 = 0;
 var published_tz: i64 = 0;
@@ -64,12 +66,21 @@ pub const Snapshot = struct {
     movies: bool,
 };
 
-/// Copy the published calendar into `out` (UI thread).
-pub fn snapshot(out: []Item) Snapshot {
+/// Keep each reader's rows and generation together. Status flags can
+/// change between publications, so always sample them under the lock.
+pub const Reader = struct {
+    items: [MAX]Item = undefined,
+    seen: ?u64 = null,
+};
+
+pub fn snapshot(reader: *Reader) Snapshot {
     mutex.lock();
     defer mutex.unlock();
-    const n = @min(published_count, out.len);
-    @memcpy(out[0..n], published[0..n]);
+    const n = published_count;
+    if (reader.seen != generation) {
+        @memcpy(reader.items[0..n], published[0..n]);
+        reader.seen = generation;
+    }
     return .{
         .count = n,
         .first_day = published_first_day,
@@ -134,7 +145,7 @@ fn start(today: i64, tz: i64, now_ms: i64) void {
         job.tmdb_key_len = key.len;
     }
     loading.store(true, .release);
-    @import("../core/workers.zig").spawn(worker, .{job}) catch {
+    workers.spawn(worker, .{job}) catch {
         alloc.destroy(job);
         loading.store(false, .release);
         next_refresh_ms = now_ms + RETRY_MS;
@@ -165,6 +176,8 @@ fn worker(job: *Job) void {
         const date = pure.ymd(day, &date_buf);
         var url_buf: [160]u8 = undefined;
         for ([_]bool{ false, true }) |streaming| {
+            // Even cancelled requests would queue for a rate-limit slot per feed.
+            if (workers.isQuitting()) return;
             const url = if (streaming)
                 std.fmt.bufPrint(&url_buf, "https://api.tvmaze.com/schedule/web?date={s}", .{date}) catch continue
             else
@@ -177,6 +190,7 @@ fn worker(job: *Job) void {
         }
     }
 
+    if (workers.isQuitting()) return;
     // Movies need TMDB; keyless sessions show TV only (and say so).
     var movies = false;
     if (job.tmdb_key_len > 0) {
@@ -199,6 +213,7 @@ fn worker(job: *Job) void {
         mutex.lock();
         const c = @min(kept, published.len);
         @memcpy(published[0..c], raw[0..c]);
+        generation +%= 1;
         published_count = c;
         published_first_day = first_day;
         published_tz = job.tz;
@@ -235,6 +250,7 @@ fn fetchCached(url: []const u8, tmdb_key: ?[]const u8) ?[]u8 {
         @import("tmdb_api.zig").tmdbApiOwned(url, key, BODY_MAX) orelse return null
     else blk: {
         @import("../core/rate_limit.zig").acquireUrl(url, 2.0);
+        if (workers.isQuitting()) return null;
         const buf = alloc.alloc(u8, BODY_MAX) catch return null;
         const got = @import("reliable_fetch.zig").fetch(url, buf, .{ .timeout_secs = 15, .impersonate = false }) orelse {
             alloc.free(buf);
@@ -260,6 +276,7 @@ pub fn setFixtureForTest(on: bool) void {
     fixture = on;
     mutex.lock();
     defer mutex.unlock();
+    generation +%= 1;
     published_count = 0;
     loaded = on;
     failed = false;

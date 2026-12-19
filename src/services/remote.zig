@@ -1784,6 +1784,58 @@ fn handleApi(stream: std.Io.net.Stream, api_path: []const u8, query: []const u8,
     state.players_mutex.lock();
     var players_locked = true;
     defer if (players_locked) state.players_mutex.unlock();
+    // A fresh desktop session has no player until its first open.
+    if (std.mem.eql(u8, api_path, "/load")) {
+        // Body first, then query. A magnet is long and full of & and %; putting
+        // it in a POST body is what a non-browser client naturally does, and this
+        // route used to read the query ONLY — a POSTed url silently matched
+        // nothing and still answered ok:true, so the caller saw success and the
+        // player never moved.
+        var dec_buf: [2048]u8 = undefined;
+        if (credParam(body, query, "url", &dec_buf)) |decoded| {
+            if (decoded.len == 0) {
+                sendJsonUnlockPlayers(stream, "{\"ok\":false,\"error\":\"empty url\"}", &players_locked);
+                return;
+            }
+            if (!@import("../player/playback_load_pure.zig").isAllowedRemoteLoadUrl(decoded)) {
+                if (players_locked) {
+                    players_locked = false;
+                    state.players_mutex.unlock();
+                }
+                sendJsonStatus(stream, "400 Bad Request", "{\"ok\":false,\"error\":\"only http(s) and magnet URLs are allowed\"}");
+                return;
+            }
+            // A magnet is not a file. This handed every magnet straight to mpv,
+            // which treated the whole URI as a path and failed with "File name
+            // too long" — so tapping ANY torrent search result in the web UI did
+            // nothing but log an error. The desktop has always branched here
+            // (ui/header.zig on drop/paste, services/search.zig on a result
+            // click); routing through the same entry point keeps the two in step
+            // rather than reimplementing the player/session setup.
+            if (state.app.active_player_idx >= state.app.players.items.len) {
+                players_locked = false;
+                state.players_mutex.unlock();
+                stashRemoteOpen(decoded, "media", "", "", "");
+            } else if (std.mem.startsWith(u8, decoded, "magnet:")) {
+                @import("search.zig").loadTorrentToPlayer(decoded);
+            } else {
+                var url_buf: [2049]u8 = undefined;
+                const url_z = @import("opal-fmt").bufPrintZ(&url_buf, "{s}", .{decoded}) catch return;
+                const ap = state.app.players.items[state.app.active_player_idx];
+                ap.load_file(url_z.ptr);
+            }
+            // This ran on the connection thread; the UI loop blocks when idle, so
+            // without a wake the loading screen (and, for a torrent, the whole
+            // handoff to mpv) waited for the user to move the mouse.
+            state.wakeUi();
+            sendJsonUnlockPlayers(stream, "{\"ok\":true,\"action\":\"load\"}", &players_locked);
+            return;
+        }
+        // No url at all: say so rather than reporting a load that never happened.
+        sendJsonUnlockPlayers(stream, "{\"ok\":false,\"error\":\"missing url\"}", &players_locked);
+        return;
+    }
+
     if (state.app.active_player_idx >= state.app.players.items.len) {
         sendJsonUnlockPlayers(stream, "{\"error\":\"no player\"}", &players_locked);
         return;
@@ -1856,51 +1908,6 @@ fn handleApi(stream: std.Io.net.Stream, api_path: []const u8, query: []const u8,
             }
         }
         sendJsonUnlockPlayers(stream, "{\"ok\":true,\"action\":\"seek_pct\"}", &players_locked);
-
-        // ── Load URL/magnet ──
-    } else if (std.mem.eql(u8, api_path, "/load")) {
-        // Body first, then query. A magnet is long and full of & and %; putting
-        // it in a POST body is what a non-browser client naturally does, and this
-        // route used to read the query ONLY — a POSTed url silently matched
-        // nothing and still answered ok:true, so the caller saw success and the
-        // player never moved.
-        var dec_buf: [2048]u8 = undefined;
-        if (credParam(body, query, "url", &dec_buf)) |decoded| {
-            if (decoded.len == 0) {
-                sendJsonUnlockPlayers(stream, "{\"ok\":false,\"error\":\"empty url\"}", &players_locked);
-                return;
-            }
-            if (!@import("../player/playback_load_pure.zig").isAllowedRemoteLoadUrl(decoded)) {
-                if (players_locked) {
-                    players_locked = false;
-                    state.players_mutex.unlock();
-                }
-                sendJsonStatus(stream, "400 Bad Request", "{\"ok\":false,\"error\":\"only http(s) and magnet URLs are allowed\"}");
-                return;
-            }
-            // A magnet is not a file. This handed every magnet straight to mpv,
-            // which treated the whole URI as a path and failed with "File name
-            // too long" — so tapping ANY torrent search result in the web UI did
-            // nothing but log an error. The desktop has always branched here
-            // (ui/header.zig on drop/paste, services/search.zig on a result
-            // click); routing through the same entry point keeps the two in step
-            // rather than reimplementing the player/session setup.
-            if (std.mem.startsWith(u8, decoded, "magnet:")) {
-                @import("search.zig").loadTorrentToPlayer(decoded);
-            } else {
-                var url_buf: [2049]u8 = undefined;
-                const url_z = @import("opal-fmt").bufPrintZ(&url_buf, "{s}", .{decoded}) catch return;
-                ap.load_file(url_z.ptr);
-            }
-            // This ran on the connection thread; the UI loop blocks when idle, so
-            // without a wake the loading screen (and, for a torrent, the whole
-            // handoff to mpv) waited for the user to move the mouse.
-            state.wakeUi();
-            sendJsonUnlockPlayers(stream, "{\"ok\":true,\"action\":\"load\"}", &players_locked);
-            return;
-        }
-        // No url at all: say so rather than reporting a load that never happened.
-        sendJsonUnlockPlayers(stream, "{\"ok\":false,\"error\":\"missing url\"}", &players_locked);
 
         // ── Typed full player interface ──
         // GET returns one coherent snapshot (controls + chapters + tracks +

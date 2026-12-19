@@ -187,7 +187,7 @@ def watch_items_are_removable():
     dbz = _src("src/core/db.zig")
 
     checks = {
-        "one cross-media rail": 'renderLibraryItemsRail(items[0..n], "Continue"' in home and "renderRecentlyPlayed" not in home,
+        "one cross-media rail": 'renderLibraryItemsRail(items, "Continue"' in home and "renderRecentlyPlayed" not in home,
         "schema stores home state": "home_hidden INTEGER" in dbz and "home_pinned INTEGER" in dbz,
         "pin mutation is narrow": "pub fn setHomePinned" in store and "SET home_pinned" in store,
         "hide mutation is narrow": "pub fn setHomeHidden" in store and "SET home_hidden" in store,

@@ -499,6 +499,27 @@ extern "C" void torrent_set_extra_trackers(TorrentSession session, const char* n
 }
 
 static int add_magnet(TorrentSession, const char*, const char*, bool);
+
+// A CLI open can win the race with startup restore. Restore must leave that
+// transfer alone, while an explicit open should resume the same stable ID.
+static int reuse_transfer(SessionContext* ctx, const lt::add_torrent_params& atp, bool restoring) {
+    std::lock_guard<std::mutex> lk(ctx->mtx);
+    for (auto& [id, existing] : ctx->torrents) {
+        if (!existing || !existing->alive || !existing->handle.is_valid()) continue;
+        if (!hashes_match(atp.info_hashes, existing->handle.info_hashes())) continue;
+        if (!restoring) {
+            // A local file can supply metadata to a restored hash-only magnet.
+            if (atp.ti && !existing->handle.torrent_file()) {
+                existing->handle.set_metadata(atp.ti->info_section());
+                for (auto const& tracker : atp.ti->trackers()) existing->handle.add_tracker(tracker);
+            }
+            existing->handle.resume();
+        }
+        return id;
+    }
+    return -1;
+}
+
 extern "C" int torrent_add_magnet(TorrentSession session, const char* url, const char* path) {
     return add_magnet(session, url, path, false);
 }
@@ -522,17 +543,7 @@ static int add_magnet(TorrentSession session, const char* magnet_url, const char
     atp.save_path = save_path;
     atp.flags |= lt::torrent_flags::duplicate_is_error;
 
-    // Re-opening a magnet that is already in the session (e.g. restored paused
-    // from the last run) plays that transfer instead of failing as a duplicate.
-    if (!paused) {
-        std::lock_guard<std::mutex> lk(ctx->mtx);
-        for (auto& [id, existing] : ctx->torrents) {
-            if (!existing || !existing->alive || !existing->handle.is_valid()) continue;
-            if (!hashes_match(atp.info_hashes, existing->handle.info_hashes())) continue;
-            existing->handle.resume();
-            return id;
-        }
-    }
+    if (const int id = reuse_transfer(ctx, atp, paused); id >= 0) return id;
 
     const bool memory_only = ctx->memory_only.load();
     // Fast-Lane Metadata Injection: reuse cached .torrent if available
@@ -642,6 +653,8 @@ extern "C" int torrent_add_file(TorrentSession session, const char* torrent_path
         return -1;
     }
     atp.ti = ti;
+    atp.info_hashes = ti->info_hashes();
+    if (const int id = reuse_transfer(ctx, atp, false); id >= 0) return id;
     atp.save_path = save_path;
     atp.flags |= lt::torrent_flags::duplicate_is_error;
 

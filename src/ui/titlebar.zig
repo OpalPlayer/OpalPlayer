@@ -328,6 +328,12 @@ fn applyPendingToggle(win: *c.sdl.SDL_Window) void {
     if ((c.sdl.SDL_GetWindowFlags(win) & c.sdl.SDL_WINDOW_MAXIMIZED) != 0) c.sdl.SDL_RestoreWindow(win) else c.sdl.SDL_MaximizeWindow(win);
 }
 
+/// SDL2 rebuilds the Win32 style from SDL_WINDOW_BORDERLESS when leaving
+/// fullscreen. Restore the native snap flags without reinstalling the hook.
+pub fn restoreAfterFullscreen(win: *c.sdl.SDL_Window) void {
+    if (is_windows and installed and active()) native.opal_titlebar_install_native(win);
+}
+
 /// Install the hit-test (every desktop OS) and, with the custom title bar,
 /// make the window borderless. Call each frame before any chrome is drawn: it
 /// self-gates, and it clears last frame's header drag handle so a hidden

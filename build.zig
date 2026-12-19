@@ -277,7 +277,8 @@ fn buildSupported(b: *std.Build) void {
             exe.root_module.addIncludePath(b.path("vendor/webview2/include"));
             exe.root_module.addCSourceFile(.{ .file = b.path("src/windows/native_browser.c"), .flags = &.{"-O2"} });
             exe.root_module.addCSourceFile(.{ .file = b.path("src/windows/browser_security.c"), .flags = &.{"-O2"} });
-            for ([_][]const u8{ "ole32", "shell32", "shlwapi", "user32", "gdi32", "advapi32", "ws2_32", "winhttp" }) |lib| exe.root_module.linkSystemLibrary(lib, .{});
+            exe.root_module.addCSourceFile(.{ .file = b.path("src/windows/media_picker.c"), .flags = &.{"-O2"} });
+            for ([_][]const u8{ "comdlg32", "ole32", "shell32", "shlwapi", "user32", "gdi32", "advapi32", "ws2_32", "winhttp" }) |lib| exe.root_module.linkSystemLibrary(lib, .{});
         }
         const dvui_mod = dvui_dep.module("dvui_sdl2");
         dvui_mod.addCMacro("_FORTIFY_SOURCE", "0");

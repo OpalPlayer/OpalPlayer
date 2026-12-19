@@ -19,7 +19,6 @@ import http.server
 import threading
 import urllib.parse
 import socket
-import sqlite3
 from pathlib import Path
 import sys
 import time
@@ -51,7 +50,7 @@ class TorrentUnloadLiveTest(unittest.TestCase):
             setup_live.PORT = sock.getsockname()[1]
         profile = self.opal.config_root / "opal"
         profile.mkdir(parents=True)
-        with sqlite3.connect(profile / "opal.db") as conn:
+        with setup_live.database(profile / "opal.db") as conn:
             conn.execute("CREATE TABLE config(key TEXT PRIMARY KEY, value TEXT)")
             conn.executemany("INSERT INTO config VALUES (?, ?)",
                              [("web_port", str(setup_live.PORT)), ("web_bind", "loopback"),
@@ -76,7 +75,7 @@ class TorrentUnloadLiveTest(unittest.TestCase):
     def test_enabled_row_before_binding_restores_listener_on_restart(self):
         """Saved INSERT OR REPLACE order must not start a default listener."""
         profile = self.opal.config_root / "opal"
-        with sqlite3.connect(profile / "opal.db") as conn:
+        with setup_live.database(profile / "opal.db") as conn:
             conn.execute("DELETE FROM config WHERE key IN ('web_remote','web_port','web_bind')")
             conn.executemany("INSERT INTO config VALUES (?, ?)",
                              [("web_remote", "1"), ("web_bind", "loopback"),
@@ -86,7 +85,7 @@ class TorrentUnloadLiveTest(unittest.TestCase):
             token = (profile / "api.token").read_text().strip()
             self.assertEqual(self.api("GET", "/api/status", token).status, 200)
             self.opal.stop_process()
-            with sqlite3.connect(profile / "opal.db") as conn:
+            with setup_live.database(profile / "opal.db") as conn:
                 binding = dict(conn.execute("SELECT key,value FROM config WHERE key IN ('web_port','web_bind')"))
             self.assertEqual(binding, {"web_port": str(setup_live.PORT), "web_bind": "loopback"})
         log = self.opal.safe_log()
@@ -94,7 +93,7 @@ class TorrentUnloadLiveTest(unittest.TestCase):
 
     def test_restart_restores_torrents_paused_and_removal_stays_removed(self):
         profile = self.opal.config_root / "opal"
-        with sqlite3.connect(profile / "opal.db") as conn:
+        with setup_live.database(profile / "opal.db") as conn:
             conn.execute("CREATE TABLE active_torrent_intents(identity TEXT PRIMARY KEY, paused INTEGER, added_at INTEGER DEFAULT 0)")
             conn.execute("INSERT INTO active_torrent_intents(identity,paused) VALUES(?,0)", (MAGNET.split("&dn=")[0],))
         self.opal.start()
@@ -112,7 +111,7 @@ class TorrentUnloadLiveTest(unittest.TestCase):
         removed = self.api("POST", f"/api/torrents/action?action=cancel&id={torrents[0]['id']}&confirm=1", token)
         self.assertEqual(removed.status, 200)
         self.opal.stop_process()
-        with sqlite3.connect(profile / "opal.db") as conn:
+        with setup_live.database(profile / "opal.db") as conn:
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM active_torrent_intents").fetchone()[0], 0)
 
     def test_file_removal_preserves_bytes_and_survives_restart(self):

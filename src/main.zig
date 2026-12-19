@@ -163,7 +163,7 @@ var ui_debug_requested = false;
 var dvui_win: ?*dvui.Window = null;
 
 // ── CLI open-file deferred queue ──
-// Parsed in appInit, consumed in appFrame once the UI thread is up.
+// Parsed in prepareCliOpen, consumed in appFrame once the UI thread is up.
 // Multi-slot: opening several files at once (Explorer multi-select,
 // `opal a.mkv b.mkv`) plays the first and queues the rest instead of
 // silently dropping all but one.
@@ -214,6 +214,9 @@ const win_instance = if (builtin.os.tag == .windows) struct {
     const load_library_search_default_dirs: u32 = 0x00001000;
 } else struct {};
 var instance_mutex_handle: ?*anyopaque = null;
+// Set before coreInit starts workers. On Windows even a non-reuse bind
+// can share the handoff port, stranding the second listener during quit.
+var owns_handoff_port = true;
 
 const app_start_options: dvui.App.StartOptions = .{
     .org = "debpalash",
@@ -235,6 +238,9 @@ fn platformStartOptions() dvui.App.StartOptions {
         // CWD. Never let an untrusted download folder satisfy later LoadLibrary
         // calls; packaged dependencies still resolve from the application dir.
         _ = win_instance.SetDefaultDllDirectories(win_instance.load_library_search_default_dirs);
+        // Explorer opens should reach the existing player before creating a
+        // second SDL window and graphics context.
+        prepareCliOpen();
     }
     openWindowed();
     _ = c.sdl.SDL_SetHint("SDL_APP_NAME", "Opal");
@@ -592,7 +598,7 @@ pub fn coreInit() !void {
                 // to get past a Cloudflare wall, and gating that on Settings ›
                 // Web Remote meant the fallback was off by default and could only
                 // be enabled by also exposing the JSON API to the LAN.
-                if (!mobile) @import("services/remote.zig").startLocal();
+                if (!mobile and owns_handoff_port) @import("services/remote.zig").startLocal();
                 const pr = @import("services/plugin_repo.zig");
                 pr.loadLocalManifest();
                 _ = pr.migrateStaleSources();
@@ -759,17 +765,11 @@ fn isLocalDirectory(path: []const u8) bool {
     } else |_| return false;
 }
 
-fn appInit(win: *dvui.Window) !void {
-    player.perfInit();
-    // SDL preserves fractional trackpad deltas; use a normal desktop wheel
-    // step instead of dvui's 20 px default, which takes dozens of notches to
-    // pass one poster and makes long result lists feel stuck.
-    dvui.scroll_speed = 60;
-    // The log-ring allocator must be set before ANY pushLog call.
-    // startLocal() below logs (token loaded/created) and runs before
-    // coreInit, which used to own this assignment — without it the first
-    // launch segfaults in the allocator vtable.
-    @import("core/logs.zig").logs_allocator = @import("core/alloc.zig").allocator;
+// SDL can ask for start options more than once. Parse and forward only once.
+var cli_prepared = false;
+fn prepareCliOpen() void {
+    if (cli_prepared or dvui.App.main_init == null) return;
+    cli_prepared = true;
     // ── CLI argument handling (before anything heavy starts) ──
     // `opal /path/to/file.mp4` or `opal https://example.com/stream`.
     // Every argument is normalized and deferred: appFrame plays the first and
@@ -791,11 +791,6 @@ fn appInit(win: *dvui.Window) !void {
             cli_arg_count += 1;
             std.debug.print("[CLI] Will open: {s}\n", .{cli_args[cli_arg_count - 1][0..n]});
         }
-        // Trigger-to-play T0: the user asked for these files now. (Process
-        // start is marginally earlier — window/SDL init runs before appInit —
-        // so cold-launch totals read ~100ms short; second-instance forwards
-        // stamp their own T0 at handoff instead.)
-        if (cli_arg_count > 0) player.openTriggerNow();
     }
 
     // Claim the Windows marker even on a no-argument launch, so future
@@ -817,13 +812,28 @@ fn appInit(win: *dvui.Window) !void {
         std.debug.print("[CLI] Forwarded to running instance, exiting.\n", .{});
         std.process.exit(0);
     }
+}
+
+fn appInit(win: *dvui.Window) !void {
+    player.perfInit();
+    // SDL preserves fractional trackpad deltas; use a normal desktop wheel
+    // step instead of dvui's 20 px default, which takes dozens of notches to
+    // pass one poster and makes long result lists feel stuck.
+    dvui.scroll_speed = 60;
+    // The log-ring allocator must be set before ANY pushLog call.
+    // startLocal() below logs (token loaded/created) and runs before
+    // coreInit, which used to own this assignment — without it the first
+    // launch segfaults in the allocator vtable.
+    @import("core/logs.zig").logs_allocator = @import("core/alloc.zig").allocator;
+    prepareCliOpen();
+    if (cli_arg_count > 0) player.openTriggerNow();
 
     // Bind the always-on loopback listener NOW, synchronously, before the
     // window exists: a file double-clicked seconds from now must find a
     // single-instance endpoint already accepting. Later startLocal calls (the
     // background init worker) are no-ops via its running latch; stopLocal at
     // teardown is unchanged.
-    @import("services/remote.zig").startLocal();
+    if (owns_handoff_port) @import("services/remote.zig").startLocal();
 
     // Record THIS (UI/render) thread so theme.applyToDvui can tell UI-thread
     // calls from background-worker calls (config.load → setPreset). Must run
@@ -930,6 +940,7 @@ fn claimInstanceMarker() bool {
         return true;
     };
     if (win_instance.GetLastError() == win_instance.already_exists) {
+        owns_handoff_port = false;
         _ = win_instance.CloseHandle(handle);
         return true;
     }
@@ -961,13 +972,6 @@ fn forwardOpenToPort(port: u16, arg: []const u8, token_hex: []const u8) bool {
 }
 
 pub fn appDeinit() void {
-    if (comptime builtin.os.tag == .windows) {
-        if (instance_mutex_handle) |handle| {
-            _ = win_instance.ReleaseMutex(handle);
-            _ = win_instance.CloseHandle(handle);
-            instance_mutex_handle = null;
-        }
-    }
     // Remove the native surface immediately. Teardown can include third-party
     // media/network destructors; keeping the surface mapped while they finish
     // makes the compositor report a closing application as unresponsive.
@@ -1022,6 +1026,13 @@ pub fn appDeinit() void {
     // Stop listeners before releasing state they can still touch.
     @import("services/remote.zig").stop();
     @import("services/remote.zig").stopLocal();
+    if (comptime builtin.os.tag == .windows) {
+        if (instance_mutex_handle) |handle| {
+            _ = win_instance.ReleaseMutex(handle);
+            _ = win_instance.CloseHandle(handle);
+            instance_mutex_handle = null;
+        }
+    }
 
     // Join the stall watchdog before the torrent session goes away — it samples
     // that session every 250ms and must not outlive it.
@@ -1557,7 +1568,7 @@ fn appFrame() !dvui.App.Result {
         }
     }
 
-    // Process CLI file arguments (deferred from appInit).
+    // Process CLI file arguments (deferred from prepareCliOpen).
     // No player-exists precondition: windowed startup no longer creates a
     // player (only headless does), so gating on `players.items.len > 0` meant
     // `opal <file>` silently never opened the file on the desktop. loadContent
@@ -1706,6 +1717,7 @@ fn appFrame() !dvui.App.Result {
                     // windowed frame.
                     if (c.sdl.SDL_SetWindowFullscreen(sw, flags) == 0) {
                         FsState.applied = want;
+                        if (!want) @import("ui/titlebar.zig").restoreAfterFullscreen(sw);
                     }
                 }
             }

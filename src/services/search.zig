@@ -2703,12 +2703,17 @@ fn renderGalleryCard(group: *const search_content.Group, size: gallery_layout.Si
         if (galleryCover(group.identity)) |slot| components.galleryCoverArtTitled(@src(), key +% 2, slot, item.poster_url[0..item.poster_url_len], galleryIcon(group.category), theme.radius.lg, size.w, size.h, coverTitle(item, &cover_title));
     }
     if (card.endCover()) select = true;
+    // The outer box has a fixed size. Keep its keyboard-accessible cover,
+    // but skip metadata, menus and text for clipped cards. The featured
+    // card still needs its Details tab stop at the usual vertical position.
+    const visible = card.outer.data().visible();
+    if (!visible and !select and gallery_selection != group.identity) return;
     var line_buf: [256]u8 = undefined;
-    const line = search_view.singleLine(&line_buf, safeUtf8(cardMetaLine(group, item, &metadata_scratch)));
-    const release = releaseView(item);
-    var clean_title: [320]u8 = undefined;
-    const card_title = if (release) |*r| r.displayTitle(&clean_title) else item.name[0..item.name_len];
-    if (card.outer.data().visible()) {
+    const line = if (visible) search_view.singleLine(&line_buf, safeUtf8(cardMetaLine(group, item, &metadata_scratch))) else "";
+    if (visible) {
+        const release = releaseView(item);
+        var clean_title: [320]u8 = undefined;
+        const card_title = if (release) |*r| r.displayTitle(&clean_title) else item.name[0..item.name_len];
         if (@import("builtin").is_test) gallery_text_rows_for_test += 1;
         if (media_card.title(safeUtf8(card_title), footer.title_lines)) select = true;
         if (phone) media_card.meta(safeUtf8(line), key +% 4, .secondary);
@@ -2725,7 +2730,7 @@ fn renderGalleryCard(group: *const search_content.Group, size: gallery_layout.Si
         // already open details, so idle cards stay quiet.
         const hovered = card.outer.data().borderRectScale().r.contains(dvui.currentWindow().mouse_pt);
         const show_details = hovered or gallery_selection == group.identity;
-        if (card.outer.data().visible()) media_card.rowText(safeUtf8(line), size.w - (if (show_details) @as(f32, 30) else 4), .secondary);
+        if (visible) media_card.rowText(safeUtf8(line), size.w - (if (show_details) @as(f32, 30) else 4), .secondary);
         media_card.spacer();
         if (show_details and media_card.iconAction(@src(), icons.tvg.lucide.info, "Details", key +% 5, false)) select = true;
     }

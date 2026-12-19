@@ -26,7 +26,7 @@ const THUMB_W: f32 = 32;
 const THUMB_H: f32 = 46;
 const ID_BASE: usize = 58000;
 
-var items: [cal.MAX]cal.Item = undefined;
+var reader: cal.Reader = .{};
 /// Selected day as an index into the window; null = follow "today".
 var selected_day: ?usize = null;
 var filter: Filter = .all;
@@ -46,10 +46,34 @@ fn fontSized(size: f32, bold: bool) dvui.Font {
     return if (bold) f.withWeight(.bold) else f;
 }
 
+/// Wait for real schedule data before allocating a second pane.
+pub fn canShareRow() bool {
+    return cal.snapshot(&reader).loaded;
+}
+
 /// Draws the section. Returns true when something was rendered.
 pub fn render() bool {
+    return renderPane(null);
+}
+
+/// Borrow rows only for this frame. In a split layout, extra releases go
+/// below both panes so expanding keeps the day chips and button in place.
+pub const Overflow = struct {
+    rows: [pure.PER_DAY]*const cal.Item = undefined,
+    len: usize = 0,
+    snap: cal.Snapshot = undefined,
+
+    pub fn draw(self: *const Overflow) void {
+        if (self.len == 0) return;
+        var body = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal });
+        defer body.deinit();
+        gridCells(self.rows[0..self.len], self.snap, columns(body.data().contentRect().w));
+    }
+};
+
+pub fn renderPane(overflow: ?*Overflow) bool {
     cal.tick();
-    const snap = cal.snapshot(&items);
+    const snap = cal.snapshot(&reader);
     if (!snap.loaded) {
         // Nothing yet: say why only on failure; a first load is quiet (the
         // rest of Home is already filling the screen).
@@ -61,7 +85,7 @@ pub fn render() bool {
         }
         return false;
     }
-    const list = items[0..snap.count];
+    const list = reader.items[0..snap.count];
     const today_idx: usize = @intCast(-pure.FIRST_OFFSET);
     const day_idx = selected_day orelse today_idx;
     const day = snap.first_day + @as(i64, @intCast(day_idx));
@@ -90,7 +114,7 @@ pub fn render() bool {
         }, false);
         return true;
     }
-    rowsGrid(picked[0..n], snap);
+    rowsGrid(picked[0..n], snap, overflow);
     if (snap.failed) statusLine("Showing the last loaded calendar — refresh failed.", false);
     return true;
 }
@@ -209,7 +233,7 @@ fn dayChips(snap: cal.Snapshot, list: []const cal.Item, selected: usize) void {
             selected_day = if (i == @as(usize, @intCast(-pure.FIRST_OFFSET))) null else i;
             expanded = false;
         }
-        chip.data().options.color_fill = wrap(if (active) theme.colors.bg_selected else if (hovered) theme.colors.bg_hover else theme.colors.bg_surface);
+        chip.data().options.color_fill = wrap(if (active) theme.colors.bg_selected else if (hovered) theme.colors.bg_hover else theme.colors.bg_elevated);
         if (active) chip.data().options.border = dvui.Rect.all(1);
         if (active) chip.data().options.color_border = wrap(theme.colors.accent_dim);
         chip.drawBackground();
@@ -217,7 +241,7 @@ fn dayChips(snap: cal.Snapshot, list: []const cal.Item, selected: usize) void {
         var top = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_x = 0.5 });
         const top_label = if (tight) (if (day == snap.today) "Today" else pure.weekdayLabel(day)) else pure.relativeLabel(day, snap.today);
         _ = dvui.label(@src(), "{s}", .{top_label}, .{
-            .color_text = wrap(if (active) theme.colors.text_primary else if (past) theme.colors.text_tertiary else theme.colors.text_secondary),
+            .color_text = wrap(if (active) theme.colors.accent else if (past) theme.colors.text_tertiary else theme.colors.text_secondary),
             .font = fontSized(theme.font_size.body, true),
             .gravity_y = 0.5,
         });
@@ -254,12 +278,34 @@ fn dayChips(snap: cal.Snapshot, list: []const cal.Item, selected: usize) void {
     }
 }
 
-fn rowsGrid(rows: []const *const cal.Item, snap: cal.Snapshot) void {
+fn columns(width: f32) usize {
+    return std.math.clamp(@as(usize, @intFromFloat(@max(0, width) / 300.0)), 1, 4);
+}
+
+fn rowsGrid(rows: []const *const cal.Item, snap: cal.Snapshot, overflow: ?*Overflow) void {
     var outer = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal });
     defer outer.deinit();
-    const avail = outer.data().contentRect().w;
-    const cols: usize = std.math.clamp(@as(usize, @intFromFloat(@max(0, avail) / 300.0)), 1, 4);
-    const limit = if (expanded) rows.len else @min(rows.len, cols * ROWS_COLLAPSED);
+    const cols = columns(outer.data().contentRect().w);
+    const limit = if (expanded and overflow == null) rows.len else @min(rows.len, cols * ROWS_COLLAPSED);
+    gridCells(rows[0..limit], snap, cols);
+    if (rows.len > cols * ROWS_COLLAPSED) {
+        var more_buf: [32]u8 = undefined;
+        const label = if (expanded) "Show less" else std.fmt.bufPrint(&more_buf, "Show all {d}", .{rows.len}) catch "Show all";
+        var b = dvui.box(@src(), .{}, .{ .gravity_x = 0.5, .margin = .{ .y = theme.spacing.xs } });
+        defer b.deinit();
+        if (components.actionButton(@src(), label, .secondary, ID_BASE + 2)) expanded = !expanded;
+    }
+    if (expanded and rows.len > limit) {
+        if (overflow) |extra| {
+            extra.snap = snap;
+            extra.len = rows.len - limit;
+            @memcpy(extra.rows[0..extra.len], rows[limit..]);
+        }
+    }
+}
+
+fn gridCells(rows: []const *const cal.Item, snap: cal.Snapshot, cols: usize) void {
+    const limit = rows.len;
     const lines = (limit + cols - 1) / cols;
 
     // Column-major fill so the ranking reads top-to-bottom, left-to-right.
@@ -276,13 +322,6 @@ fn rowsGrid(rows: []const *const cal.Item, snap: cal.Snapshot) void {
             }
         }
     }
-    if (rows.len > cols * ROWS_COLLAPSED) {
-        var more_buf: [32]u8 = undefined;
-        const label = if (expanded) "Show less" else std.fmt.bufPrint(&more_buf, "Show all {d}", .{rows.len}) catch "Show all";
-        var b = dvui.box(@src(), .{}, .{ .gravity_x = 0.5, .margin = .{ .y = theme.spacing.xs } });
-        defer b.deinit();
-        if (components.actionButton(@src(), label, .secondary, ID_BASE + 2)) expanded = !expanded;
-    }
 }
 
 fn rowCell(it: *const cal.Item, snap: cal.Snapshot, id: usize) void {
@@ -298,7 +337,7 @@ fn rowCell(it: *const cal.Item, snap: cal.Snapshot, id: usize) void {
     });
     defer cell.deinit();
     if (dvui.clicked(cell.data(), .{ .hovered = &hovered })) open(it);
-    cell.data().options.color_fill = wrap(if (hovered) theme.colors.bg_hover else theme.transparent);
+    cell.data().options.color_fill = wrap(if (hovered) theme.colors.bg_hover else theme.colors.bg_surface);
     cell.drawBackground();
 
     // Thumbnail (poster art), tv/film glyph until it lands.
