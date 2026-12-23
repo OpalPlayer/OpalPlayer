@@ -278,6 +278,7 @@ fn buildSupported(b: *std.Build) void {
             exe.root_module.addCSourceFile(.{ .file = b.path("src/windows/native_browser.c"), .flags = &.{"-O2"} });
             exe.root_module.addCSourceFile(.{ .file = b.path("src/windows/browser_security.c"), .flags = &.{"-O2"} });
             exe.root_module.addCSourceFile(.{ .file = b.path("src/windows/media_picker.c"), .flags = &.{"-O2"} });
+            exe.root_module.addCSourceFile(.{ .file = b.path("src/windows/lyrics_text.c"), .flags = &.{"-O2"} });
             for ([_][]const u8{ "comdlg32", "ole32", "shell32", "shlwapi", "user32", "gdi32", "advapi32", "ws2_32", "winhttp" }) |lib| exe.root_module.linkSystemLibrary(lib, .{});
         }
         const dvui_mod = dvui_dep.module("dvui_sdl2");

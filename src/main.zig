@@ -84,7 +84,10 @@ test "Native toast module" {
     if (!@import("build_options").headless) _ = @import("ui/toast_native_test.zig");
 }
 test "Native media offline SDL fixture" {
-    if (!@import("build_options").headless) _ = @import("ui/media_native_test.zig");
+    if (!@import("build_options").headless) {
+        _ = @import("ui/media_native_test.zig");
+        _ = @import("ui/lyrics_text.zig");
+    }
 }
 test "Native media offline GPU video module" {
     if (!@import("build_options").headless) _ = @import("player/gpu_video_native_test.zig");

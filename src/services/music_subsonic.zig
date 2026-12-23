@@ -1381,7 +1381,7 @@ fn playbackMs() ?u32 {
 pub fn lyricsHave() bool {
     if (state.app.active_player_idx >= state.app.players.items.len) return false;
     const active = state.app.players.items[state.app.active_player_idx];
-    if (active.provider != .mpv or !active.audio_only_intent or active.is_loading) return false;
+    if (active.provider != .mpv or !active.audio_only_intent or active.is_loading or active.load_error_len != 0) return false;
     return lyrics.hasLyricsFor(active.np_subtitle[0..active.np_subtitle_len], active.np_title[0..active.np_title_len]);
 }
 
@@ -1417,7 +1417,7 @@ pub fn renderLyricsPanel(placement: LyricsPanelPlacement) void {
         .color_fill = .{ .color = theme.colors.bg_surface },
         .color_border = .{ .color = theme.colors.border_subtle },
         .border = if (placement == .side) .{ .x = 1, .y = 0, .w = 0, .h = 0 } else .{ .x = 0, .y = 1, .w = 0, .h = 0 },
-        .padding = if (placement == .side) .{ .x = 16, .y = 12, .w = 16, .h = 12 } else .{ .x = 10, .y = 6, .w = 10, .h = 6 },
+        .padding = if (placement == .side) .{ .x = 16, .y = 40, .w = 16, .h = 76 } else .{ .x = 10, .y = 6, .w = 10, .h = 6 },
     });
     defer panel.deinit();
 
