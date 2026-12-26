@@ -1,0 +1,55 @@
+# Optional, separately signed host + WidgetKit extension. See Widgets.md.
+include:
+  - project.yml
+name: OpalWidgets
+settings:
+  base:
+    CODE_SIGN_STYLE: Automatic
+    CODE_SIGNING_ALLOWED: YES
+    SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) OPAL_WIDGETS"
+targets:
+  Opal:
+    sources:
+      - NowPlayingAttributes.swift
+      - OpalPublisher.swift
+    info:
+      path: ../../zig-out/ios-assets/OpalWithWidgets-Info.plist
+      properties:
+        NSSupportsLiveActivities: true
+    dependencies:
+      - target: OpalNowPlaying
+        embed: true
+  OpalNowPlaying:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - OpalSurface.swift
+      - NowPlayingAttributes.swift
+      - OpalWidgets.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.debpalash.opal.ios.widgets
+        APPLICATION_EXTENSION_API_ONLY: YES
+        ASSETCATALOG_COMPILER_APPICON_NAME: ""
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SKIP_INSTALL: YES
+        MARKETING_VERSION: "0.0.0"
+        CURRENT_PROJECT_VERSION: "1"
+    info:
+      path: ../../zig-out/ios-assets/OpalNowPlaying-Info.plist
+      properties:
+        CFBundleDisplayName: Opal
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+schemes:
+  OpalWidgets:
+    build:
+      targets:
+        Opal: all
+    run:
+      config: Release
+    archive:
+      config: Release

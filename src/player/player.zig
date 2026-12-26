@@ -1711,6 +1711,7 @@ pub const MediaPlayer = struct {
             // block the UI or hold frame_mutex while waiting for Metal.
             if (comptime @import("builtin").os.tag == .ios) {
                 if (grade != 0) opal_ios_grade(self.back_pixels.ptr, w * h, grade, fmt[0] == 'b');
+                @import("../ui/ios_pip.zig").publish(self, self.back_pixels.ptr, w, h, fmt[0] == 'b');
             }
 
             // Publish: the just-rendered buffer becomes the front buffer.
@@ -2092,6 +2093,10 @@ pub const MediaPlayer = struct {
         self.youtube_default_retry_pending = false;
         self.youtube_quality_fallback_pending = false;
         self.playYoutubeQuality(if (self.audio_only_intent) 3 else streams.browser_quality orelse state.app.ytdl_format_idx, false);
+    }
+
+    pub fn adaptYoutube(self: *MediaPlayer, idx: usize) void {
+        self.playYoutubeQuality(idx, true);
     }
 
     fn playYoutubeQuality(self: *MediaPlayer, requested_idx: usize, preserve_position: bool) void {
@@ -2935,6 +2940,7 @@ pub const MediaPlayer = struct {
     }
 
     pub fn deinit(self: *MediaPlayer, allocator: std.mem.Allocator) void {
+        if (comptime @import("builtin").os.tag == .ios) @import("../ui/ios_pip.zig").detach(self);
         self.saveCurrentPositionFinal();
         self.releaseMemoryTorrent();
         @import("../core/poster.zig").deinitPoster(&self.loading_poster_pixels, &self.loading_poster_tex);

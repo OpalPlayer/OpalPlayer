@@ -93,6 +93,23 @@ pub fn render() void {
     });
     defer col.deinit();
 
+    // One explicit request to a paired device. No background LAN polling.
+    if (!state.app.incognito_mode and !@import("../services/profiles.zig").runningIsKid()) {
+        const sync = @import("../services/library_sync_pure.zig");
+        const handoff = @import("../services/handoff.zig");
+        const peers = &state.app.lsync;
+        for (peers.peers[0..peers.peer_count], 0..) |*peer, i| {
+            const url = sync.normalizePeer(peer.urlText()) orelse continue;
+            if (!sync.validToken(peer.tokenText())) continue;
+            const host = @import("../services/stream_pure.zig").urlHost(url) orelse continue;
+            var label: [100]u8 = undefined;
+            const title = std.fmt.bufPrint(&label, "Continue from {s}", .{host}) catch "Continue from device";
+            if (components.actionButton(@src(), if (handoff.busy()) "Connecting…" else title, .secondary, 53400 + i) and !handoff.busy()) {
+                if (!handoff.startPeerJob(i, true)) state.showToast("Could not contact this device");
+            }
+        }
+    }
+
     // Generate taste recommendations once per session (DB + vec0 KNN). Wait
     // for the async history load — generating on the very first frame raced
     // it and permanently produced an empty rail.

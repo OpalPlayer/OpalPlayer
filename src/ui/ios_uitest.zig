@@ -523,6 +523,26 @@ fn liveRestored() bool {
     const p = state.app.players.items[state.app.active_player_idx];
     return p.load_serial != before_resume and saved_before_open >= 30 and @abs(p.last_seen_pos - saved_before_open) < 5;
 }
+extern fn opal_pip_showing() bool;
+var pip_start: f64 = 0;
+fn enterLivePip() void {
+    if (comptime @import("builtin").os.tag != .ios) return;
+    if (state.app.active_player_idx >= state.app.players.items.len) return;
+    const p = state.app.players.items[state.app.active_player_idx];
+    pip_start = p.last_seen_pos;
+    @import("ios_pip.zig").toggle(p);
+}
+fn livePipReady() bool {
+    if (comptime @import("builtin").os.tag != .ios) return false;
+    return liveVideo() and opal_pip_showing() and state.app.players.items[state.app.active_player_idx].last_seen_pos > pip_start + 1;
+}
+fn leaveLivePip() void {
+    if (comptime @import("builtin").os.tag == .ios) @import("ios_pip.zig").shutdown();
+}
+fn livePipEnded() bool {
+    if (comptime @import("builtin").os.tag != .ios) return false;
+    return !opal_pip_showing() and liveVideo();
+}
 const live_steps = [_]Step{
     .{ .name = "live_radio", .enter = enterRadio, .ready = liveRadioReady, .timeout_ms = 18000 },
     .{ .name = "live_station", .enter = liveRadioPlay, .ready = liveClock, .timeout_ms = 24000 },
@@ -537,6 +557,8 @@ const live_steps = [_]Step{
     .{ .name = "live_season", .enter = liveAnimeShow, .ready = liveAnimeEpisodes, .timeout_ms = 20000 },
     .{ .name = "live_animation", .enter = liveAnimePlay, .ready = liveVideo, .timeout_ms = 35000 },
     .{ .name = "live_series", .enter = enterTvPlay, .ready = liveVideo, .timeout_ms = 70000 },
+    .{ .name = "live_pip", .enter = enterLivePip, .ready = livePipReady, .timeout_ms = 12000 },
+    .{ .name = "live_inline", .enter = leaveLivePip, .ready = livePipEnded, .timeout_ms = 8000 },
     .{ .name = "live_forward", .enter = seekForward, .ready = soughtForward, .timeout_ms = 18000 },
     .{ .name = "live_back", .enter = seekBack, .ready = soughtBack, .timeout_ms = 18000 },
     .{ .name = "live_pause", .enter = toggleTestPlayback, .ready = testPaused, .timeout_ms = 3000 },
@@ -552,6 +574,7 @@ fn liveSteps() ?[]const u8 {
     if (std.mem.eql(u8, source, "podcasts")) return "live_podcasts,live_feed,live_episode";
     if (std.mem.eql(u8, source, "iptv")) return "live_channels,live_channel";
     const seek = ",live_forward,live_back,live_pause,live_paused_seek,live_play";
+    if (std.mem.eql(u8, source, "youtube") and io.getenv("OPAL_LIVE_PIP") != null) return "live_youtube,live_movie,live_pip,live_inline" ++ seek ++ ",live_home,live_resume";
     if (std.mem.eql(u8, source, "youtube")) return "live_youtube,live_movie" ++ seek ++ ",live_home,live_resume";
     if (std.mem.eql(u8, source, "anime")) return "live_anime,live_season,live_animation" ++ seek;
     if (std.mem.eql(u8, source, "series")) return "live_series" ++ seek;

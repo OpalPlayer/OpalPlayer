@@ -298,3 +298,41 @@ Zig 0.17 incorrectly advertises `std.process.can_replace` on iOS, which prevents
 the Threaded I/O backend from compiling. The build creates a local standard
 library overlay changing only that capability. The installed compiler is not
 modified; an upstream version with the correct capability needs no overlay.
+
+## iPhone playback and continuity
+
+- In **Playback options → Video**, Picture in Picture uses AVKit with the
+  rendered frames of the existing mpv session. It becomes available after the
+  first video frame on supported devices. The system window can play, pause,
+  skip and return to Opal. Audio-only streams have no floating video.
+- For YouTube HLS video, **Stream quality → Auto** uses available renditions.
+  Low Power Mode, an unplugged battery at 20% or less, serious thermal pressure
+  or five seconds of buffering can lower the quality. A stable 90 seconds at
+  nominal temperature permits a return to 1080p when available. A manual
+  selection turns off automatic switching. A quality change reopens the
+  selected stream at the saved playback position and may briefly buffer.
+- **Playback statistics** shows the decoder, output and decoder drops,
+  buffer duration, thermal state and Low Power Mode. Recent drops cover
+  up to a minute while the panel is open. Seeking or switching items can
+  reset the counters.
+- Pair an Opal peer in **Settings → Device sync**. With the other device
+  reachable and playing a shareable source, use **Continue from** on Home.
+  To move playback in the opposite direction, use **Continue on** in the
+  player's cast menu. The Home shortcut uses the authenticated handoff
+  service on demand and stays hidden for private and kid profiles.
+- **Downloads → Offline → Auto-download next episode** is off by default.
+  After ten seconds of a saved episode, Opal looks in that paired server
+  folder for an unambiguous next episode using S01E02 or 1x02 numbering.
+  This can use cellular data. Incomplete listings and ambiguous matches
+  are skipped. The storage limit applies before writes and existing downloads
+  are retained when the limit is reduced.
+- See [Shortcuts, widgets and Live Activities](../mobile/ios/Widgets.md)
+  for build variants, signing requirements and Siri commands.
+
+The following device check uses a real YouTube result. It checks whether the
+AVKit window actually opens and playback advances, returns to the inline
+player and exercises seeks and resume. It consumes data and can change history.
+
+```sh
+python3 scripts/ios-device.py --widgets --install --live-check youtube-pip
+```

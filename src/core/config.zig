@@ -157,6 +157,7 @@ fn saveChecked() !void {
     setSecretKey("proxy_url", state.app.proxy_url[0..state.app.proxy_url_len]);
     setKey("dpi_bypass_enabled", if (state.app.dpi_bypass_enabled) "1" else "0");
     setKey("dpi_bypass_mode", if (state.app.dpi_bypass_mode_len > 0) state.app.dpi_bypass_mode[0..state.app.dpi_bypass_mode_len] else "sni");
+    setKey("youtube_adaptive", if (state.app.youtube_adaptive) "1" else "0");
     setKey("ytdl_format_idx", fmtInt(&fb, state.app.ytdl_format_idx));
     setKey("youtube_auto_load_more", if (state.app.youtube_auto_load_more) "1" else "0");
     setKey("youtube_hover_preview", if (state.app.youtube_hover_preview) "1" else "0");
@@ -855,6 +856,8 @@ fn applyConfig(key: []const u8, val: []const u8) void {
         state.app.youtube_auto_load_more = std.mem.eql(u8, val, "1");
     } else if (std.mem.eql(u8, key, "youtube_hover_preview")) {
         state.app.youtube_hover_preview = std.mem.eql(u8, val, "1");
+    } else if (std.mem.eql(u8, key, "youtube_adaptive")) {
+        state.app.youtube_adaptive = std.mem.eql(u8, val, "1");
     } else if (std.mem.eql(u8, key, "ytdl_format_idx")) {
         const idx = std.fmt.parseInt(usize, val, 10) catch 1;
         state.app.ytdl_format_idx = if (idx < 4) idx else 1;

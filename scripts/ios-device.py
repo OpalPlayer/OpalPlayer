@@ -44,6 +44,7 @@ LIVE_STEPS = {
     'radio': 'live_radio live_station',
     'podcasts': 'live_podcasts live_feed live_episode',
     'iptv': 'live_channels live_channel',
+    'youtube-pip': f'live_youtube live_movie live_pip live_inline {SEEK_STEPS} live_home live_resume',
     'youtube': f'live_youtube live_movie {SEEK_STEPS} live_home live_resume',
     'anime': f'live_anime live_season live_animation {SEEK_STEPS}',
     'series': f'live_series {SEEK_STEPS}',
@@ -187,12 +188,12 @@ def stop_physical_app(device):
                 run(['xcrun', 'devicectl', 'device', 'process', 'terminate', '--device', device, '--pid', str(process['processIdentifier']), '--kill'], capture_output=True, timeout=10)
 
 
-def matching_profile(profile, udid, identities, now=None):
+def matching_profile(profile, udid, identities, now=None, bundle=BUNDLE):
     now = now or datetime.datetime.utcnow()
     entitlements = profile.get('Entitlements', {})
     app_id = entitlements.get('application-identifier', '')
     prefix, _, pattern = app_id.partition('.')
-    if not pattern or not fnmatch.fnmatchcase(BUNDLE, pattern):
+    if not pattern or not fnmatch.fnmatchcase(bundle, pattern):
         return None
     if udid not in profile.get('ProvisionedDevices', []) or profile.get('ExpirationDate', now) <= now:
         return None
@@ -202,14 +203,14 @@ def matching_profile(profile, udid, identities, now=None):
         fingerprint = hashlib.sha1(certificate).hexdigest().upper()
         if fingerprint in identities:
             result = dict(entitlements)
-            result['application-identifier'] = prefix + '.' + BUNDLE
+            result['application-identifier'] = prefix + '.' + bundle
             if 'keychain-access-groups' in result:
-                result['keychain-access-groups'] = [x.replace('*', BUNDLE) for x in result['keychain-access-groups']]
+                result['keychain-access-groups'] = [x.replace('*', bundle) for x in result['keychain-access-groups']]
             return fingerprint, result
     return None
 
 
-def signing_profile(udid):
+def signing_profile(udid, bundle=BUNDLE, identity=None, team=None):
     identities = set(re.findall(r'\b[A-F0-9]{40}\b', capture(['security', 'find-identity', '-v', '-p', 'codesigning'])))
     for directory in [Path.home() / 'Library/Developer/Xcode/UserData/Provisioning Profiles', Path.home() / 'Library/MobileDevice/Provisioning Profiles']:
         for path in sorted(directory.glob('*.mobileprovision')):
@@ -217,7 +218,9 @@ def signing_profile(udid):
             if decoded.returncode:
                 continue
             profile = plistlib.loads(decoded.stdout)
-            matched = matching_profile(profile, udid, identities)
+            matched = matching_profile(profile, udid, {identity} if identity else identities, bundle=bundle)
+            if matched and team and matched[1]['application-identifier'].split('.')[0] != team:
+                continue
             if matched:
                 return path, matched[0], matched[1]
     raise RuntimeError('No valid development signing profile covers Opal and this device. Configure development signing in Xcode.')
@@ -319,32 +322,55 @@ def package_ipa(app, destination, strip=None):
     return destination
 
 
-def build(simulator=False):
+def build(simulator=False, widgets=False):
     sdk_name = 'iphonesimulator' if simulator else 'iphoneos'
     output = 'zig-out/ios-simulator' if simulator else 'zig-out/ios'
     sdk = capture(['xcrun', '--sdk', sdk_name, '--show-sdk-path']).strip()
     run(['python3', 'scripts/ios-deps.py', *(['--simulator'] if simulator else [])])
     run(['zig', 'build', '--build-file', 'build-ios.zig', 'lib', '--release=fast', '-Dsimulator=' + str(simulator).lower(), '-Dsdk-root=' + sdk, '--prefix', output], env={**os.environ, 'ZIG_LIB_DIR': str(zig_library())})
+    build_host(simulator, widgets)
+
+
+def build_host(simulator=False, widgets=False):
+    sdk_name = 'iphonesimulator' if simulator else 'iphoneos'
+    output = 'zig-out/ios-simulator' if simulator else 'zig-out/ios'
     assets()
-    run(['xcodegen', 'generate', '--spec', 'mobile/ios/project.yml'])
-    command = ['xcodebuild', '-project', 'mobile/ios/Opal.xcodeproj', '-scheme', 'Opal', '-configuration', 'Release', '-sdk', sdk_name,
+    spec = 'project-widgets.yml' if widgets else 'project.yml'
+    scheme = 'OpalWidgets' if widgets else 'Opal'
+    run(['xcodegen', 'generate', '--spec', 'mobile/ios/' + spec])
+    command = ['xcodebuild', '-project', 'mobile/ios/' + scheme + '.xcodeproj', '-scheme', scheme, '-configuration', 'Release', '-sdk', sdk_name,
                '-destination', 'generic/platform=iOS Simulator' if simulator else 'generic/platform=iOS',
-               '-derivedDataPath', '.zig-cache/ios-simulator-xcode' if simulator else '.zig-cache/ios-xcode', 'CODE_SIGNING_ALLOWED=NO', *version_settings(app_version())]
+               '-derivedDataPath', '.zig-cache/ios-simulator-xcode' if simulator else ('.zig-cache/ios-widgets-xcode' if widgets else '.zig-cache/ios-xcode'), 'CODE_SIGNING_ALLOWED=NO', *version_settings(app_version())]
     if simulator:
         command += ['SUPPORTED_PLATFORMS=iphonesimulator', 'ARCHS=arm64', 'LIBRARY_SEARCH_PATHS=' + str(ROOT / output / 'lib'), 'HEADER_SEARCH_PATHS=' + str(ROOT / output / 'include')]
     run([*command, 'build'])
 
 
-def install(device, udid):
-    if not OUTPUT.exists():
-        raise RuntimeError('Build the app first.')
-    path, identity, entitlements = signing_profile(udid)
-    shutil.copy2(path, OUTPUT / 'embedded.mobileprovision')
-    target = ROOT / '.zig-cache/ios-entitlements.plist'
+WIDGET_OUTPUT = ROOT / '.zig-cache/ios-widgets-xcode/Build/Products/Release-iphoneos/Opal.app'
+
+
+def sign_bundle(app, profile, target):
+    path, identity, entitlements = profile
+    shutil.copy2(path, app / 'embedded.mobileprovision')
     target.write_bytes(plistlib.dumps(entitlements))
-    run(['codesign', '--force', '--sign', identity, '--entitlements', target, '--generate-entitlement-der', '--timestamp=none', OUTPUT])
-    run(['codesign', '--verify', '--strict', OUTPUT])
-    run(['xcrun', 'devicectl', 'device', 'install', 'app', '--device', device, OUTPUT])
+    run(['codesign', '--force', '--sign', identity, '--entitlements', target, '--generate-entitlement-der', '--timestamp=none', app])
+    run(['codesign', '--verify', '--strict', app])
+
+
+def install(device, udid, app=OUTPUT):
+    if not app.exists():
+        raise RuntimeError('Build the app first.')
+    profile = signing_profile(udid)
+    extension = app / 'PlugIns/OpalNowPlaying.appex'
+    if app == WIDGET_OUTPUT and not extension.is_dir():
+        raise RuntimeError('Rebuild with --widgets to embed OpalNowPlaying.')
+    if extension.is_dir():
+        _, identity, ent = profile
+        team = ent['application-identifier'].split('.')[0]
+        widget_profile = signing_profile(udid, BUNDLE + '.widgets', identity, team)
+        sign_bundle(extension, widget_profile, ROOT / '.zig-cache/ios-widget-entitlements.plist')
+    sign_bundle(app, profile, ROOT / '.zig-cache/ios-entitlements.plist')
+    run(['xcrun', 'devicectl', 'device', 'install', 'app', '--device', device, app])
 
 
 def main():
@@ -362,12 +388,16 @@ def main():
     parser.add_argument('--phone-check', action='store_true', help='Check Home, navigation, rotation, Fit/Fill, track menus and hidden playback with the bundled sample on a paired phone')
     parser.add_argument('--smoke', action='store_true', help='Verify shared-player playback within 30 seconds, then stop the test app')
     parser.add_argument('--ipa', metavar='PATH', help='Write an unsigned, profile-free IPA of the device build (for release; sideload tools sign it)')
+    parser.add_argument('--widgets', action='store_true', help='Include the Home Screen widget and Live Activities on iPhone')
     args = parser.parse_args()
+    if args.widgets and args.simulator:
+        parser.error('--widgets currently targets a physical device')
+    app = WIDGET_OUTPUT if args.widgets else OUTPUT
     if args.live_check and (args.content_check or args.ipa or args.simulator or args.smoke or args.phone_check or args.music_check):
         parser.error('--live-check runs independently on a physical phone')
     if args.live_index < 0 or (args.live_index and not args.live_check):
         parser.error('--live-index needs a nonnegative index and --live-check')
-    if args.live_query and args.live_check not in ('youtube', 'podcasts'):
+    if args.live_query and args.live_check not in ('youtube', 'youtube-pip', 'podcasts'):
         parser.error('--live-query requires --live-check youtube or podcasts')
     if args.content_check and (args.ipa or args.simulator or args.smoke or args.phone_check or args.music_check):
         parser.error('--content-check runs independently on a physical phone')
@@ -376,11 +406,11 @@ def main():
     if args.phone_check and (args.ipa or args.simulator or args.smoke):
         parser.error('--phone-check needs a physical phone and runs separately from --smoke or --ipa')
     if not args.skip_build:
-        build(args.simulator)
+        build(args.simulator, args.widgets)
     if args.ipa:
         if args.simulator:
             raise SystemExit('--ipa packages the physical-device build; drop --simulator.')
-        print(package_ipa(OUTPUT, args.ipa))
+        print(package_ipa(app, args.ipa))
         return
     if args.simulator:
         device = simulator_device(args.device)
@@ -404,7 +434,7 @@ def main():
     if args.install or args.launch or args.smoke or check:
         device, udid = physical_device(args.device)
         if args.install:
-            install(device, udid)
+            install(device, udid, app)
         if args.launch or args.smoke or check:
             command = ['xcrun', 'devicectl', 'device', 'process', 'launch', '--device', device, '--terminate-existing']
             if args.smoke or check:
@@ -413,6 +443,8 @@ def main():
                     mode = '--music-check'
                 if args.live_check:
                     env = {'OPAL_LIVE_CHECK': args.live_check, 'OPAL_LIVE_INDEX': str(args.live_index)}
+                    if args.live_check == 'youtube-pip':
+                        env.update(OPAL_LIVE_CHECK='youtube', OPAL_LIVE_PIP='1')
                     if args.live_query:
                         env['OPAL_LIVE_QUERY'] = args.live_query
                     command += ['-e', json.dumps(env)]

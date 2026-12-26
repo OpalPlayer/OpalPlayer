@@ -1689,6 +1689,12 @@ fn buildSupported(b: *std.Build) void {
         .optimize = optimize,
     }) });
     test_step.dependOn(&b.addRunArtifact(test_power_policy_pure).step);
+    const test_playback_health_pure = addBoundTest(b, .{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/core/playback_health_pure.zig"),
+        .target = target,
+        .optimize = optimize,
+    }) });
+    test_step.dependOn(&b.addRunArtifact(test_playback_health_pure).step);
     const test_phone_nav_pure = addBoundTest(b, .{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/ui/phone_nav_pure.zig"),
         .target = target,

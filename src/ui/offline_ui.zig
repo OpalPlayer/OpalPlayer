@@ -12,6 +12,7 @@ const pure = offline.pure;
 const dp = @import("../services/download_pure.zig");
 const wrap = @import("color_compat.zig").wrap;
 
+const phone = @import("media_card.zig").phone;
 var expanded = false;
 var queue_buf: [pure.MAX_ITEMS]pure.Item = undefined;
 var listing: offline.Listing = .{};
@@ -22,13 +23,13 @@ fn text(comptime fmt: []const u8, args: anytype, color: anytype, id: usize) void
 
 pub fn render() void {
     const n = offline.snapshot(&queue_buf);
-    if (!expanded and n == 0) {
+    if (!expanded and n == 0 and !offline.smartEnabled()) {
         var hint = dvui.box(@src(), .{ .dir = .horizontal }, .{
             .expand = .horizontal,
             .padding = .{ .x = 14, .y = 6, .w = 14, .h = 6 },
         });
         defer hint.deinit();
-        if (components.actionButton(@src(), if (@import("media_card.zig").phone()) "Save for offline" else "Offline: save files from your Opal server to this device", .secondary, 92000)) {
+        if (components.actionButton(@src(), if (phone()) "Save for offline" else "Offline: save files from your Opal server to this device", .secondary, 92000)) {
             expanded = true;
             if (offline.hasServer()) offline.browse("");
         }
@@ -44,6 +45,9 @@ pub fn render() void {
     defer card.deinit();
 
     components.sectionHeader("Offline");
+    var smart = offline.smartEnabled();
+    components.toggleRow(@src(), "Auto-download next episode", "While watching a saved episode from your server. May use mobile data.", &smart);
+    if (smart != offline.smartEnabled()) offline.setSmartEnabled(smart);
     renderQuota();
     renderBrowser();
     for (queue_buf[0..n], 0..) |*it, i| renderItem(it, i);
@@ -51,11 +55,12 @@ pub fn render() void {
 
 fn renderQuota() void {
     const u = offline.usage();
-    var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
+    var row = dvui.box(@src(), .{ .dir = if (phone()) .vertical else .horizontal }, .{ .expand = .horizontal });
     defer row.deinit();
     var ub: [24]u8 = undefined;
     var qb: [24]u8 = undefined;
-    text("Using {s} of {s}", .{ dp.fmtBytes(u.used, &ub), dp.fmtBytes(u.quota, &qb) }, theme.colors.text_secondary, 92001);
+    text("{s} of {s} reserved", .{ dp.fmtBytes(u.used, &ub), dp.fmtBytes(u.quota, &qb) }, if (u.used > u.quota) theme.colors.danger else theme.colors.text_secondary, 92001);
+    if (u.used >= u.quota and phone()) text("Limit reached · Saved files are kept", .{}, theme.colors.text_secondary, 92002);
     const labels = [_][]const u8{ "2 GB", "8 GB", "32 GB", "128 GB" };
     var sel: usize = 0;
     for (pure.QUOTA_CHOICES, 0..) |q, i| {
@@ -64,9 +69,17 @@ fn renderQuota() void {
     if (components.segment(@src(), &labels, sel)) |pick| offline.setQuota(pure.QUOTA_CHOICES[pick]);
 }
 
+fn title(label: []const u8, id: usize) void {
+    if (!phone()) return text("{s}", .{label}, theme.colors.text_primary, id);
+    const font = theme.mediaTitleFont(label, dvui.themeGet().font_body.withSize(14).withWeight(.bold));
+    var lines: [512]u8 = undefined;
+    const caption = components.twoLineTitle(label, font, @max(60, dvui.parentGet().data().contentRect().w - 10), &lines);
+    _ = dvui.label(@src(), "{s}", .{caption}, .{ .id_extra = id, .font = font, .color_text = wrap(theme.colors.text_primary), .expand = .horizontal });
+}
+
 fn renderBrowser() void {
     if (!offline.hasServer()) {
-        text("Pair your Opal server under Settings > Web UI > Device sync to browse its files.", .{}, theme.colors.text_tertiary, 92010);
+        text("{s}", .{if (phone()) "Pair a server in Device sync" else "Pair your Opal server under Settings > Web UI > Device sync to browse its files."}, theme.colors.text_tertiary, 92010);
         return;
     }
     offline.listingSnapshot(&listing);
@@ -79,16 +92,29 @@ fn renderBrowser() void {
             if (components.actionButton(@src(), "Up", .secondary, 92012) and !listing.busy) {
                 offline.browse(if (std.mem.lastIndexOfScalar(u8, dir, '/')) |s| dir[0..s] else "");
             }
-            text("{s}", .{dir}, theme.colors.text_secondary, 92013);
+            if (!phone()) text("{s}", .{dir}, theme.colors.text_secondary, 92013);
         }
-        if (listing.status_len > 0) text("{s}", .{listing.statusText()}, theme.colors.text_tertiary, 92014);
+        if (!phone() and listing.status_len > 0) text("{s}", .{listing.statusText()}, theme.colors.text_tertiary, 92014);
+    }
+    if (phone()) {
+        if (listing.dir_len > 0) title(listing.dirText(), 92013);
+        if (listing.status_len > 0 and !listing.busy) text("{s}", .{listing.statusText()}, theme.colors.text_tertiary, 92014);
     }
     for (listing.entries[0..listing.count], 0..) |*e, i| {
         var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = i, .expand = .horizontal });
         defer row.deinit();
         var sb: [24]u8 = undefined;
-        if (e.is_dir) {
+        if (phone()) {
+            var col = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .max_size_content = .{ .w = 0, .h = std.math.floatMax(f32) } });
+            defer col.deinit();
+            title(e.nameText(), 92100 + i);
+            if (!e.is_dir) text("{s}", .{dp.fmtBytes(e.size, &sb)}, theme.colors.text_secondary, 92400 + i);
+        } else if (e.is_dir) {
             text("{s}/", .{e.nameText()}, theme.colors.text_primary, 92100 + i);
+        } else {
+            text("{s}  {s}", .{ e.nameText(), dp.fmtBytes(e.size, &sb) }, theme.colors.text_primary, 92100 + i);
+        }
+        if (e.is_dir) {
             if (components.actionButton(@src(), "Open", .secondary, 92300 + i) and !listing.busy) {
                 var pb: [pure.FILE_LEN * 2]u8 = undefined;
                 const dir = listing.dirText();
@@ -96,8 +122,7 @@ fn renderBrowser() void {
                 if (next.len > 0) offline.browse(next);
             }
         } else {
-            text("{s}  {s}", .{ e.nameText(), dp.fmtBytes(e.size, &sb) }, theme.colors.text_primary, 92100 + i);
-            if (components.actionButton(@src(), "Save offline", .secondary, 92300 + i)) {
+            if (components.actionButton(@src(), if (phone()) "Save" else "Save offline", .secondary, 92300 + i)) {
                 var pb: [pure.FILE_LEN * 2]u8 = undefined;
                 const dir = listing.dirText();
                 const rel = if (dir.len > 0) std.fmt.bufPrint(&pb, "{s}/{s}", .{ dir, e.nameText() }) catch "" else e.nameText();
@@ -109,7 +134,7 @@ fn renderBrowser() void {
 
 fn renderItem(it: *const pure.Item, i: usize) void {
     const base: usize = 93000 + i * 10;
-    var row = dvui.box(@src(), .{ .dir = .horizontal }, .{
+    var row = dvui.box(@src(), .{ .dir = if (phone()) .vertical else .horizontal }, .{
         .id_extra = i,
         .expand = .horizontal,
         .margin = .{ .x = 0, .y = theme.spacing.xs, .w = 0, .h = 0 },
@@ -118,7 +143,7 @@ fn renderItem(it: *const pure.Item, i: usize) void {
     {
         var col = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal });
         defer col.deinit();
-        text("{s}", .{it.titleText()}, theme.colors.text_primary, base);
+        title(it.titleText(), base);
         var hb: [24]u8 = undefined;
         if (it.status == .downloading or it.status == .paused or it.status == .waiting_network) {
             text("{s}  {d}%  {s}", .{ pure.statusLabel(it.status), pure.percentDone(it), dp.fmtBytes(it.have, &hb) }, theme.colors.text_secondary, base + 1);
@@ -127,6 +152,8 @@ fn renderItem(it: *const pure.Item, i: usize) void {
         }
         if (it.err_len > 0) text("{s}", .{it.errText()}, theme.colors.text_tertiary, base + 2);
     }
+    var buttons = dvui.box(@src(), .{ .dir = .horizontal }, .{});
+    defer buttons.deinit();
     const acts = pure.actionsFor(it.status);
     if (acts.play and components.actionButton(@src(), "Play", .primary, base + 3)) offline.play(it.idText());
     if (acts.pause and components.actionButton(@src(), "Pause", .secondary, base + 4)) offline.apply(it.idText(), .pause);
