@@ -8,6 +8,8 @@
 #import <objc/runtime.h>
 #include <SDL3/SDL.h>
 #include <stdio.h>
+#include <stdatomic.h>
+#import "OpalShortcuts.h"
 #include <sqlite3.h>
 void opal_ios_prepare_environment(void) {
     // Immersive: the home indicator fades out until the bottom edge is touched.
@@ -83,6 +85,23 @@ unsigned char *opal_webp_decode_rgba(const unsigned char *bytes, size_t length, 
 static NSString *status_text = @"Ready to play";
 static BOOL smoke_test;
 static void wake_ui(void) { SDL_Event event = { .type = SDL_EVENT_USER }; SDL_PushEvent(&event); }
+static atomic_int shortcut;
+void opal_ios_shortcut(int action) {
+    if (action < 1 || action > 7) return;
+    atomic_store(&shortcut, action);
+    dispatch_async(dispatch_get_main_queue(), ^{ wake_ui(); });
+}
+int opal_ios_take_shortcut(void) { return atomic_exchange(&shortcut, 0); }
+
+// SDL translates UIKit openURL: callbacks into file drops, including
+// custom widget URLs. Only handle Opal's own navigation links here.
+static bool SDLCALL opal_shortcut_event(void *context, SDL_Event *event) {
+    if (event->type == SDL_EVENT_DROP_FILE && event->drop.data &&
+        !strncmp(event->drop.data, "opal://open/", 12))
+        opal_ios_widget_url(event->drop.data);
+    return true;
+}
+
 static UIWindow *app_window(void) {
     for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
         if (![scene isKindOfClass:UIWindowScene.class]) continue;
@@ -224,7 +243,13 @@ static void publish_power_state(void) {
     NSProcessInfo *info = NSProcessInfo.processInfo;
     opal_ios_power_changed(info.isLowPowerModeEnabled, (int)info.thermalState);
 }
+bool opal_ios_battery_low(void) {
+    UIDevice *device = UIDevice.currentDevice;
+    float level = device.batteryLevel;
+    return device.batteryState == UIDeviceBatteryStateUnplugged && level >= 0 && level <= 0.20f;
+}
 static void observe_power(void) {
+    UIDevice.currentDevice.batteryMonitoringEnabled = YES;
     publish_power_state();
     for (NSNotificationName name in @[NSProcessInfoPowerStateDidChangeNotification, NSProcessInfoThermalStateDidChangeNotification])
         [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) { publish_power_state(); wake_ui(); }];
@@ -242,6 +267,11 @@ void opal_music_schedule(void) {
 }
 
 void opal_ios_ready(void) {
+    opal_ios_activity(NULL, false, 0, 0);
+    SDL_AddEventWatch(opal_shortcut_event, NULL);
+    SDL_Event pending[8];
+    int count = SDL_PeepEvents(pending, 8, SDL_PEEKEVENT, SDL_EVENT_DROP_FILE, SDL_EVENT_DROP_FILE);
+    for (int i = 0; i < count; i++) opal_shortcut_event(NULL, &pending[i]);
     extern void opal_ios_background(void);
     extern void opal_ios_foreground(void);
     [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {

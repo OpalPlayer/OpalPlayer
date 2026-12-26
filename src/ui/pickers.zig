@@ -64,6 +64,14 @@ pub fn renderQualityPickerPopover(active_p: *player.MediaPlayer) void {
         .padding = dvui.Rect.all(theme.spacing.sm),
     });
     defer pad.deinit();
+    const adaptive = @import("builtin").os.tag == .ios and active_p.youtube_streams.hls;
+    if (adaptive and pickerOption(@src(), 9399, icons.tvg.lucide.activity, "Auto · battery & network", state.app.youtube_adaptive and !active_p.audio_only_intent)) {
+        state.app.youtube_adaptive = true;
+        state.app.ytdl_format_idx = if (@import("../core/power.zig").lowPowerMode() and active_p.youtubeQualityAvailable(0)) 0 else 1;
+        state.markConfigDirty();
+        active_p.reloadYoutubeAtQuality();
+        footer.closePickers();
+    }
     for (labels, 0..) |label, i| {
         if (!active_p.youtubeQualitySelectable(i)) continue;
         const selected = if (!active_p.youtube_proxy_handle.valid())
@@ -76,7 +84,8 @@ pub fn renderQualityPickerPopover(active_p: *player.MediaPlayer) void {
                 1 => 1080,
                 else => 2160,
             });
-        if (pickerOption(@src(), 9400 + i, icons.tvg.lucide.monitor, label, selected)) {
+        if (pickerOption(@src(), 9400 + i, icons.tvg.lucide.monitor, label, selected and !(adaptive and state.app.youtube_adaptive and i != 3))) {
+            if (adaptive) state.app.youtube_adaptive = false;
             state.app.ytdl_format_idx = i;
             state.markConfigDirty();
             active_p.reloadYoutubeAtQuality();

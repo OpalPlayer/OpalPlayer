@@ -25,6 +25,7 @@ const pure = @import("media_remote_pure.zig");
 const enabled = (builtin.os.tag == .macos or builtin.os.tag == .ios) and !@import("build_options").headless;
 
 extern fn opal_music_metadata(u64, bool, bool, [*]const u8, usize) void;
+extern fn opal_ios_activity(title: ?[*:0]const u8, playing: bool, elapsed: f64, duration: f64) void;
 extern fn opal_media_remote_init() void;
 extern fn opal_media_remote_poll(arg_out: *f64) c_int;
 extern fn opal_nowplaying_update(
@@ -37,6 +38,7 @@ extern fn opal_nowplaying_update(
 extern fn opal_nowplaying_clear() void;
 
 var inited: bool = false; // remote-command handlers registered
+var activity_private = false;
 var np_active: bool = false; // a Now Playing card is currently published
 var last_push_ms: i64 = 0;
 var last_player: usize = 0;
@@ -80,6 +82,7 @@ pub fn clear() void {
 fn clearIfActive() void {
     if (!np_active) return;
     np_active = false;
+    if (comptime builtin.os.tag == .ios) opal_ios_activity(null, false, 0, 0);
     opal_nowplaying_clear();
 }
 
@@ -145,7 +148,12 @@ fn updateNowPlaying(remote: bool) void {
         _ = c.mpv.mpv_get_property(p.mpv_ctx, "time-pos", c.mpv.MPV_FORMAT_DOUBLE, &position);
     }
     const rate = pure.playbackRate(paused) * p.cached_speed;
-    if (!remote and np_active and last_player == @intFromPtr(p) and last_serial == p.load_serial and
+    const privacy_changed = builtin.os.tag == .ios and state.app.incognito_mode != activity_private;
+    if (privacy_changed) {
+        activity_private = state.app.incognito_mode;
+        if (builtin.os.tag == .ios and activity_private) opal_ios_activity(null, false, 0, 0);
+    }
+    if (!privacy_changed and !remote and np_active and last_player == @intFromPtr(p) and last_serial == p.load_serial and
         paused == last_paused and rate == last_speed and
         !pure.refreshDue(now - last_push_ms, position, last_position, rate)) return;
 
@@ -175,6 +183,9 @@ fn updateNowPlaying(remote: bool) void {
         logs.pushLog("info", "player", "Now Playing + media keys active", false);
     }
     if (comptime builtin.os.tag == .ios) {
+        const safe_title = title_buf[0..tlen];
+        const hide = state.app.incognito_mode or std.mem.indexOf(u8, safe_title, "://") != null or std.mem.startsWith(u8, safe_title, "/") or std.mem.startsWith(u8, safe_title, "magnet:");
+        opal_ios_activity(if (hide) null else @ptrCast(&title_buf), !paused, position, dur);
         if (!np_active or p.load_serial != last_serial)
             opal_music_metadata(p.load_serial, @import("../services/music_queue_ios.zig").matches(p), p.playback_origin == .live, &p.np_art_url, p.np_art_url_len);
     }

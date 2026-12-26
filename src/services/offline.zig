@@ -30,6 +30,31 @@ var mutex: sync.Mutex = .{};
 var items: [pure.MAX_ITEMS]pure.Item = undefined;
 var count: usize = 0;
 var quota: u64 = pure.DEFAULT_QUOTA;
+var auto_next = false; // UI thread. Older queues opt out by default.
+var last_lookup: ?Playback = null;
+var lookup_busy: std.atomic.Value(bool) = .init(false);
+var lookup_ready: std.atomic.Value(bool) = .init(false);
+var lookup_result: SmartLookup = undefined;
+
+const Playback = struct { lifetime: u64, serial: u64 };
+const SmartLookup = struct {
+    peer: Peer,
+    playback: Playback,
+    source: pure.Item,
+    candidate: ?pure.Item = null,
+};
+
+pub fn smartEnabled() bool {
+    if (!loaded) load();
+    return auto_next;
+}
+
+pub fn setSmartEnabled(enabled: bool) void {
+    if (!loaded) load();
+    auto_next = enabled;
+    last_lookup = null;
+    save_due.store(true, .release);
+}
 var device: [pure.DEVICE_LEN]u8 = std.mem.zeroes([pure.DEVICE_LEN]u8);
 var device_len: usize = 0;
 var loaded = false;
@@ -142,7 +167,7 @@ fn load() void {
         mutex.lock();
         defer mutex.unlock();
         var dev_len: usize = 0;
-        count = pure.decodeQueue(alloc, buf[0..n], &items, &quota, &device, &dev_len) catch 0;
+        count = pure.decodeQueue(alloc, buf[0..n], &items, &quota, &auto_next, &device, &dev_len) catch 0;
         device_len = dev_len;
     }
     if (device_len == 0) {
@@ -173,7 +198,7 @@ fn save() void {
     defer alloc.free(buf);
     var w = std.Io.Writer.fixed(buf);
     mutex.lock();
-    pure.encodeQueue(&w, items[0..count], quota, device[0..device_len]) catch {
+    pure.encodeQueue(&w, items[0..count], quota, auto_next, device[0..device_len]) catch {
         mutex.unlock();
         return;
     };
@@ -243,15 +268,19 @@ fn toastAdmission(a: pure.Admission, title: []const u8) void {
 /// Queue a file from the paired server's downloads folder (`rel` is relative
 /// to its root, as listed by /api/downloads).
 pub fn queueServerFile(rel: []const u8, size: u64) bool {
-    var idb: [pure.ID_LEN]u8 = undefined;
-    const id = pure.serverItemId(rel, &idb) orelse return false;
-    if (pure.serverRel(id) == null) return false;
-    var nb: [pure.FILE_LEN]u8 = undefined;
-    const file = pure.localFileName(id, rel, &nb) orelse return false;
-    const it = pure.makeItem(.server, id, pure.basename(rel), rel, file, size, io.milliTimestamp()) orelse return false;
+    const it = serverItem(rel, size) orelse return false;
     const a = admitAndAppend(it);
     toastAdmission(a, it.titleText());
     return a == .ok;
+}
+
+fn serverItem(rel: []const u8, size: u64) ?pure.Item {
+    var idb: [pure.ID_LEN]u8 = undefined;
+    const id = pure.serverItemId(rel, &idb) orelse return null;
+    if (pure.serverRel(id) == null) return null;
+    var nb: [pure.FILE_LEN]u8 = undefined;
+    const file = pure.localFileName(id, rel, &nb) orelse return null;
+    return pure.makeItem(.server, id, pure.basename(rel), rel, file, size, io.milliTimestamp());
 }
 
 /// Queue a direct http(s) link. Private/loopback targets are refused, as for
@@ -398,25 +427,25 @@ pub fn browse(dir: []const u8) void {
     workers.release(th);
 }
 
-fn listWorker(job: ListJob) void {
-    defer listing_busy.store(false, .release);
+fn fetchListing(job: *const ListJob, out: []pure.Entry) !usize {
     var url_buf: [pure.FILE_LEN * 3 + 300]u8 = undefined;
     const dir = job.dir[0..job.dir_len];
-    const url = pure.serverListUrl(job.peer.urlText(), dir, &url_buf) orelse return;
+    const url = pure.serverListUrl(job.peer.urlText(), dir, &url_buf) orelse return error.InvalidUrl;
     var auth_buf: [300]u8 = undefined;
-    const auth = std.fmt.bufPrint(&auth_buf, "Authorization: Bearer {s}", .{job.peer.tokenText()}) catch return;
-    const body_buf = alloc.alloc(u8, 128 * 1024) catch return;
+    const auth = try std.fmt.bufPrint(&auth_buf, "Authorization: Bearer {s}", .{job.peer.tokenText()});
+    const body_buf = try alloc.alloc(u8, 128 * 1024);
     defer alloc.free(body_buf);
-    const body = http.fetch(url, body_buf, .{ .accept = "application/json", .auth_header = auth, .timeout_secs = 10, .max_response = body_buf.len }) orelse {
-        mutex.lock();
-        setListingStatus("Server unreachable");
-        mutex.unlock();
-        return;
-    };
+    const body = http.fetch(url, body_buf, .{ .accept = "application/json", .auth_header = auth, .timeout_secs = 10, .max_response = body_buf.len }) orelse return error.UnreachableServer;
+    return pure.parseListing(alloc, body, out);
+}
+
+fn listWorker(job: ListJob) void {
+    defer listing_busy.store(false, .release);
+    const dir = job.dir[0..job.dir_len];
     var tmp: [MAX_LISTING]pure.Entry = undefined;
-    const n = pure.parseListing(alloc, body, &tmp) catch {
+    const n = fetchListing(&job, &tmp) catch |err| {
         mutex.lock();
-        setListingStatus("Unexpected reply from the server");
+        setListingStatus(if (err == error.UnreachableServer) "Server unreachable" else "Unexpected reply from the server");
         mutex.unlock();
         return;
     };
@@ -439,6 +468,7 @@ pub fn tick() void {
     if (!loaded) load();
     const now = io.milliTimestamp();
     applyResult();
+    if (lookup_ready.load(.acquire)) applyLookup();
     schedule(now);
     if (now - last_capture_ms >= CAPTURE_INTERVAL_MS) {
         last_capture_ms = now;
@@ -605,6 +635,17 @@ fn setHave(id: []const u8, have: u64) bool {
     return !pure.exceedsQuota(items[0..count], quota, idx, have);
 }
 
+/// Reserve a chunk before writing it. Checking after a timed progress
+/// report lets a fast transfer exceed the limit between reports.
+fn reserveChunk(id: []const u8, end: u64, total: ?u64) bool {
+    mutex.lock();
+    defer mutex.unlock();
+    const idx = pure.findIndex(items[0..count], id) orelse return false;
+    if (pure.exceedsQuota(items[0..count], quota, idx, @max(end, total orelse 0))) return false;
+    items[idx].have = end;
+    return true;
+}
+
 fn transferWorker(job: Job) void {
     defer transfer_busy.store(false, .release);
     const id = job.id[0..job.id_len];
@@ -701,7 +742,6 @@ fn transfer(job: *const Job, msg: *[pure.ERR_LEN]u8) TransferOut {
     const reader = response.reader(&transfer_buf);
     const chunk = alloc.alloc(u8, 64 * 1024) catch return fail(.transient, msg, "Out of memory");
     defer alloc.free(chunk);
-    var last_report: i64 = 0;
     while (true) {
         if (transfer_epoch.load(.acquire) != job.epoch) {
             _ = setHave(id, have);
@@ -717,13 +757,15 @@ fn transfer(job: *const Job, msg: *[pure.ERR_LEN]u8) TransferOut {
             },
         };
         if (n == 0) continue;
-        file.writePositionalAll(io.io(), chunk[0..n], have) catch return fail(.fatal, msg, "Storage write failed");
-        have += n;
-        const now = io.milliTimestamp();
-        if (now - last_report >= 500) {
-            last_report = now;
-            if (!setHave(id, have)) return .{ .outcome = .over_quota };
+        if (!reserveChunk(id, have + n, total)) {
+            _ = setHave(id, have);
+            return .{ .outcome = .over_quota };
         }
+        file.writePositionalAll(io.io(), chunk[0..n], have) catch {
+            _ = setHave(id, have);
+            return fail(.fatal, msg, "Storage write failed");
+        };
+        have += n;
     }
     if (!setHave(id, have)) return .{ .outcome = .over_quota };
     if (total) |t| if (have < t) return fail(.transient, msg, "Connection closed early");
@@ -735,6 +777,65 @@ fn transfer(job: *const Job, msg: *[pure.ERR_LEN]u8) TransferOut {
 // ══════════════════════════════════════════════════════════
 // Watch progress
 // ══════════════════════════════════════════════════════════
+
+/// At most one directory request per playback. Don't re-add a removed
+/// episode on each progress update, or follow a chain of unplayed files.
+fn startLookup(it: *const pure.Item, playback: Playback, position: f64) void {
+    if (lookup_busy.load(.acquire)) return;
+    if (last_lookup) |last| if (std.meta.eql(last, playback)) return;
+    if (!pure.shouldLookup(auto_next, it, position, items[0..count], quota)) return;
+    const peer = pairedServer() orelse return;
+    const job: SmartLookup = .{ .peer = peer, .playback = playback, .source = it.* };
+    lookup_busy.store(true, .release);
+    const th = workers.spawnLegacy(lookupWorker, .{job}) catch {
+        lookup_busy.store(false, .release);
+        return;
+    };
+    last_lookup = playback;
+    workers.release(th);
+}
+
+fn lookupWorker(job: SmartLookup) void {
+    // The UI owns the result after ready, until it releases busy.
+    lookup_result = job;
+    defer {
+        lookup_ready.store(true, .release);
+        state.wakeUi();
+    }
+    const rel = pure.serverRel(job.source.idText()) orelse return;
+    const dir = if (std.mem.lastIndexOfScalar(u8, rel, '/')) |i| rel[0..i] else "";
+    var request: ListJob = .{ .peer = job.peer, .dir_len = dir.len };
+    @memcpy(request.dir[0..dir.len], dir);
+    const server_limit = 100; // /api/downloads listing cap
+    var entries: [server_limit]pure.Entry = undefined;
+    const n = fetchListing(&request, &entries) catch return;
+    if (n == server_limit) return; // A truncated listing can't establish uniqueness.
+    const idx = pure.smartSuccessor(rel, entries[0..n]) orelse return;
+    const next = &entries[idx];
+    var buf: [pure.ID_LEN]u8 = undefined;
+    const path = if (dir.len == 0) next.nameText() else std.fmt.bufPrint(&buf, "{s}/{s}", .{ dir, next.nameText() }) catch return;
+    lookup_result.candidate = serverItem(path, next.size);
+}
+
+fn applyLookup() void {
+    lookup_ready.store(false, .release);
+    defer lookup_busy.store(false, .release);
+    const job = &lookup_result;
+    const candidate = job.candidate orelse return;
+    if (!auto_next or last_lookup == null or state.app.active_player_idx >= state.app.players.items.len) return;
+    const p = state.app.players.items[state.app.active_player_idx];
+    if (p.load_serial != job.playback.serial or p.lifetime_id != job.playback.lifetime) return;
+    const peer = pairedServer() orelse return;
+    if (!std.mem.eql(u8, peer.urlText(), job.peer.urlText()) or !std.mem.eql(u8, peer.tokenText(), job.peer.tokenText())) return;
+    {
+        mutex.lock();
+        defer mutex.unlock();
+        const idx = pure.findIndex(items[0..count], job.source.idText()) orelse return;
+        if (items[idx].status != .done or items[idx].added_ms != job.source.added_ms) return;
+    }
+    const verdict = admitAndAppend(candidate);
+    if (verdict != .duplicate) toastAdmission(verdict, candidate.titleText());
+}
 
 /// Record the active player's position when it plays an offline copy.
 fn captureProgress(now: i64) void {
@@ -752,6 +853,7 @@ fn captureProgress(now: i64) void {
         var pb: [700]u8 = undefined;
         if (!std.mem.eql(u8, localPath(it, &pb), url)) continue;
         if (@abs(it.progress.pos_s - pos) < 1.0) return;
+        startLookup(it, .{ .lifetime = p.lifetime_id, .serial = p.load_serial }, pos);
         it.progress = pure.localWrite(it.progress, pos, dur, now, device[0..device_len]);
         save_due.store(true, .release);
         return;

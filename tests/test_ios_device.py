@@ -59,6 +59,14 @@ class SigningTests(unittest.TestCase):
         self.assertEqual(entitlements['keychain-access-groups'], ['TEAM.' + ios.BUNDLE])
         self.assertEqual(self.profile['Entitlements']['application-identifier'], 'TEAM.*')
 
+    def test_widget_requires_matching_bundle(self):
+        widget = ios.BUNDLE + '.widgets'
+        _, ent = ios.matching_profile(self.profile, 'owned-phone', {self.identity}, datetime.datetime(2026, 1, 1), widget)
+        self.assertEqual(ent['application-identifier'], 'TEAM.' + widget)
+        self.assertEqual(ent['keychain-access-groups'], ['TEAM.' + widget])
+        self.profile['Entitlements']['application-identifier'] = 'TEAM.' + ios.BUNDLE
+        self.assertIsNone(ios.matching_profile(self.profile, 'owned-phone', {self.identity}, datetime.datetime(2026, 1, 1), widget))
+
     def test_different_app_profile_is_not_reused(self):
         self.profile['Entitlements']['application-identifier'] = 'TEAM.com.example.other'
         self.assertIsNone(self.match())

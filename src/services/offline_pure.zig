@@ -509,6 +509,70 @@ pub fn parseListing(allocator: std.mem.Allocator, json: []const u8, out: []Entry
     return n;
 }
 
+const markers = @import("markers_pure.zig");
+
+/// Restrict automatic lookups to unambiguous numbered videos. A file
+/// named just S01E02 needs a containing series folder.
+pub fn smartEpisode(rel: []const u8) ?markers.EpisodeId {
+    if (!safeRelPath(rel) or !markers.isVideoName(rel)) return null;
+    const ep = markers.parseEpisode(rel) orelse return null;
+    if (ep.season < 1 or ep.episode < 1 or ep.prefix_len == markers.MAX_PREFIX) return null;
+    if (ep.prefix_len == 0 and std.mem.indexOfScalar(u8, rel, '/') == null) return null;
+    return ep;
+}
+
+pub fn shouldLookup(enabled: bool, it: *const Item, position: f64, queue: []const Item, quota: u64) bool {
+    if (!enabled or it.source != .server or it.status != .done or !(position >= 10)) return false;
+    const rel = serverRel(it.idText()) orelse return false;
+    return queue.len < MAX_ITEMS and committedBytes(queue) < quota and smartEpisode(rel) != null;
+}
+
+test "smart downloads are opt-in, playback-driven and respect existing reservations" {
+    var queue = [_]Item{ item("srv:Show.1x02.mkv", 50, .done, 1), item("srv:Other.mp4", 40, .paused, 2) };
+    const source = &queue[0];
+    try testing.expect(shouldLookup(true, source, 10, &queue, 100));
+    try testing.expect(!shouldLookup(false, source, 10, &queue, 100));
+    try testing.expect(!shouldLookup(true, source, 9, &queue, 100));
+    try testing.expect(!shouldLookup(true, source, 10, &queue, 90));
+    source.source = .direct;
+    try testing.expect(!shouldLookup(true, source, 10, &queue, 100));
+}
+
+/// Only an exact successor from the same directory qualifies. Never
+/// silently choose a quality, skip gaps, or reserve an unknown size.
+pub fn smartSuccessor(rel: []const u8, entries: []const Entry) ?usize {
+    const current = smartEpisode(rel) orelse return null;
+    var match: ?usize = null;
+    for (entries, 0..) |*entry, i| {
+        const name = entry.nameText();
+        if (entry.is_dir or !markers.isVideoName(name)) continue;
+        const candidate = markers.parseEpisode(name) orelse continue;
+        if (candidate.season != current.season or candidate.episode != current.episode + 1 or !current.sameSeason(&candidate)) continue;
+        if (match != null or entry.size == 0) return null;
+        match = i;
+    }
+    return match;
+}
+
+test "smart downloads require a unique, sized next episode in the same series and season" {
+    var entries: [10]Entry = undefined;
+    const n = try parseListing(testing.allocator,
+        \\{"files":[{"name":"Show.S01E03.mkv","size":10},{"name":"Show.S02E02.mp4","size":10},
+        \\{"name":"Other.S01E02.mp4","size":10},{"name":"Show.S01E02.srt","size":1},
+        \\{"name":"Show.S01E02.mkv","is_dir":true},{"name":"Show.S01E02.1080p.mkv","size":25},
+        \\{"name":"Show.S01E02.720p.mkv","size":15}]}
+    , &entries);
+    const rel = "TV/show.s01e01.mp4";
+    try testing.expect(smartSuccessor(rel, entries[0..5]) == null);
+    try testing.expectEqual(@as(?usize, 5), smartSuccessor(rel, entries[0..6]));
+    try testing.expect(smartSuccessor(rel, entries[0..n]) == null);
+    entries[5].size = 0;
+    try testing.expect(smartSuccessor(rel, entries[0..6]) == null);
+    try testing.expect(smartEpisode("Movie.mp4") == null);
+    try testing.expect(smartEpisode("S01E01.mp4") == null);
+    try testing.expect(smartEpisode("Series/S01E01.mp4") != null);
+}
+
 // ── Watch progress ───────────────────────────────────────────────────────────
 
 /// Record local playback. The first write after a sync bumps the version past
@@ -650,13 +714,14 @@ const WireItem = struct {
 };
 
 const WireQueue = struct {
+    auto_next: bool = false,
     quota: u64 = DEFAULT_QUOTA,
     device: []const u8 = "",
     items: []const WireItem = &.{},
 };
 
-pub fn encodeQueue(w: *std.Io.Writer, items: []const Item, quota: u64, device: []const u8) !void {
-    try w.print("{{\"quota\":{d},\"device\":", .{quota});
+pub fn encodeQueue(w: *std.Io.Writer, items: []const Item, quota: u64, auto_next: bool, device: []const u8) !void {
+    try w.print("{{\"quota\":{d},\"auto_next\":{},\"device\":", .{ quota, auto_next });
     try writeJsonString(w, device);
     try w.writeAll(",\"items\":[");
     for (items, 0..) |*it, i| {
@@ -682,9 +747,10 @@ pub fn encodeQueue(w: *std.Io.Writer, items: []const Item, quota: u64, device: [
 /// Restore the queue. A transfer interrupted by quit resumes as queued (its
 /// part file is kept and continued with a Range request); verifying restarts
 /// verification the same way.
-pub fn decodeQueue(allocator: std.mem.Allocator, json: []const u8, out: []Item, quota: *u64, device: *[DEVICE_LEN]u8, device_len: *usize) !usize {
+pub fn decodeQueue(allocator: std.mem.Allocator, json: []const u8, out: []Item, quota: *u64, auto_next: *bool, device: *[DEVICE_LEN]u8, device_len: *usize) !usize {
     const parsed = try std.json.parseFromSlice(WireQueue, allocator, json, .{ .ignore_unknown_fields = true });
     defer parsed.deinit();
+    auto_next.* = parsed.value.auto_next;
     quota.* = if (parsed.value.quota > 0) parsed.value.quota else DEFAULT_QUOTA;
     device_len.* = 0;
     if (parsed.value.device.len <= DEVICE_LEN) _ = put(device, device_len, parsed.value.device);
@@ -968,12 +1034,14 @@ test "queue persistence round trip; interrupted transfers resume as queued" {
     items[1].progress = localWrite(.{}, 5, 50, 9, "phone");
     var buf: [4096]u8 = undefined;
     var w = std.Io.Writer.fixed(&buf);
-    try encodeQueue(&w, &items, 1234, "phone");
+    try encodeQueue(&w, &items, 1234, true, "phone");
     var out: [4]Item = undefined;
     var quota: u64 = 0;
     var dev: [DEVICE_LEN]u8 = undefined;
     var dev_len: usize = 0;
-    const n = try decodeQueue(testing.allocator, buf[0..w.end], &out, &quota, &dev, &dev_len);
+    var enabled = false;
+    const n = try decodeQueue(testing.allocator, buf[0..w.end], &out, &quota, &enabled, &dev, &dev_len);
+    try testing.expect(enabled);
     try testing.expectEqualStrings("phone", dev[0..dev_len]);
     try testing.expectEqual(@as(usize, 2), n);
     try testing.expectEqual(@as(u64, 1234), quota);
@@ -984,7 +1052,8 @@ test "queue persistence round trip; interrupted transfers resume as queued" {
     try testing.expectEqual(@as(u64, 1), out[1].progress.version);
     // A tampered file name or identity is dropped, not trusted.
     const evil = "{\"items\":[{\"id\":\"srv:../x\",\"url\":\"u\",\"file\":\"f\"},{\"id\":\"srv:a\",\"url\":\"u\",\"file\":\"../f\"}]}";
-    try testing.expectEqual(@as(usize, 0), try decodeQueue(testing.allocator, evil, &out, &quota, &dev, &dev_len));
+    try testing.expectEqual(@as(usize, 0), try decodeQueue(testing.allocator, evil, &out, &quota, &enabled, &dev, &dev_len));
+    try testing.expect(!enabled); // Existing queues never opt in implicitly.
 }
 
 /// Form body for the paired desktop's catalog-based DVR endpoint.

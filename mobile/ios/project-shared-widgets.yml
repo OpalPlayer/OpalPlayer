@@ -1,0 +1,19 @@
+# Optional playback snapshots for widgets when both profiles grant App Groups.
+include:
+  - project-widgets.yml
+name: OpalSharedWidgets
+settings:
+  base:
+    OPAL_APP_GROUP: group.com.debpalash.opal.ios
+    CODE_SIGN_ENTITLEMENTS: OpalWidgets.entitlements
+targets:
+  Opal:
+    info:
+      path: ../../zig-out/ios-assets/OpalShared-Info.plist
+      properties:
+        OpalAppGroup: $(OPAL_APP_GROUP)
+  OpalNowPlaying:
+    info:
+      path: ../../zig-out/ios-assets/OpalSharedNowPlaying-Info.plist
+      properties:
+        OpalAppGroup: $(OPAL_APP_GROUP)

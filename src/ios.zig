@@ -107,6 +107,7 @@ pub fn appInit(win: *dvui.Window) !void {
 }
 pub fn appDeinit(win: *dvui.Window) void {
     _ = win;
+    @import("ui/ios_pip.zig").shutdown();
     @import("services/remote.zig").stop();
     @import("player/media_remote.zig").clear();
     @import("services/recorder.zig").deinit();

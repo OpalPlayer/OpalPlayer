@@ -2723,6 +2723,13 @@ pub fn renderLiquidGlassOverlay() void {
         }
 
         if (video) {
+            if (comptime @import("builtin").os.tag == .ios) {
+                const pip = @import("ios_pip.zig");
+                if (pip.available(active_p) and pickerMenuChip(@src(), 781, icons.tvg.lucide.@"picture-in-picture", if (pip.active(active_p)) "Stop Picture in Picture" else "Picture in Picture", pip.active(active_p), "Picture in Picture", .none)) {
+                    closePickers();
+                    pip.toggle(active_p);
+                }
+            }
             // This is a source control, so it remains reachable while loading,
             // after a low-resolution fallback, and when returning from audio only.
             if (active_p.isYoutubeSource()) {
@@ -3713,10 +3720,20 @@ pub fn renderStatsOverlay() void {
         var str_lens: [stat_props.len]usize = @splat(0);
         var last_ms: i64 = 0;
         var last_ctx: usize = 0;
+        var serial: u64 = 0;
+        var history: @import("../core/playback_health_pure.zig").History = .{};
+        var cache: f64 = 0;
+        var has_cache = false;
+        var decoded_drops: i64 = 0;
     };
-    const now_ms = @import("../core/io_global.zig").milliTimestamp();
+    const now_ms = @import("../core/io_global.zig").monotonicMilliTimestamp();
     const ctx_key = @intFromPtr(p.mpv_ctx);
-    if (now_ms - Snap.last_ms > 500 or Snap.last_ctx != ctx_key) {
+    if (Snap.serial != p.load_serial or Snap.last_ctx != ctx_key) {
+        Snap.serial = p.load_serial;
+        Snap.history = .{};
+        Snap.last_ms = now_ms - 501;
+    }
+    if (now_ms - Snap.last_ms >= 500 or Snap.last_ctx != ctx_key) {
         Snap.last_ms = now_ms;
         Snap.last_ctx = ctx_key;
 
@@ -3739,6 +3756,10 @@ pub fn renderStatsOverlay() void {
 
         var dropped: i64 = 0;
         _ = c.mpv.mpv_get_property(p.mpv_ctx, "frame-drop-count", c.mpv.MPV_FORMAT_INT64, &dropped);
+        Snap.decoded_drops = 0;
+        _ = c.mpv.mpv_get_property(p.mpv_ctx, "decoder-frame-drop-count", c.mpv.MPV_FORMAT_INT64, &Snap.decoded_drops);
+        Snap.has_cache = c.mpv.mpv_get_property(p.mpv_ctx, "demuxer-cache-duration", c.mpv.MPV_FORMAT_DOUBLE, &Snap.cache) >= 0 and std.math.isFinite(Snap.cache);
+        Snap.history.record(now_ms, @intCast(@max(0, dropped) +| @max(0, Snap.decoded_drops)));
         Snap.drop_len = if (std.fmt.bufPrint(&Snap.drop, "{d}", .{dropped})) |sdrop| sdrop.len else |_| 0;
 
         for (stat_props, 0..) |prop, idx| {
@@ -3761,7 +3782,16 @@ pub fn renderStatsOverlay() void {
 
     renderStatRow("Resolution", Snap.res[0..Snap.res_len], 0);
     renderStatRow("Bitrate", Snap.br[0..Snap.br_len], 1);
-    renderStatRow("Dropped", Snap.drop[0..Snap.drop_len], 2);
+    renderStatRow("Output drops", Snap.drop[0..Snap.drop_len], 2);
+    var stat_buf: [64]u8 = undefined;
+    renderStatRow("Decode drops", std.fmt.bufPrint(&stat_buf, "{d}", .{Snap.decoded_drops}) catch "—", 3);
+    if (Snap.history.count > 0) renderStatRow("Recent drops", std.fmt.bufPrint(&stat_buf, "{d} in ~{d}s", .{ Snap.history.recent(), Snap.history.count * 2 }) catch "—", 4);
+    if (p.cached_paused_for_cache or Snap.has_cache) renderStatRow("Buffer", if (p.cached_paused_for_cache) "Refilling" else std.fmt.bufPrint(&stat_buf, "{d:.1}s", .{Snap.cache}) catch "—", 5);
+    if (comptime @import("builtin").os.tag == .ios) {
+        const power = @import("../core/power.zig");
+        renderStatRow("Thermal", @tagName(power.thermalState()), 6);
+        renderStatRow("Low Power", if (power.lowPowerMode()) "On" else "Off", 7);
+    }
     for (stat_props, 0..) |prop, idx| {
         if (Snap.str_lens[idx] > 0) {
             renderStatRow(prop[1], @import("../core/text.zig").safeUtf8(Snap.strs[idx][0..Snap.str_lens[idx]]), idx + 10);
@@ -3782,7 +3812,7 @@ fn renderStatRow(label: []const u8, value: []const u8, id_extra: usize) void {
     _ = dvui.label(@src(), "{s}", .{label}, .{
         .id_extra = id_extra + 100,
         .color_text = @import("color_compat.zig").wrap(theme.colors.text_secondary),
-        .min_size_content = .{ .w = 80, .h = 0 },
+        .min_size_content = .{ .w = 112, .h = 0 },
     });
     _ = dvui.label(@src(), "{s}", .{value}, .{
         .id_extra = id_extra + 200,

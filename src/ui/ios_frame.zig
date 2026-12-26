@@ -37,10 +37,12 @@ noinline fn updateBeforeRender() void {
     @import("ui.zig").pollFileOpen();
     if (comptime @import("builtin").os.tag == .ios) {
         @import("../services/ai_chat.zig").ensureInit();
-        const targeted = state.app.dropped_file_ready.load(.acquire) or host.uiTest();
+        const shortcut = opal_ios_take_shortcut();
+        const targeted = shortcut != 0 or state.app.dropped_file_ready.load(.acquire) or host.uiTest();
         if (targeted) state.app.resume_prompt_checked = true;
         @import("../main.zig").offerResume(targeted);
         @import("ui_restore.zig").tick(targeted);
+        if (shortcut != 0) handleShortcut(shortcut);
         @import("../services/handoff.zig").tick();
         @import("../services/recorder.zig").tick();
     }
@@ -74,6 +76,10 @@ noinline fn updateBeforeRender() void {
     if (comptime @import("builtin").os.tag == .ios) @import("input.zig").processGlobalInputs();
     // Sample once after input and player events, before drawing.
     host.setFrameRate(power.update().frames);
+    if (comptime @import("builtin").os.tag == .ios) {
+        @import("ios_pip.zig").tick();
+        adaptVideo();
+    }
     if (comptime host.ui_test_supported) if (host.uiTest()) @import("ios_uitest.zig").tick();
     @import("../main.zig").flushPendingWrites();
     if (host.takeBack()) handleBack();
@@ -126,7 +132,7 @@ pub fn frame() !dvui.App.Result {
     renderOverlays();
     if (comptime @import("builtin").os.tag == .ios) {
         for (state.app.players.items) |p| {
-            const hidden = !p.video_drawn;
+            const hidden = !p.video_drawn and !(@import("builtin").os.tag == .ios and @import("ios_pip.zig").active(p));
             p.video_drawn = false;
             if (hidden == p.video_hidden.load(.monotonic)) continue;
             p.video_hidden.store(hidden, .release);
@@ -175,7 +181,7 @@ fn drainOpenRequest() void {
         }
         state.app.dropped_file_lock.unlock();
     }
-    if (len == 0) return;
+    if (len == 0 or std.ascii.startsWithIgnoreCase(buf[0..len], "opal://")) return;
     state.app.last_mouse_move_ms = io.milliTimestamp();
     @import("../services/browser.zig").loadContent(buf[0..len]);
 }
@@ -262,4 +268,60 @@ fn renderOverlays() void {
     @import("ui.zig").renderWorkspaceModals();
     @import("footer.zig").renderResumePrompt();
     @import("ui.zig").renderToast();
+}
+
+extern fn opal_ios_take_shortcut() c_int;
+
+fn handleShortcut(action: c_int) void {
+    const app = &state.app;
+    switch (action) {
+        1 => app.router.navigate(.home),
+        2 => app.router.navigate(.search),
+        3 => app.router.navigate(.library),
+        4 => app.router.navigate(.downloads),
+        5...7 => {
+            if (app.active_player_idx >= app.players.items.len) {
+                app.router.navigate(.home);
+                return;
+            }
+            const p = app.players.items[app.active_player_idx];
+            if (p.current_url_len == 0) return;
+            if (action != 7) app.router.navigate(.player);
+            if (action != 5) {
+                const mpv = @import("../core/c.zig").mpv;
+                var pause: c_int = @intFromBool(action == 7);
+                _ = mpv.mpv_set_property_async(p.mpv_ctx, 0, "pause", mpv.MPV_FORMAT_FLAG, &pause);
+            }
+        },
+        else => return,
+    }
+    app.last_mouse_move_ms = io.milliTimestamp();
+}
+
+extern fn opal_ios_battery_low() bool;
+fn adaptVideo() void {
+    const Monitor = struct {
+        var serial: u64 = 0;
+        var next: i64 = 0;
+        var control: @import("../core/playback_health_pure.zig").Adaptation = .{};
+    };
+    const app = &state.app;
+    if (app.active_player_idx >= app.players.items.len) return;
+    const p = app.players.items[app.active_player_idx];
+    if (!app.youtube_adaptive or p.audio_only_intent or !p.youtube_streams.hls or p.cached_paused or p.is_loading or p.load_error_len != 0) {
+        Monitor.control.stalled = null;
+        Monitor.control.healthy = null;
+        return;
+    }
+    const now = io.monotonicMilliTimestamp();
+    if (Monitor.serial != p.load_serial) {
+        Monitor.control = .{};
+        Monitor.serial = p.load_serial;
+        Monitor.next = now;
+    }
+    if (now < Monitor.next or p.last_seen_pos <= 1 or p.cached_duration <= 0 or p.cached_duration - p.last_seen_pos < 10) return;
+    Monitor.next = now + 1000;
+    if (Monitor.control.choose(now, power.thermalState(), power.lowPowerMode() or opal_ios_battery_low(), p.cached_paused_for_cache, p.youtube_active_height, .{ p.youtubeQualityAvailable(0), p.youtubeQualityAvailable(1), p.youtubeQualityAvailable(2) })) |tier| {
+        p.adaptYoutube(tier);
+    }
 }

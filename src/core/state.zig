@@ -764,6 +764,7 @@ pub const AppState = struct {
     // launched from /Applications (CWD is "/" there, so relative paths fail).
     resource_root: [1024]u8 = std.mem.zeroes([1024]u8),
     resource_root_len: usize = 0,
+    youtube_adaptive: bool = true,
     ytdl_format_idx: usize = 1,
     youtube_auto_load_more: bool = true,
     /// youtube.com-style muted preview after resting on a feed card.

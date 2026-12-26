@@ -144,6 +144,9 @@ pub fn suspendBackgroundVideo() void {
     const state = @import("state.zig");
     const mpv = @import("c.zig").mpv;
     for (state.app.players.items) |p| {
+        if (comptime @import("builtin").os.tag == .ios) {
+            if (@import("../ui/ios_pip.zig").active(p)) continue;
+        }
         // A paused video can be resumed from Control Center while locked.
         if (p.cached_vid_no or p.provider != .mpv) continue;
         if (p.current_url_len == 0 and p.current_torrent_id < 0) continue;
@@ -179,4 +182,12 @@ pub fn resumeBackgroundVideo() void {
         }
     }
     state.wakeUi();
+}
+
+pub fn thermalState() pure.Thermal {
+    return pure.Thermal.fromRaw(thermal_raw.load(.acquire));
+}
+
+pub fn lowPowerMode() bool {
+    return low_power.load(.acquire);
 }
