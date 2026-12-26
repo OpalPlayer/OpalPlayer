@@ -26,10 +26,17 @@ targets:
     deploymentTarget: "17.0"
     sources:
       - main.c
+      - recording.c
+      - cast.m
       - bridge.m
+      - audio_player.m
+      - path: ../../src/macos/media_remote.m
       - native_browser.m
       - http.m
       - path: ../../zig-out/ios-assets/Assets.xcassets
+      - path: ../../zig-out/ios-assets/web
+        type: folder
+        buildPhase: resources
       - path: ../../zig-out/ios-assets/OpalPreview.mp4
         buildPhase: resources
       - path: ../../zig-out/ios-assets/OpalBrand.png
@@ -53,6 +60,8 @@ targets:
         UIRequiredDeviceCapabilities: [arm64]
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        NSLocalNetworkUsageDescription: "Connect to paired Opal devices, media libraries and cast receivers on your network."
+        NSBonjourServices: ["_googlecast._tcp"]
         UIBackgroundModes: [audio]
         NSAppTransportSecurity:
           NSAllowsArbitraryLoadsForMedia: true
@@ -72,6 +81,8 @@ targets:
       - framework: ../../zig-out/ios/lib/libSDL3.a
         embed: false
       - sdk: UIKit.framework
+      - sdk: MediaPlayer.framework
+      - sdk: NaturalLanguage.framework
       - sdk: AVKit.framework
       - sdk: AVFoundation.framework
       - sdk: VideoToolbox.framework

@@ -259,15 +259,51 @@ fn resolveWorker(job: Job) void {
     }
 
     var body_buf: [1024]u8 = undefined;
-    const body = pure.buildVrPlayerBody(&job.id, &body_buf) orelse {
-        publish(job, null);
-        return;
-    };
     const response = alloc.alloc(u8, 512 * 1024) catch {
         publish(job, null);
         return;
     };
     defer alloc.free(response);
+    // iOS cannot run the desktop extractor. Prefer the native Apple
+    // adaptive formats, which support seeking beyond the initial CDN window.
+    if (@import("builtin").os.tag == .ios and visitor_len > 0) {
+        if (pure.buildApplePlayerBody(&job.id, &body_buf)) |body| {
+            @import("../core/rate_limit.zig").acquireUrl(pure.PLAYER_URL, 5.0);
+            if (@import("reliable_fetch.zig").fetch(pure.PLAYER_URL, response, .{
+                .user_agent = pure.APPLE_USER_AGENT,
+                .headers = &.{
+                    .{ .name = "Content-Type", .value = "application/json" },
+                    .{ .name = "X-YouTube-Client-Name", .value = "101" },
+                    .{ .name = "X-YouTube-Client-Version", .value = pure.APPLE_CLIENT_VERSION },
+                    .{ .name = "X-Goog-Visitor-Id", .value = visitor[0..visitor_len] },
+                    .{ .name = "Origin", .value = "https://www.youtube.com" },
+                },
+                .timeout_secs = 6,
+                .impersonate = false,
+                .post_body = body,
+            })) |payload| {
+                var streams: pure.Streams = .{};
+                var url_buf: [pure.MAX_URL]u8 = undefined;
+                if (pure.appleManifest(payload, &url_buf)) |manifest| {
+                    const master_buf = alloc.alloc(u8, 512 * 1024) catch return publish(job, null);
+                    defer alloc.free(master_buf);
+                    if (@import("reliable_fetch.zig").fetch(manifest, master_buf, .{
+                        .user_agent = pure.APPLE_USER_AGENT,
+                        .timeout_secs = 8,
+                        .impersonate = false,
+                    })) |master| {
+                        if (pure.parseAppleMaster(master, &streams)) {
+                            const json = @import("youtube_innertube_pure.zig");
+                            if (json.strValueAfter(payload, "\"title\"")) |title|
+                                streams.title_len = json.unescapeJson(title, &streams.title);
+                            return publish(job, streams);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    const body = pure.buildVrPlayerBody(&job.id, &body_buf) orelse return publish(job, null);
     const headers_with_visitor = [_]@import("reliable_fetch.zig").Header{
         .{ .name = "Content-Type", .value = "application/json" },
         .{ .name = "X-YouTube-Client-Name", .value = "28" },

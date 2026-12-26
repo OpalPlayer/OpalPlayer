@@ -65,8 +65,11 @@ fn idForName(name: []const u8) ?i64 {
 pub fn saveQueue(name_raw: []const u8) bool {
     const name = std.mem.trim(u8, name_raw, " \t\r\n");
     if (!validName(name)) return false;
-    var items: [MAX_ITEMS]queue.QueueItem = undefined;
-    const count = queue.snapshotItems(&items);
+    // A full queue snapshot is over half the iOS main thread stack.
+    const allocator = @import("../core/alloc.zig").allocator;
+    const items = allocator.alloc(queue.QueueItem, MAX_ITEMS) catch return false;
+    defer allocator.free(items);
+    const count = queue.snapshotItems(items);
     var transaction = db.beginTransaction() catch return false;
     defer transaction.deinit();
     const upsert = db.prepare(

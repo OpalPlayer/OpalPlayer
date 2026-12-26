@@ -1380,7 +1380,6 @@ fn appFrame() !dvui.App.Result {
     // Profile switch: quit normally; appDeinit re-executes into the new profile.
     if (@import("services/profiles.zig").restartRequested()) return .close;
     if (@import("services/updater.zig").restartRequested()) return .close;
-    @import("core/poster.zig").collectPending();
     @import("services/updater.zig").tick();
 
     // A true startup_frame_submitted means the preceding callback returned,
@@ -1450,52 +1449,7 @@ fn appFrame() !dvui.App.Result {
     // dropped every transcript into a null callback. Idempotent.
     @import("services/ai_chat.zig").ensureInit();
 
-    // Resume prompt (replaces the old silent session restore): once watch history
-    // has loaded, arm a one-shot banner offering to reopen the most-recent item
-    // instead of auto-reopening it. Cold start only — skip if something already
-    // plays (e.g. a CLI/file-arg open), and never when launched to open
-    // something: a double-clicked file must play, not sit under a "resume
-    // last?" banner. See resume_pure for the predicate.
-    if (!state.app.resume_prompt_checked and state.app.init_history_loaded and cli_arg_count == 0) {
-        state.app.resume_prompt_checked = true;
-        state.app.session_restore_done = true;
-        const wh = @import("player/watch_history.zig");
-        const rp = @import("player/resume_pure.zig");
-        const whp = @import("player/watch_history_pure.zig");
-        // Seconds-accurate rows gate on the exact position (>=30s in, <95% of
-        // duration); legacy percent-only rows keep the old percent predicate.
-        if (state.app.session_saved and !state.app.incognito_mode and state.app.players.items.len == 0) {
-            state.app.resume_prompt_session = true;
-            state.app.resume_prompt_active = true;
-        }
-        const offer = !state.app.session_saved and state.app.players.items.len == 0 and wh.count > 0 and blk: {
-            const e0 = &wh.entries[0];
-            if (e0.link_len == 0) break :blk false;
-            if (e0.position_secs > 0) break :blk whp.resumeEligible(e0.position_secs, e0.duration_secs);
-            break :blk rp.isResumable(e0.link_len, e0.percent);
-        };
-        if (offer) {
-            const e = &wh.entries[0]; // load() orders by updated_at DESC → most recent
-            const link = e.link[0..e.link_len];
-            // Don't offer a dead resume for a local file deleted between sessions.
-            const exists = if (whp.localFsPath(link)) |fs_path| blk: {
-                const io_g = @import("core/io_global.zig");
-                if (io_g.openFileAbsolute(fs_path, .{})) |f| {
-                    f.close(io_g.io());
-                    break :blk true;
-                } else |_| break :blk false;
-            } else true;
-            if (exists) {
-                const ll = @min(link.len, state.app.resume_prompt_link.len);
-                @memcpy(state.app.resume_prompt_link[0..ll], link[0..ll]);
-                state.app.resume_prompt_link_len = ll;
-                state.app.resume_prompt_label_len = rp.cleanTitle(whp.displayName(e.name[0..e.name_len]), &state.app.resume_prompt_label);
-                state.app.resume_prompt_pct = @intFromFloat(std.math.clamp(e.percent, 0, 100));
-                state.app.resume_prompt_pos_secs = e.position_secs;
-                state.app.resume_prompt_active = true;
-            }
-        }
-    }
+    offerResume(cli_arg_count > 0);
 
     // Restart-like-reload: put the user back on the page / search / Settings
     // section / TV detail / scroll they left (once, after config loads), then
@@ -1614,23 +1568,7 @@ fn appFrame() !dvui.App.Result {
 
     @import("app_services.zig").tickPlayers();
 
-    // Config persistence is wall-clock debounced inside saveIfDirty(). While a
-    // change is pending, arm a cheap one-shot so an otherwise idle dvui loop
-    // wakes to flush it; repaint rate no longer controls whether preferences
-    // reach disk.
-    {
-        const config = @import("core/config.zig");
-        config.saveIfDirty();
-        if (state.app.config_dirty) {
-            const save_tick_id = dvui.Id.extendId(null, @src(), 0);
-            if (dvui.timerDoneOrNone(save_tick_id)) dvui.timer(save_tick_id, 250_000);
-        }
-        // The comic page reached is saved on a debounce; wake to write it.
-        if (@import("services/comics.zig").resumeWritePending()) {
-            const page_tick_id = dvui.Id.extendId(null, @src(), 0);
-            if (dvui.timerDoneOrNone(page_tick_id)) dvui.timer(page_tick_id, 500_000);
-        }
-    }
+    flushPendingWrites();
 
     // Stable semantic window title. Resource telemetry does not belong in the
     // task switcher or compositor tree: it made titles jitter once a second,
@@ -2063,4 +2001,79 @@ fn renderHudOverlay() void {
     _ = dvui.label(@src(), "{s}", .{txt}, .{
         .color_text = .{ .color = dvui.Color{ .r = 0, .g = 255, .b = 100, .a = 255 } },
     });
+}
+
+pub fn offerResume(launched_with_target: bool) void {
+    // Resume prompt (replaces the old silent session restore): once watch history
+    // has loaded, arm a one-shot banner offering to reopen the most-recent item
+    // instead of auto-reopening it. Cold start only — skip if something already
+    // plays (e.g. a CLI/file-arg open), and never when launched to open
+    // something: a double-clicked file must play, not sit under a "resume
+    // last?" banner. See resume_pure for the predicate.
+    if (!state.app.resume_prompt_checked and state.app.init_history_loaded and !launched_with_target) {
+        state.app.resume_prompt_checked = true;
+        state.app.session_restore_done = true;
+        const wh = @import("player/watch_history.zig");
+        const rp = @import("player/resume_pure.zig");
+        const whp = @import("player/watch_history_pure.zig");
+        // Seconds-accurate rows gate on the exact position (>=30s in, <95% of
+        // duration); legacy percent-only rows keep the old percent predicate.
+        // Navigation already restores separately on iOS. Only offer a
+        // playback banner for a session that actually has media to reopen.
+        const saved_media = state.app.session_restore_count > 0 and
+            !whp.bundledPreview(state.app.session_restore_urls[0][0..state.app.session_restore_lens[0]]);
+        if (state.app.session_saved and !state.app.incognito_mode and state.app.players.items.len == 0 and
+            (@import("builtin").os.tag != .ios or saved_media))
+        {
+            state.app.resume_prompt_session = true;
+            state.app.resume_prompt_active = true;
+        }
+        const offer = !state.app.incognito_mode and !state.app.session_saved and state.app.players.items.len == 0 and wh.count > 0 and blk: {
+            const e0 = &wh.entries[0];
+            if (e0.link_len == 0 or whp.bundledPreview(e0.link[0..e0.link_len])) break :blk false;
+            if (e0.position_secs > 0) break :blk whp.resumeEligible(e0.position_secs, e0.duration_secs);
+            break :blk rp.isResumable(e0.link_len, e0.percent);
+        };
+        if (offer) {
+            const e = &wh.entries[0]; // load() orders by updated_at DESC → most recent
+            const link = e.link[0..e.link_len];
+            // Don't offer a dead resume for a local file deleted between sessions.
+            const exists = if (whp.localFsPath(link)) |fs_path| blk: {
+                const io_g = @import("core/io_global.zig");
+                if (io_g.openFileAbsolute(fs_path, .{})) |f| {
+                    f.close(io_g.io());
+                    break :blk true;
+                } else |_| break :blk false;
+            } else true;
+            if (exists) {
+                const ll = @min(link.len, state.app.resume_prompt_link.len);
+                @memcpy(state.app.resume_prompt_link[0..ll], link[0..ll]);
+                state.app.resume_prompt_link_len = ll;
+                state.app.resume_prompt_label_len = rp.cleanTitle(whp.displayName(e.name[0..e.name_len]), &state.app.resume_prompt_label);
+                state.app.resume_prompt_pct = @intFromFloat(std.math.clamp(e.percent, 0, 100));
+                state.app.resume_prompt_pos_secs = e.position_secs;
+                state.app.resume_prompt_active = true;
+            }
+        }
+    }
+}
+
+pub fn flushPendingWrites() void {
+    // Config persistence is wall-clock debounced inside saveIfDirty(). While a
+    // change is pending, arm a cheap one-shot so an otherwise idle dvui loop
+    // wakes to flush it; repaint rate no longer controls whether preferences
+    // reach disk.
+    {
+        const config = @import("core/config.zig");
+        config.saveIfDirty();
+        if (state.app.config_dirty) {
+            const save_tick_id = dvui.Id.extendId(null, @src(), 0);
+            if (dvui.timerDoneOrNone(save_tick_id)) dvui.timer(save_tick_id, 250_000);
+        }
+        // The comic page reached is saved on a debounce; wake to write it.
+        if (@import("services/comics.zig").resumeWritePending()) {
+            const page_tick_id = dvui.Id.extendId(null, @src(), 0);
+            if (dvui.timerDoneOrNone(page_tick_id)) dvui.timer(page_tick_id, 500_000);
+        }
+    }
 }

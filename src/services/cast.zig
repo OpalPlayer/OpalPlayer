@@ -221,18 +221,40 @@ fn drainTail(child: *io_g.Child, tail: []u8) usize {
 /// Discover devices: Chromecasts over mDNS and DLNA renderers over SSDP
 /// (native, always available) plus AirPlay through `atvscript scan` when
 /// pyatv is installed. atvscript runs while the native scans wait.
+const ios = @import("builtin").os.tag == .ios;
+pub var convert_local_video = false;
+var generation = std.atomic.Value(u64).init(0);
+pub fn conversionCancelled(seq: u64) bool {
+    return generation.load(.acquire) != seq;
+}
+extern fn opal_ios_export_mp4(input: [*]const u8, length: usize, dest: [*]u8, capacity: usize, seq: u64) usize;
+const Receiver = extern struct { name: [128]u8, ip: [46]u8, port: u16 };
+extern fn opal_ios_discover_cast(out: [*]Receiver, capacity: usize) usize;
+
+fn discoverIOS(out: []cv2.Found) usize {
+    var receivers: [pure.max_devices]Receiver = undefined;
+    const n = opal_ios_discover_cast(&receivers, receivers.len);
+    for (receivers[0..n], out[0..n]) |*r, *f| {
+        f.* = .{ .port = r.port, .ip_len = std.mem.sliceTo(&r.ip, 0).len };
+        @memcpy(f.ip[0..f.ip_len], r.ip[0..f.ip_len]);
+        f.name.set(std.mem.sliceTo(&r.name, 0));
+    }
+    return n;
+}
+
 pub fn scanDevices() void {
     if (is_scanning.swap(true, .acq_rel)) return;
 
     if (workers.spawnLegacy(struct {
         fn worker() void {
+            defer state.wakeUi();
             defer is_scanning.store(false, .release);
 
             var atv = io_g.Child.init(&pure.atv_scan_argv, alloc);
             atv.stdin_behavior = .Ignore;
             atv.stdout_behavior = .Pipe;
             atv.stderr_behavior = .Pipe; // a startup traceback explains an empty scan
-            const have_atv = if (atv.spawn()) |_| true else |_| false;
+            const have_atv = if (comptime ios) false else if (atv.spawn()) |_| true else |_| false;
 
             const found = alloc.create([pure.max_devices]CastDevice) catch {
                 if (have_atv) _ = atv.kill() catch {};
@@ -243,7 +265,7 @@ pub fn scanDevices() void {
 
             var ccs: [pure.max_devices]cv2.Found = undefined;
             const mdns_dest = std.Io.net.IpAddress.parseIp4(cv2.mdns_group, cv2.mdns_port) catch unreachable;
-            const ncc = net.discoverChromecasts(mdns_dest, scan_wait_ms, &ccs);
+            const ncc = if (comptime ios) discoverIOS(&ccs) else net.discoverChromecasts(mdns_dest, scan_wait_ms, &ccs);
             for (ccs[0..ncc]) |*f| {
                 if (n >= found.len) break;
                 found[n] = pure.fromChromecast(f);
@@ -297,6 +319,10 @@ pub fn scanDevices() void {
 /// The URL is a PARAMETER, not read from `state.app.players` here: every caller
 /// already holds `state.players_mutex`. See `castActive`.
 pub fn castTo(device_idx: usize, url: []const u8, title: []const u8, start_secs: f64) ?[]const u8 {
+    return startCast(device_idx, url, title, start_secs, null);
+}
+
+fn startCast(device_idx: usize, url: []const u8, title: []const u8, start_secs: f64, serial: ?u64) ?[]const u8 {
     if (pure.castRefusal(url)) |why| {
         state.showToast(why);
         return why;
@@ -330,10 +356,10 @@ pub fn castTo(device_idx: usize, url: []const u8, title: []const u8, start_secs:
     mutex.unlock();
     is_casting.store(true, .release);
 
-    const spawned = if (dev.protocol == .airplay)
+    const spawned = if (!ios and dev.protocol == .airplay)
         workers.spawnLegacy(airplayWorker, .{ dev, url_copy, title_copy })
     else
-        workers.spawnLegacy(nativeWorker, .{ dev, url_copy, title_copy, start_secs });
+        workers.spawnLegacy(nativeWorker, .{ dev, url_copy, title_copy, start_secs, serial, ios and convert_local_video, generation.load(.acquire) });
     if (spawned) |t| {
         workers.release(t);
         return null;
@@ -362,7 +388,7 @@ const Media = struct {
 /// Resolve `src` for `dev`: a network URL passes through; a local file gets
 /// a signed stream session on the LAN cast listener (transcoded to fMP4 HLS
 /// for a Chromecast when it cannot decode the file; served as-is to DLNA).
-fn resolveMedia(dev: *const CastDevice, src: []const u8, title: []const u8, start_secs: f64, out: *Media) ?[]const u8 {
+fn resolveMedia(dev: *const CastDevice, src: []const u8, title: []const u8, start_secs: f64, out: *Media, convert: bool, seq: u64) ?[]const u8 {
     const source = pure.classifySource(src);
     switch (source.kind) {
         .refused => return source.text,
@@ -377,22 +403,33 @@ fn resolveMedia(dev: *const CastDevice, src: []const u8, title: []const u8, star
         },
         .local_file => {},
     }
+    var exported: [2048]u8 = undefined;
+    var temp_len: usize = 0;
+    if (ios and convert) {
+        temp_len = opal_ios_export_mp4(source.text.ptr, source.text.len, &exported, exported.len, seq);
+        if (temp_len == 0) return "Conversion unavailable. Try direct casting or let the phone cool.";
+    }
+    const local = if (temp_len > 0) exported[0..temp_len] else source.text;
     const session = @import("stream_session.zig");
     const sp = @import("stream_pure.zig");
     const start_whole: u32 = if (std.math.isFinite(start_secs) and start_secs > 0) @intFromFloat(@min(start_secs, sp.MAX_POSITION)) else 0;
     var created: session.Created = .{};
     session.create(.{
-        .abs_path = source.text,
+        .abs_path = local,
+        .temporary_export = temp_len > 0,
         .title = title,
         .caps = sp.parseCaps(pure.chromecast_caps),
         .start_secs = start_whole,
         // A TV's own decoder handles far more than a Chromecast: hand it the file.
-        .force_direct = dev.protocol == .dlna,
-    }, &created) catch |e| return switch (e) {
-        error.NotFound => "The file to cast no longer exists",
-        error.NoFfmpeg => "Casting this file needs ffmpeg",
-        error.Busy => "Too many streams are running; stop one and retry",
-        else => "Could not prepare the file for casting",
+        .force_direct = ios or dev.protocol == .dlna,
+    }, &created) catch |e| {
+        if (temp_len > 0) io_g.deleteFileAbsolute(local) catch {};
+        return switch (e) {
+            error.NotFound => "The file to cast no longer exists",
+            error.NoFfmpeg => "Casting this file needs ffmpeg",
+            error.Busy => "Too many streams are running; stop one and retry",
+            else => "Could not prepare the file for casting",
+        };
     };
     const port = @import("cast_serve.zig").ensure();
     var host_buf: [46]u8 = undefined;
@@ -407,10 +444,15 @@ fn resolveMedia(dev: *const CastDevice, src: []const u8, title: []const u8, star
     };
     out.url_len = u.len;
     out.hls = created.mode != .direct;
-    out.content_type = if (out.hls) "application/x-mpegURL" else pure.contentTypeFor(source.text);
+    out.content_type = if (out.hls) "application/x-mpegURL" else pure.contentTypeFor(local);
     // An HLS session already starts at the offset; direct play seeks there.
     out.start_secs = if (out.hls) 0 else start_secs;
     mutex.lock();
+    if (conversionCancelled(seq)) {
+        mutex.unlock();
+        _ = session.stop(created.sid[0..]);
+        return "Cast cancelled";
+    }
     @memcpy(active_sid[0..created.sid.len], created.sid[0..]);
     active_sid_len = created.sid.len;
     mutex.unlock();
@@ -423,7 +465,7 @@ fn stillActive(d: *const CastDevice) bool {
     return if (active) |*a| a.sameTarget(d) else false;
 }
 
-fn nativeWorker(d: CastDevice, u: []const u8, title: []const u8, start_secs: f64) void {
+fn nativeWorker(d: CastDevice, u: []const u8, title: []const u8, start_secs: f64, serial: ?u64, convert: bool, seq: u64) void {
     defer alloc.free(u);
     defer alloc.free(title);
     const media = alloc.create(Media) catch {
@@ -432,13 +474,15 @@ fn nativeWorker(d: CastDevice, u: []const u8, title: []const u8, start_secs: f64
     };
     defer alloc.destroy(media);
     media.* = .{};
-    if (resolveMedia(&d, u, title, start_secs, media)) |why| {
+    if (resolveMedia(&d, u, title, start_secs, media, convert, seq)) |why| {
+        if (conversionCancelled(seq)) return;
         const r = net.Result{ .err = why };
         applyResult(&r);
         is_casting.store(false, .release);
         state.showToast(why);
         return;
     }
+    if (conversionCancelled(seq)) return;
     state.showToast(if (d.protocol == .dlna) "Casting to the TV…" else "Casting…");
     const r = switch (d.protocol) {
         .chromecast => net.chromecast(d.ipSlice(), d.port, .{ .load = .{
@@ -451,8 +495,9 @@ fn nativeWorker(d: CastDevice, u: []const u8, title: []const u8, start_secs: f64
         .dlna => net.dlnaRun(d.controlSlice(), .{ .load = .{ .url = media.text(), .title = title, .mime = media.content_type, .start_secs = media.start_secs } }),
         .airplay => unreachable,
     };
-    if (!stillActive(&d)) return; // superseded or stopped meanwhile
+    if (conversionCancelled(seq) or !stillActive(&d)) return; // superseded or stopped meanwhile
     applyResult(&r);
+    if (ios and r.ok) @import("handoff.zig").pauseIfCurrent(serial);
     if (!r.ok) {
         is_casting.store(false, .release);
         state.showToast(r.err);
@@ -534,16 +579,18 @@ pub fn castActive(device_idx: usize) ?[]const u8 {
         return pure.msg_no_media;
     }
     const p = state.app.players.items[state.app.active_player_idx];
-    return castTo(
+    return startCast(
         device_idx,
         p.current_url[0..@min(p.current_url_len, p.current_url.len)],
         p.np_title[0..@min(p.np_title_len, p.np_title.len)],
         p.last_seen_pos,
+        p.load_serial,
     );
 }
 
 /// End the running AirPlay process, if any (SIGTERM; its worker reaps it).
 fn stopRunning() void {
+    _ = generation.fetchAdd(1, .acq_rel);
     mutex.lock();
     const id = active_child;
     active_child = null;
@@ -866,4 +913,22 @@ fn pairWorker(gen: u32, d: CastDevice) void {
     mutex.unlock();
     if (leftover) |f| io_g.closeFile(f);
     if (outcome) |o| state.showToast(if (o == .paired) "AirPlay paired" else pure.pairOutcomeMessage(o));
+}
+
+/// Do not perform a receiver round trip on the UI thread.
+var controlling = std.atomic.Value(bool).init(false);
+pub fn toggleRemotePlayback() void {
+    if (controlling.swap(true, .acq_rel)) return;
+    const thread = workers.spawnLegacy(struct {
+        fn run() void {
+            defer controlling.store(false, .release);
+            if (control(.toggle, null)) |err| state.showToast(err);
+            state.wakeUi();
+        }
+    }.run, .{}) catch {
+        controlling.store(false, .release);
+        state.showToast("Could not contact receiver");
+        return;
+    };
+    workers.release(thread);
 }

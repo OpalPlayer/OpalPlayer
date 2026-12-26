@@ -70,6 +70,90 @@ pub fn closeInlineEditor() void {
     inline_editor = null;
 }
 
+// A personal library should still be useful before a server is connected.
+// Reuse the Home rail so hidden titles, profile filtering and resume actions
+// stay in sync across both entry points.
+fn phoneLibrary(connected: bool, width: f32) void {
+    const i18n = @import("../core/i18n.zig");
+    const glyph = icons.tvg.lucide;
+    var heading = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
+    dvui.labelNoFmt(@src(), i18n.t(.nav_library), .{}, .{
+        .expand = .horizontal,
+        .gravity_y = 0.5,
+        .font = dvui.themeGet().font_heading.withWeight(.bold).withSize(24),
+        .color_text = .{ .color = theme.colors.text_primary },
+    });
+    if (connected) {
+        if (components.iconButtonTouch(@src(), glyph.search, "Browse all titles", 44, 20)) {
+            const search = @import("../services/search.zig");
+            search.clearShellSearch();
+            search.setSearchScope(.all);
+            state.navigateToTab(.Search);
+        }
+        if (!@import("../services/profiles.zig").runningIsKid() and components.iconButtonTouch(@src(), glyph.plus, "Manage sources", 44, 21)) state.app.router.navigate(.connect);
+    }
+    heading.deinit();
+
+    const links = [_]struct { route: @import("../core/router.zig").Route, label: []const u8, icon: []const u8, accent: dvui.Color }{
+        .{ .route = .watching, .label = i18n.t(.nav_watching), .icon = glyph.tv, .accent = theme.colors.accent },
+        .{ .route = .downloads, .label = i18n.t(.nav_downloads), .icon = glyph.download, .accent = .{ .r = 76, .g = 200, .b = 181 } },
+        .{ .route = .queue, .label = i18n.t(.nav_queue), .icon = glyph.@"list-video", .accent = .{ .r = 193, .g = 155, .b = 255 } },
+        .{ .route = .history, .label = i18n.t(.nav_history), .icon = glyph.history, .accent = .{ .r = 255, .g = 161, .b = 112 } },
+    };
+    const columns: usize = if (width >= 588) 4 else if (width >= 254) 2 else 1;
+    const w = @max(1, @floor(width / @as(f32, @floatFromInt(columns))) - 8);
+    for (0..links.len / columns) |y| {
+        var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .id_extra = y });
+        defer row.deinit();
+        for (links[y * columns ..][0..columns], 0..) |link, i| {
+            const tint = theme.colors.bg_surface.lerp(link.accent, 0.18);
+            var button: dvui.ButtonWidget = undefined;
+            button.init(@src(), .{}, .{
+                .id_extra = i,
+                .label = .{ .text = link.label },
+                .min_size_content = .{ .w = w, .h = 62 },
+                .max_size_content = dvui.Options.MaxSize.width(w),
+                .color_fill = .{ .color = tint },
+                .color_fill_hover = .{ .color = tint },
+                .color_fill_press = .{ .color = tint.lerp(link.accent, 0.20) },
+                .corners = dvui.CornerRect.all(16),
+                .padding = .{},
+                .margin = dvui.Rect.all(4),
+                .border = .{},
+            });
+            button.processEvents();
+            button.drawBackground();
+            var body = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .both, .padding = dvui.Rect.all(10) });
+            dvui.icon(@src(), link.label, link.icon, .{}, .{
+                .color_text = .{ .color = link.accent },
+                .min_size_content = .{ .w = 20, .h = 20 },
+                .padding = .{},
+                .gravity_y = 0.5,
+            });
+            const font = theme.mediaTitleFont(link.label, dvui.themeGet().font_body.withSize(13).withWeight(.bold));
+            var buf: [256]u8 = undefined;
+            dvui.labelNoFmt(@src(), components.twoLineTitle(link.label, font, @max(1, w - 50), &buf), .{}, .{
+                .font = font,
+                .color_text = .{ .color = theme.colors.text_primary },
+                .padding = .{ .x = 8 },
+                .gravity_y = 0.5,
+            });
+            body.deinit();
+            if (button.clicked()) state.app.router.navigate(link.route);
+            button.deinit();
+        }
+    }
+    if (state.app.init_history_loaded) {
+        const card_width = @import("home_pure.zig").phonePosterWidth(width, @import("media_card.zig").pure.MARGIN);
+        _ = @import("home.zig").renderLibraryContinueRail(card_width);
+    }
+    dvui.labelNoFmt(@src(), if (connected) "Connected libraries" else "Connect a library", .{}, .{
+        .font = dvui.themeGet().font_heading.withSize(17),
+        .color_text = .{ .color = theme.colors.text_primary },
+        .padding = .{ .x = 4, .y = 12, .h = 10 },
+    });
+}
+
 fn renderProviders(editor: *?Provider, mode: enum { manage, setup, library }) void {
     if (editor.*) |provider| {
         var bar = @import("browse_filters.zig").begin(@src());
@@ -91,11 +175,14 @@ fn renderProviders(editor: *?Provider, mode: enum { manage, setup, library }) vo
         }
         return;
     }
-    var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both });
+    const phone = @import("media_card.zig").phone();
+    var scroll = dvui.scrollArea(@src(), .{ .vertical_bar = if (phone) .auto_overlay else .auto }, .{ .expand = .both, .background = !phone });
     defer scroll.deinit();
     var content = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .padding = dvui.Rect.all(12) });
     defer content.deinit();
-    if (mode == .library) {
+    if (phone and state.app.router.current == .library and mode != .manage) {
+        phoneLibrary(mode == .library, content.data().contentRect().w);
+    } else if (mode == .library) {
         surfaces.heading(@src(), "Library", "Your connected sources");
         var bar = @import("browse_filters.zig").begin(@src());
         defer bar.deinit();
@@ -116,9 +203,9 @@ fn renderProviders(editor: *?Provider, mode: enum { manage, setup, library }) vo
         var count_buf: [40]u8 = undefined;
         surfaces.heading(@src(), "Your connections", std.fmt.bufPrint(&count_buf, "{d} of {d} configured", .{ active, providers.len }) catch "Libraries");
     }
-    var cards = dvui.flexbox(@src(), .{ .justify_content = .start }, .{ .expand = .horizontal });
-    defer cards.deinit();
-    const available = @max(270, cards.data().contentRect().w);
+    const cards: ?*dvui.FlexBoxWidget = if (phone) null else dvui.flexbox(@src(), .{ .justify_content = .start }, .{ .expand = .horizontal });
+    defer if (cards) |grid| grid.deinit();
+    const available = if (cards) |grid| @max(270, grid.data().contentRect().w) else 0;
     const columns = @max(1, @min(3, @floor(available / 310)));
     const card_width = @max(220, available / columns - 46);
 
@@ -134,6 +221,19 @@ fn renderProviders(editor: *?Provider, mode: enum { manage, setup, library }) vo
             .reading, .wallpapers, .jackett => theme.colors.accent,
             .music => .{ .r = 208, .g = 134, .b = 178, .a = 255 },
         };
+        if (phone) {
+            const browse = connected or mode == .library;
+            const glyph = if (provider.brand) |brand| brands.icon(brand) else provider.icon;
+            switch (providerRow(i, provider.name, glyph, tint, browse, connected and mode != .library)) {
+                .none => {},
+                .edit => editor.* = provider.id,
+                .browse => {
+                    if (provider.id == .music) _ = music.selectSource(music.SRC_SUBSONIC);
+                    state.navigateToTab(provider.tab);
+                },
+            }
+            continue;
+        }
         var card = dvui.box(@src(), .{ .dir = .vertical }, .{
             .id_extra = i,
             .min_size_content = .{ .w = card_width, .h = 184 },
@@ -200,6 +300,10 @@ fn renderProviders(editor: *?Provider, mode: enum { manage, setup, library }) vo
         card.deinit();
     }
     if (mode != .manage) return;
+    if (phone) {
+        if (providerRow(99, "Open Library", icons.tvg.lucide.layers, theme.colors.accent, true, false) == .browse) state.app.router.navigate(.library);
+        return;
+    }
     var together = dvui.box(@src(), .{ .dir = .vertical }, .{
         .id_extra = 99,
         .min_size_content = .{ .w = card_width, .h = 184 },
@@ -219,6 +323,63 @@ fn renderProviders(editor: *?Provider, mode: enum { manage, setup, library }) vo
     fill.deinit();
     if (components.actionButton(@src(), "Open Library", .primary, 99)) state.app.router.navigate(.library);
     together.deinit();
+}
+
+/// On phones a provider has one primary action across the whole row. A
+/// configured source in Manage also has its own independent edit target.
+fn providerRow(id: usize, name: []const u8, glyph: []const u8, tint: dvui.Color, browse: bool, editable: bool) enum { none, edit, browse } {
+    const cc = @import("color_compat.zig");
+    var row = dvui.box(@src(), .{ .dir = .horizontal }, .{
+        .id_extra = id,
+        .expand = .horizontal,
+        .background = true,
+        .color_fill = cc.wrap(theme.colors.bg_surface.lerp(tint, 0.055)),
+        .corners = dvui.CornerRect.all(14),
+        .margin = .{ .h = theme.spacing.sm },
+        .padding = dvui.Rect.all(theme.spacing.xs),
+    });
+    defer row.deinit();
+    var button: dvui.ButtonWidget = undefined;
+    button.init(@src(), .{}, .{
+        .label = .{ .text = name },
+        .expand = .horizontal,
+        .min_size_content = .{ .h = 44 },
+        .color_fill = cc.wrap(theme.transparent),
+        .color_fill_hover = cc.wrap(theme.transparent),
+        .color_fill_press = cc.wrap(theme.colors.bg_pressed),
+        .border = dvui.Rect.all(0),
+        .margin = dvui.Rect.all(0),
+        .padding = .{ .x = theme.spacing.sm, .w = theme.spacing.sm },
+        .corners = theme.dims.rad_sm,
+    });
+    button.processEvents();
+    button.drawBackground();
+    var body = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .both });
+    dvui.icon(@src(), name, glyph, .{}, .{
+        .color_text = cc.wrap(tint),
+        .min_size_content = .{ .w = 24, .h = 24 },
+        .max_size_content = .{ .w = 24, .h = 24 },
+        .gravity_y = 0.5,
+    });
+    dvui.labelNoFmt(@src(), name, .{}, .{
+        .expand = .horizontal,
+        .color_text = cc.wrap(theme.colors.text_primary),
+        .gravity_y = 0.5,
+        .margin = .{ .x = theme.spacing.md },
+    });
+    dvui.icon(@src(), if (browse) "Browse" else "Connect", if (browse) icons.tvg.lucide.@"chevron-right" else icons.tvg.lucide.plus, .{}, .{
+        .color_text = cc.wrap(if (browse) theme.colors.text_secondary else theme.colors.accent),
+        .min_size_content = theme.iconSize(.sm),
+        .max_size_content = dvui.Options.MaxSize.size(theme.iconSize(.sm)),
+        .gravity_y = 0.5,
+    });
+    body.deinit();
+    button.drawFocus();
+    const clicked = button.clicked();
+    button.deinit();
+    if (editable and components.iconButtonTouch(@src(), icons.tvg.lucide.pencil, "Edit connection", 44, 18)) return .edit;
+    if (!clicked) return .none;
+    return if (browse) .browse else .edit;
 }
 
 fn isConnected(provider: Provider) bool {

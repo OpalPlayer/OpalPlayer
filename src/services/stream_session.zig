@@ -50,6 +50,7 @@ const ENCODE_TIMEOUT_MS: i64 = 8 * 3600 * 1000;
 const CHUNK = 256 * 1024;
 
 const Slot = struct {
+    temporary_export: bool = false,
     // Guarded by `mutex`; immutable between create() and free while `used`.
     lifetime: pure.SlotLifetime = .{}, // guarded by mutex
     id: [pure.SID_LEN]u8 = undefined,
@@ -133,9 +134,9 @@ fn probeWindowsEncoder(ffmpeg: []const u8, listing: []const u8) pure.Encoder {
         if (!pure.encoderListed(listing, enc)) continue;
         var diagnostics: [2048]u8 = undefined;
         const result = bounded.run(&.{
-            ffmpeg, "-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=s=320x240:r=25",
-            "-frames:v", "1", "-vf", "format=nv12", "-c:v", pure.encoderName(enc),
-            "-b:v", "1000k", "-f", "null", "-",
+            ffmpeg,      "-nostdin", "-v",  "error",       "-f",   "lavfi",               "-i",   "color=s=320x240:r=25",
+            "-frames:v", "1",        "-vf", "format=nv12", "-c:v", pure.encoderName(enc), "-b:v", "1000k",
+            "-f",        "null",     "-",
         }, &diagnostics, .{ .timeout_ms = 2500 });
         if (result.ok()) return enc;
     }
@@ -198,6 +199,7 @@ pub const Created = struct {
 };
 
 pub const CreateOptions = struct {
+    temporary_export: bool = false,
     abs_path: []const u8,
     title: []const u8,
     quality: pure.Quality = .original,
@@ -218,6 +220,7 @@ fn reapLocked(now_ms: i64) void {
         const idle = pure.idleExpired(s.last_ms.load(.acquire), now_ms, IDLE_MS);
         if (idle) s.stop.store(true, .release);
         if ((idle or s.stop.load(.acquire)) and !s.running.load(.acquire) and !s.progress_dirty and s.lifetime.retire()) {
+            if (s.temporary_export) io_g.deleteFileAbsolute(s.path[0..s.path_len]) catch {};
             if (s.dir_len > 0) io_g.cwdDeleteTree(s.dirPath()) catch {};
             s.lifetime.used = false;
         }
@@ -232,7 +235,7 @@ pub fn create(opts: CreateOptions, out: *Created) CreateError!void {
     }
     var plan: pure.Plan = .{ .mode = .direct, .has_video = true, .has_audio = true, .copy_video = true, .copy_audio = true };
     var duration: f64 = 0;
-    if (!opts.force_direct) {
+    if (!opts.force_direct and @import("builtin").os.tag != .ios) {
         if (!@import("remote_stream.zig").haveFfmpeg()) return error.NoFfmpeg;
         const p = probe(opts.abs_path) orelse return error.ProbeFailed;
         plan = pure.decide(p, opts.caps, opts.quality);
@@ -263,6 +266,7 @@ pub fn create(opts: CreateOptions, out: *Created) CreateError!void {
             _ = pure.sessionIdFromBytes(id_bytes, &s.id);
             @memcpy(s.path[0..opts.abs_path.len], opts.abs_path);
             s.path_len = opts.abs_path.len;
+            s.temporary_export = opts.temporary_export;
             const tn = @min(opts.title.len, s.title.len);
             @memcpy(s.title[0..tn], opts.title[0..tn]);
             s.title_len = tn;
@@ -332,7 +336,7 @@ fn encodeWorker(slot: *Slot, enc: pure.Encoder) void {
     // after a successful probe. Never replace a playlist a client already saw.
     if (enc != .libx264 and slot.plan.has_video and !slot.plan.copy_video) {
         var path_buf: [2048]u8 = undefined;
-        const playlist = std.fmt.bufPrint(&path_buf, "{s}/{s}", .{slot.dirPath(), pure.PLAYLIST}) catch "";
+        const playlist = std.fmt.bufPrint(&path_buf, "{s}/{s}", .{ slot.dirPath(), pure.PLAYLIST }) catch "";
         if (playlist.len > 0 and !deviceExists(playlist)) {
             logs.pushLog("warn", "stream", "Hardware encoding failed before startup. Trying software encoding.", false);
             if (runEncode(slot, .libx264) or slot.stop.load(.acquire) or workers.isQuitting()) return;

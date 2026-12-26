@@ -433,3 +433,18 @@ test "lutyuv chroma neutral is 128, not 120 (limited-range maxval is 240)" {
     try std.testing.expect(std.mem.indexOf(u8, spec, "(maxval+1)/2") == null);
     try std.testing.expect(std.mem.indexOf(u8, spec, "pow(2,ceil(log(maxval)/log(2))-1)") != null);
 }
+
+/// Four signed bytes in shader order. A neutral grade needs no GPU pass.
+pub fn packGrade(v: PictureValues) u32 {
+    var result: u32 = 0;
+    inline for (.{ v.brightness, v.contrast, v.saturation, v.gamma }, 0..) |value, i| {
+        const byte: u8 = @bitCast(@as(i8, @intCast(clampVideoFilter(value))));
+        result |= @as(u32, byte) << (8 * i);
+    }
+    return result;
+}
+
+test "Metal grade is neutral at zero and preserves signed controls" {
+    try std.testing.expectEqual(@as(u32, 0), packGrade(.{}));
+    try std.testing.expectEqual(@as(u32, 0x9c64ff01), packGrade(.{ .brightness = 1, .contrast = -1, .saturation = 102, .gamma = -105 }));
+}

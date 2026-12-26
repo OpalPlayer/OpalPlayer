@@ -253,6 +253,13 @@ fn loadFromDb() void {
                 item.thumb_url_len = thlen;
             }
         }
+        // iOS has no child process for yt-dlp. Derive artwork only for
+        // verified YouTube links and leave saved metadata untouched.
+        if (@import("builtin").os.tag == .ios and item.thumb_url_len == 0) {
+            if (@import("youtube_player_pure.zig").videoId(item.url[0..item.url_len])) |id| {
+                if (@import("youtube_innertube_pure.zig").thumbUrl(id, &item.thumb_url)) |url| item.thumb_url_len = url.len;
+            }
+        }
         item.position = c.sqlite.sqlite3_column_int64(stmt, 8);
 
         // A DB reload changes metadata/order, not thumbnail ownership. Transfer
@@ -568,6 +575,103 @@ pub fn setRenderFixtureForTest(items: ?[]const QueueItem) void {
 
 var show_collections = false;
 
+const phoneCards = @import("../ui/media_card.zig");
+
+fn phoneQueue() bool {
+    return @import("builtin").os.tag == .ios and phoneCards.phone();
+}
+
+fn menuAction(src: std.builtin.SourceLocation, label: []const u8, danger: bool) bool {
+    return dvui.menuItemLabel(src, label, .{}, .{
+        .expand = .horizontal,
+        .min_size_content = .{ .w = 148, .h = 24 },
+        .padding = dvui.Rect.all(10),
+        .color_text = .{ .color = if (danger) theme.colors.danger else theme.colors.text_primary },
+    }) != null;
+}
+
+fn phoneHeader() void {
+    const glyph = icons.tvg.lucide;
+    var bar = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .padding = .{ .x = 8, .y = 4, .h = 6 } });
+    defer bar.deinit();
+    const narrow = bar.data().contentRect().w < 340;
+    dvui.labelNoFmt(@src(), @import("../core/i18n.zig").t(.nav_queue), .{}, .{
+        .font = dvui.themeGet().font_heading.withSize(if (narrow) 18 else 21).withWeight(.bold),
+        .color_text = .{ .color = theme.colors.text_primary },
+        .gravity_y = 0.5,
+        .expand = .horizontal,
+        .max_size_content = dvui.Options.MaxSize.width(@max(1, bar.data().contentRect().w - @as(f32, if (narrow) 150 else 236))),
+    });
+    if (queue_count > 0) {
+        if (!narrow) {
+            if (phoneCards.iconAction(@src(), glyph.@"skip-back", "Previous", 92003, false)) _ = apply(.previous, null);
+            if (phoneCards.iconAction(@src(), glyph.@"skip-forward", "Next", 92004, false)) _ = apply(.next, null);
+        }
+        if (phoneCards.iconAction(@src(), glyph.shuffle, "Shuffle", 92001, state.app.playlist_shuffle)) _ = apply(.@"toggle-shuffle", null);
+        if (phoneCards.iconAction(@src(), glyph.repeat, "Repeat", 92002, state.app.playlist_repeat != .off)) {
+            _ = apply(.@"cycle-repeat", null);
+            state.showToast(switch (state.app.playlist_repeat) {
+                .off => "Repeat off",
+                .one => "Repeat one",
+                .all => "Repeat all",
+            });
+        }
+    }
+    const more = phoneCards.moreMenu(92005);
+    defer more.deinit();
+    if (more.anchor) |anchor| {
+        var popup = dvui.floatingMenu(@src(), .{ .from = anchor }, .{});
+        defer popup.deinit();
+        var choices = dvui.menu(@src(), .vertical, .{ .background = true, .color_fill = .{ .color = theme.colors.bg_elevated }, .padding = dvui.Rect.all(4) });
+        defer choices.deinit();
+        if (menuAction(@src(), if (show_collections) "Hide collections" else "Saved collections", false)) {
+            show_collections = !show_collections;
+            popup.close();
+        }
+        if (queue_count == 0) return;
+        if (narrow and menuAction(@src(), "Previous", false)) {
+            _ = apply(.previous, null);
+            popup.close();
+        }
+        if (narrow and menuAction(@src(), "Next", false)) {
+            _ = apply(.next, null);
+            popup.close();
+        }
+        if (menuAction(@src(), "Clear played", false)) {
+            clearPlayed();
+            popup.close();
+        }
+        if (components.confirmDangerButton(@src(), "Clear queue", 92008)) {
+            clearAll();
+            popup.close();
+        }
+    }
+}
+
+fn phoneRowActions(item: *QueueItem, idx: usize) void {
+    if (phoneCards.iconAction(@src(), icons.tvg.lucide.play, "Play", idx + 810, true)) playQueueItem(item);
+    const more = phoneCards.moreMenu(idx + 820);
+    defer more.deinit();
+    if (more.anchor) |anchor| {
+        var popup = dvui.floatingMenu(@src(), .{ .from = anchor }, .{});
+        defer popup.deinit();
+        var choices = dvui.menu(@src(), .vertical, .{ .background = true, .color_fill = .{ .color = theme.colors.bg_elevated }, .padding = dvui.Rect.all(4) });
+        defer choices.deinit();
+        if (idx > 0 and menuAction(@src(), "Move up", false)) {
+            moveQueueItem(idx, -1);
+            popup.close();
+        }
+        if (idx + 1 < queue_count and menuAction(@src(), "Move down", false)) {
+            moveQueueItem(idx, 1);
+            popup.close();
+        }
+        if (menuAction(@src(), "Remove from queue", true)) {
+            removeFromQueue(item.id);
+            popup.close();
+        }
+    }
+}
+
 pub fn renderContent() void {
     if (!isReady() and !(@import("builtin").is_test and fixture_for_test)) {
         _ = dvui.label(@src(), "Loading queue…", .{}, .{
@@ -579,7 +683,8 @@ pub fn renderContent() void {
     }
 
     // Auto-trigger thumb backfill on first render
-    if (!thumb_backfill_done.load(.acquire) and !thumb_backfill_active.load(.acquire) and queue_count > 0) {
+    const external_thumbs = @import("builtin").os.tag != .ios;
+    if (external_thumbs and !thumb_backfill_done.load(.acquire) and !thumb_backfill_active.load(.acquire) and queue_count > 0) {
         thumb_backfill_done.store(true, .release);
         // Check if any items need thumbs
         for (queue_items[0..queue_count]) |*item| {
@@ -594,7 +699,10 @@ pub fn renderContent() void {
     defer content.deinit();
 
     // ── Header row ──
-    {
+    const phone = phoneQueue();
+    if (phone) {
+        phoneHeader();
+    } else {
         var hdr = page_controls.begin(@src());
         defer hdr.deinit();
 
@@ -610,7 +718,7 @@ pub fn renderContent() void {
         if (page_controls.item(@src(), .{ .id = 92004, .label = "Next", .icon = icons.tvg.lucide.@"skip-forward" })) _ = apply(.next, null);
         const fetching = thumb_backfill_active.load(.acquire);
         if (queue_count > 0 or fetching) page_controls.divider(@src(), 92005);
-        if ((queue_count > 0 or fetching) and page_controls.item(@src(), .{ .id = 92006, .label = if (fetching) "Stop fetching thumbnails" else "Fetch thumbnails", .icon = icons.tvg.lucide.image, .active = fetching })) {
+        if (external_thumbs and (queue_count > 0 or fetching) and page_controls.item(@src(), .{ .id = 92006, .label = if (fetching) "Stop fetching thumbnails" else "Fetch thumbnails", .icon = icons.tvg.lucide.image, .active = fetching })) {
             if (thumb_backfill_active.load(.acquire)) {
                 thumb_backfill_cancel.store(true, .release);
             } else {
@@ -621,13 +729,14 @@ pub fn renderContent() void {
         if (queue_count > 0 and page_controls.item(@src(), .{ .id = 92007, .label = "Clear played", .icon = icons.tvg.lucide.@"list-checks" })) clearPlayed();
         if (queue_count > 0 and components.confirmDangerButton(@src(), "Clear queue", 92008)) clearAll();
         var count_buf: [32]u8 = undefined;
-        dvui.labelNoFmt(@src(), std.fmt.bufPrint(&count_buf, "{d} queued", .{queue_count}) catch "", .{}, .{ .color_text = .{ .color = theme.colors.text_tertiary }, .gravity_y = 0.5 });
+        if (!@import("../ui/media_card.zig").phone()) dvui.labelNoFmt(@src(), std.fmt.bufPrint(&count_buf, "{d} queued", .{queue_count}) catch "", .{}, .{ .color_text = .{ .color = theme.colors.text_tertiary }, .gravity_y = 0.5 });
     }
 
     if (show_collections) renderCollections();
 
     // ── Now Playing from mpv ──
-    renderNowPlaying();
+    // iPhone already has the persistent Now Playing dock.
+    if (!phone) renderNowPlaying();
 
     // ── Persisted Queue Items ──
     if (queue_count == 0) {
@@ -636,7 +745,7 @@ pub fn renderContent() void {
         return;
     }
 
-    var scroll = dvui.scrollArea(@src(), .{ .scroll_info = &queue_scroll }, .{ .expand = .both, .background = true, .color_fill = .{ .color = theme.colors.bg_surface } });
+    var scroll = dvui.scrollArea(@src(), .{ .scroll_info = &queue_scroll, .vertical_bar = if (phone) .auto_overlay else .auto }, .{ .expand = .both, .background = !phone, .color_fill = .{ .color = theme.colors.bg_surface } });
     defer scroll.deinit();
 
     var tab_pressed = false;
@@ -681,7 +790,6 @@ fn renderCollections() void {
     defer panel.deinit();
 
     var create = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
-    defer create.deinit();
     var input = dvui.textEntry(@src(), .{
         .text = .{ .buffer = &collection_name_buf },
         .placeholder = "Collection name",
@@ -706,6 +814,8 @@ fn renderCollections() void {
             state.showToast("Collection saved");
         } else state.showToast("Enter a collection name");
     }
+
+    create.deinit();
 
     for (rows[0..count], 0..) |*row, index| {
         var line = dvui.box(@src(), .{ .dir = .horizontal }, .{
@@ -801,17 +911,19 @@ fn renderQueueCard(item: *QueueItem, idx: usize) void {
     // whereas the enclosing scroll area does (dvui returns 0 on the very first
     // frame, which titleCapW handles with its fallback).
     const row_w = dvui.parentGet().data().contentRect().w;
-    const acts_w = layout.actionsW(dvui.themeGet().font_body.textHeight(), CARD_ACTION_COUNT);
+    const phone = phoneQueue();
+    const acts_w = if (phone) @as(f32, 96) else layout.actionsW(dvui.themeGet().font_body.textHeight(), CARD_ACTION_COUNT);
     const leading_w: f32 = if (item.thumb_url_len > 0) CARD_THUMB_W else CARD_GLYPH_W;
 
     var card = dvui.box(@src(), .{ .dir = .horizontal }, .{
         .id_extra = idx,
         .expand = .horizontal,
         .background = true,
-        .color_fill = .{ .color = if (item.played) theme.colors.bg_app else theme.colors.bg_surface },
+        .color_fill = .{ .color = if (item.played and !phone) theme.colors.bg_app else theme.colors.bg_surface },
         .color_border = .{ .color = theme.colors.border_subtle },
-        .border = dvui.Rect.all(1),
-        .corners = dvui.CornerRect.all(8),
+        .border = dvui.Rect.all(if (phone) 0 else 1),
+        .corners = dvui.CornerRect.all(if (phone) 14 else 8),
+        .margin = if (phone) .{ .h = 8, .x = 4, .w = 4 } else .{},
         .padding = .{ .x = 6, .y = 6, .w = 6, .h = 6 },
     });
     defer {
@@ -896,7 +1008,7 @@ fn renderQueueCard(item: *QueueItem, idx: usize) void {
     // contained wide text nor scaled with the font) and could slice a multi-byte
     // UTF-8 codepoint in half, rendering a replacement glyph.
     {
-        const title_w = layout.titleCapW(row_w, leading_w, acts_w, CARD_CHROME_W);
+        const title_w = layout.titleCapW(row_w, if (phone and item.thumb_url_len == 0) 38 else leading_w, acts_w, if (phone) 28 else CARD_CHROME_W);
         var info = dvui.box(@src(), .{ .dir = .vertical }, .{
             .id_extra = idx + 700,
             .expand = .horizontal,
@@ -904,19 +1016,40 @@ fn renderQueueCard(item: *QueueItem, idx: usize) void {
         });
         defer info.deinit();
 
-        _ = dvui.labelNoFmt(@src(), title, .{}, .{
-            .id_extra = idx + 710,
-            .color_text = .{ .color = if (item.played) theme.colors.text_secondary else theme.colors.text_primary },
-            .max_size_content = .{ .w = title_w, .h = std.math.floatMax(f32) },
-        });
+        if (phone) {
+            const display = if (item.title_len == 0) "Untitled media" else title;
+            const font = theme.mediaTitleFont(display, dvui.themeGet().font_body.withWeight(.bold).withSize(14));
+            var buf: [1024]u8 = undefined;
+            dvui.labelNoFmt(@src(), components.twoLineTitle(display, font, title_w, &buf), .{}, .{
+                .id_extra = idx + 710,
+                .font = font,
+                .padding = .{},
+                .color_text = .{ .color = if (item.played) theme.colors.text_secondary else theme.colors.text_primary },
+                .max_size_content = dvui.Options.MaxSize.width(title_w),
+            });
+            dvui.labelNoFmt(@src(), if (item.played) "Played" else if (std.mem.eql(u8, source, "youtube")) "YouTube" else source, .{}, .{
+                .id_extra = idx + 720,
+                .font = dvui.themeGet().font_body.withSize(12),
+                .padding = .{ .y = 2 },
+                .color_text = .{ .color = theme.colors.text_secondary },
+                .max_size_content = dvui.Options.MaxSize.width(title_w),
+            });
+        } else {
+            _ = dvui.labelNoFmt(@src(), title, .{}, .{
+                .id_extra = idx + 710,
+                .color_text = .{ .color = if (item.played) theme.colors.text_secondary else theme.colors.text_primary },
+                .max_size_content = .{ .w = title_w, .h = std.math.floatMax(f32) },
+            });
 
-        _ = dvui.label(@src(), "{s}", .{source}, .{
-            .id_extra = idx + 720,
-            .color_text = .{ .color = theme.colors.text_tertiary },
-            .font = dvui.themeGet().font_body.withSize(theme.font_size.small),
-            .max_size_content = .{ .w = title_w, .h = std.math.floatMax(f32) },
-        });
+            _ = dvui.label(@src(), "{s}", .{source}, .{
+                .id_extra = idx + 720,
+                .color_text = .{ .color = theme.colors.text_tertiary },
+                .font = dvui.themeGet().font_body.withSize(theme.font_size.small),
+                .max_size_content = .{ .w = title_w, .h = std.math.floatMax(f32) },
+            });
+        }
     }
+    if (phone) return phoneRowActions(item, idx);
 
     // Action buttons. The reservation is derived from the live font height (see
     // queue_layout_pure.actionsW) rather than the old hardcoded 78px, which was

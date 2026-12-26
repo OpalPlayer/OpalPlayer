@@ -133,6 +133,11 @@ pub fn setRenderFixtureForTest(items: ?[]const tp.Row, http: []const httpdl.engi
     row_heights = @splat(0);
 }
 
+const phone_cards = @import("../ui/media_card.zig");
+fn phoneDownloads() bool {
+    return @import("builtin").os.tag == .ios and phone_cards.phone();
+}
+
 pub fn renderTransfersContent(render_wanted: *const fn () void) void {
     // Always runs (even while drilled into a subfolder) — torrent_poll is
     // side-effecting: it drives the streaming deadline window, so it must keep
@@ -143,9 +148,9 @@ pub fn renderTransfersContent(render_wanted: *const fn () void) void {
 
     renderControlBar();
 
-    var scroll = dvui.scrollArea(@src(), .{ .scroll_info = &transfers_scroll }, .{
+    var scroll = dvui.scrollArea(@src(), .{ .scroll_info = &transfers_scroll, .vertical_bar = if (phoneDownloads()) .auto_overlay else .auto }, .{
         .expand = .both,
-        .background = true,
+        .background = !phoneDownloads(),
         .color_fill = .{ .color = theme.colors.bg_surface },
     });
     defer scroll.deinit();
@@ -236,7 +241,7 @@ fn buildSnapshot() void {
         // "Fetching Metadata..." placeholder pre-metadata, and that string is
         // identical across unrelated magnets (and can even have been written to
         // history by an early remove). Never let it become a merge key.
-        if (!std.mem.startsWith(u8, name, "Fetching Metadata")) {
+        if (!tp.placeholder(name)) {
             var nb: [tp.NORM_LEN]u8 = undefined;
             tp.setNorm(&r, nb[0..tp.normalizeName(name, &nb)]);
         }
@@ -366,54 +371,116 @@ fn toggleExpanded(r: *const tp.Row) void {
 // CONTROL BAR — filter chips + download speed limit, one row
 // ══════════════════════════════════════════════════════════
 
-fn renderControlBar() void {
-    var row = page_controls.begin(@src());
-    defer row.deinit();
-
-    // ── Left: filter chips (hidden while drilled into a subfolder — the
-    // browse view has its own path bar and shows only that folder). ──
-    if (browse_subdir_len == 0) {
-        const chips = [_]page_controls.Item{
-            .{ .id = @intFromEnum(tp.Filter.all), .label = "All downloads", .icon = icons.tvg.lucide.@"layout-grid" },
-            .{ .id = @intFromEnum(tp.Filter.downloading), .label = "Downloading", .icon = icons.tvg.lucide.download },
-            .{ .id = @intFromEnum(tp.Filter.seeding), .label = "Seeding", .icon = icons.tvg.lucide.upload },
-            .{ .id = @intFromEnum(tp.Filter.on_disk), .label = "On disk", .icon = icons.tvg.lucide.folder },
-            .{ .id = @intFromEnum(tp.Filter.history), .label = "History", .icon = icons.tvg.lucide.history },
-        };
-        if (row.menu(@src(), .{ .items = &chips, .selected = @intFromEnum(filter) })) |id| {
-            if (id != @intFromEnum(filter)) transfers_scroll.viewport.y = 0;
-            filter = @enumFromInt(id);
+fn pasteDownload() void {
+    const clip = std.mem.trim(u8, dvui.clipboardText(), " \t\r\n");
+    if (std.mem.startsWith(u8, clip, "http://") or std.mem.startsWith(u8, clip, "https://")) {
+        // Image-gallery / art / booru URLs go to gallery-dl (hundreds of
+        // sites the HTTP downloader / yt-dlp don't cover); everything
+        // else falls through to the existing HTTP download path.
+        if (gallerydl.enabled() and gdl_pure.shouldUseGalleryDl(clip)) {
+            _ = gallerydl.fetch(clip);
+        } else if (httpdl.startUrl(clip)) {
+            // HTTP rows are at the top and hidden in the other filters.
+            if (filter != .all and filter != .downloading) filter = .downloading;
+            transfers_scroll.viewport.y = 0;
+            state.showToast("Download started from clipboard URL");
+        } else {
+            state.showToastTyped("Couldn't start that download", .err);
         }
+    } else if (std.mem.startsWith(u8, clip, "magnet:")) {
+        search.loadTorrentToPlayer(clip);
+    } else {
+        state.showToastTyped("Clipboard isn't an http(s) URL", .warning);
     }
+}
 
-    // ── Paste-a-URL download: the HTTP downloader otherwise only has the
-    // remote API + browser interception as entry points. Reads the clipboard
-    // on click; accepts http(s) URLs (magnets go to the torrent path instead). ──
+fn phoneDownloadBar(chips: []const page_controls.Item, limits: []const i32, labels: []const []const u8) void {
+    var bar = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .padding = .{ .x = 10, .y = 4, .w = 4, .h = 4 } });
+    defer bar.deinit();
     if (browse_subdir_len == 0) {
-        if (components.iconButton(@src(), icons.tvg.lucide.@"clipboard-paste", "Paste download URL", false)) {
-            const clip = std.mem.trim(u8, dvui.clipboardText(), " \t\r\n");
-            if (std.mem.startsWith(u8, clip, "http://") or std.mem.startsWith(u8, clip, "https://")) {
-                // Image-gallery / art / booru URLs go to gallery-dl (hundreds of
-                // sites the HTTP downloader / yt-dlp don't cover); everything
-                // else falls through to the existing HTTP download path.
-                if (gallerydl.enabled() and gdl_pure.shouldUseGalleryDl(clip)) {
-                    _ = gallerydl.fetch(clip);
-                } else if (httpdl.startUrl(clip)) {
-                    // HTTP rows are at the top and hidden in the other filters.
-                    if (filter != .all and filter != .downloading) filter = .downloading;
+        var menu = dvui.menu(@src(), .horizontal, .{ .gravity_y = 0.5 });
+        defer menu.deinit();
+        var buf: [48]u8 = undefined;
+        const caption = std.fmt.bufPrint(&buf, "{s}  ▾", .{chips[@backingInt(filter)].label}) catch "Downloads";
+        if (dvui.menuItemLabel(@src(), caption, .{ .submenu = true }, .{
+            .background = true,
+            .color_fill = .{ .color = theme.colors.bg_surface },
+            .color_text = .{ .color = theme.colors.text_primary },
+            .corners = dvui.CornerRect.all(14),
+            .min_size_content = .{ .h = 24 },
+            .padding = dvui.Rect.all(10),
+            .font = dvui.themeGet().font_body.withSize(15).withWeight(.bold),
+        })) |anchor| {
+            var popup = dvui.floatingMenu(@src(), .{ .from = anchor }, .{});
+            defer popup.deinit();
+            var choices = dvui.menu(@src(), .vertical, .{ .background = true, .color_fill = .{ .color = theme.colors.bg_elevated }, .padding = dvui.Rect.all(4) });
+            defer choices.deinit();
+            for (chips) |chip| {
+                if (dvui.menuItemLabel(@src(), chip.label, .{}, .{
+                    .id_extra = chip.id,
+                    .expand = .horizontal,
+                    .min_size_content = .{ .w = 140, .h = 24 },
+                    .padding = dvui.Rect.all(10),
+                    .color_text = .{ .color = if (chip.id == @backingInt(filter)) theme.colors.accent else theme.colors.text_primary },
+                })) |_| {
+                    filter = @fromBackingInt(@intCast(chip.id));
                     transfers_scroll.viewport.y = 0;
-                    state.showToast("Download started from clipboard URL");
-                } else {
-                    state.showToastTyped("Couldn't start that download", .err);
+                    popup.close();
                 }
-            } else if (std.mem.startsWith(u8, clip, "magnet:")) {
-                search.loadTorrentToPlayer(clip);
-            } else {
-                state.showToastTyped("Clipboard isn't an http(s) URL", .warning);
             }
         }
     }
-
+    phone_cards.spacer();
+    if (browse_subdir_len == 0 and components.iconButtonTouch(@src(), icons.tvg.lucide.@"clipboard-paste", "Paste download URL", 44, 20)) pasteDownload();
+    const more = phone_cards.moreMenu(200);
+    defer more.deinit();
+    if (more.anchor) |anchor| {
+        var popup = dvui.floatingMenu(@src(), .{ .from = anchor }, .{});
+        defer popup.deinit();
+        var choices = dvui.menu(@src(), .vertical, .{ .background = true, .color_fill = .{ .color = theme.colors.bg_elevated }, .padding = dvui.Rect.all(4) });
+        defer choices.deinit();
+        if (dvui.menuItemLabel(@src(), "Show removed files", .{}, .{ .padding = dvui.Rect.all(12) })) |_| {
+            visibility.restoreAll();
+            rows_dirty.store(true, .release);
+            popup.close();
+        }
+        dvui.labelNoFmt(@src(), "Download speed", .{}, .{ .color_text = .{ .color = theme.colors.text_secondary }, .padding = dvui.Rect.all(10) });
+        for (limits, 0..) |lim, id| {
+            if (dvui.menuItemLabel(@src(), labels[id], .{}, .{
+                .id_extra = id,
+                .expand = .horizontal,
+                .min_size_content = .{ .w = 136, .h = 24 },
+                .padding = dvui.Rect.all(10),
+                .color_text = .{ .color = if (state.app.download_rate_limit == lim) theme.colors.accent else theme.colors.text_primary },
+            })) |_| {
+                state.app.download_rate_limit = lim;
+                c.mpv.torrent_set_download_limit(state.torrentSession(), lim);
+                state.markConfigDirty();
+                popup.close();
+            }
+        }
+    }
+}
+fn renderControlBar() void {
+    const chips = [_]page_controls.Item{
+        .{ .id = @backingInt(tp.Filter.all), .label = "All downloads", .icon = icons.tvg.lucide.@"layout-grid" },
+        .{ .id = @backingInt(tp.Filter.downloading), .label = "Downloading", .icon = icons.tvg.lucide.download },
+        .{ .id = @backingInt(tp.Filter.seeding), .label = "Seeding", .icon = icons.tvg.lucide.upload },
+        .{ .id = @backingInt(tp.Filter.on_disk), .label = "On disk", .icon = icons.tvg.lucide.folder },
+        .{ .id = @backingInt(tp.Filter.history), .label = "History", .icon = icons.tvg.lucide.history },
+    };
+    const limits = [_]i32{ 0, 1 * 1024 * 1024, 5 * 1024 * 1024, 20 * 1024 * 1024 };
+    const labels = [_][]const u8{ "Unlimited", "1MB/s", "5MB/s", "20MB/s" };
+    if (phoneDownloads()) return phoneDownloadBar(&chips, &limits, &labels);
+    var row = page_controls.begin(@src());
+    defer row.deinit();
+    if (browse_subdir_len == 0) {
+        if (row.menu(@src(), .{ .items = &chips, .selected = @backingInt(filter) })) |id| {
+            if (id != @backingInt(filter)) transfers_scroll.viewport.y = 0;
+            filter = @fromBackingInt(@intCast(id));
+        }
+        if (components.iconButton(@src(), icons.tvg.lucide.@"clipboard-paste", "Paste download URL", false)) pasteDownload();
+    }
     // Flexible spacer — pushes the speed limit to the right edge.
     {
         var spacer = dvui.box(@src(), .{}, .{ .expand = .horizontal });
@@ -451,8 +518,6 @@ fn renderControlBar() void {
 
     // Single source of truth: state.app.download_rate_limit, stored in BYTES/sec
     // (same unit as the settings + footer controls and the FFI call below).
-    const limits = [_]i32{ 0, 1 * 1024 * 1024, 5 * 1024 * 1024, 20 * 1024 * 1024 };
-    const labels = [_][]const u8{ "Unlimited", "1MB/s", "5MB/s", "20MB/s" };
     for (limits, 0..) |lim, k| {
         const active = state.app.download_rate_limit == lim;
         if (dvui.button(@src(), labels[k], .{}, .{
@@ -594,7 +659,9 @@ fn statusColor(s: tp.Status) dvui.Color {
 /// Draws one merged row. Returns true if it performed a removal (the caller
 /// must stop iterating: ids/indices are now stale).
 fn renderRow(r: *const tp.Row, i: usize, row_index: usize) bool {
-    const title_cap = tp.filenameWidth(dvui.parentGet().data().contentRect().w, 220);
+    const phone = phoneDownloads();
+    const wide_actions = r.hasTorrent() and r.has_metadata and !r.is_dir;
+    const title_cap = tp.filenameWidth(dvui.parentGet().data().contentRect().w, if (phone) (if (wide_actions) @as(f32, 212) else 166) else 220);
     const rid = rowId(r);
     const st = tp.statusFor(r);
     const name = r.nameSlice();
@@ -605,7 +672,7 @@ fn renderRow(r: *const tp.Row, i: usize, row_index: usize) bool {
         else => false,
     };
 
-    const row_bg = if (i % 2 == 0)
+    const row_bg = if (phone or i % 2 == 0)
         theme.colors.bg_surface
     else
         theme.colors.bg_elevated;
@@ -616,8 +683,9 @@ fn renderRow(r: *const tp.Row, i: usize, row_index: usize) bool {
         .background = true,
         .color_fill = .{ .color = row_bg },
         .padding = .{ .x = 10, .y = 7, .w = 10, .h = 7 },
-        .border = dvui.Rect.all(1),
-        .corners = dvui.CornerRect.all(8),
+        .border = dvui.Rect.all(if (phone) 0 else 1),
+        .margin = if (phone) .{ .x = 6, .w = 6, .h = 6 } else .{},
+        .corners = dvui.CornerRect.all(if (phone) 14 else 8),
         .color_border = .{ .color = theme.colors.border_subtle },
     });
     defer {
@@ -626,7 +694,7 @@ fn renderRow(r: *const tp.Row, i: usize, row_index: usize) bool {
     }
 
     // Status bar (colored left edge)
-    {
+    if (!phone) {
         var bar = dvui.box(@src(), .{ .dir = .vertical }, .{
             .id_extra = rid,
             .min_size_content = .{ .w = 3, .h = 0 },
@@ -660,7 +728,7 @@ fn renderRow(r: *const tp.Row, i: usize, row_index: usize) bool {
             theme.colors.text_tertiary;
         _ = dvui.icon(@src(), "", ico, .{}, .{
             .id_extra = rid,
-            .color_text = .{ .color = icol },
+            .color_text = .{ .color = if (phone and active) statusColor(st) else icol },
             .min_size_content = .{ .w = 14, .h = 14 },
             .margin = .{ .x = 0, .y = 0, .w = 8, .h = 0 },
             .gravity_y = 0.5,
@@ -680,19 +748,27 @@ fn renderRow(r: *const tp.Row, i: usize, row_index: usize) bool {
         // Names are untrusted bytes (libtorrent / the filesystem): invalid UTF-8
         // panics dvui's text layout.
         var nm_buf: [tp.NAME_LEN]u8 = undefined;
-        const shown_name = safeUtf8Buf(displayName(name), &nm_buf);
+        var fallback: [32]u8 = undefined;
+        const title = if (r.hasTorrent() and r.paused and !r.has_metadata and tp.placeholder(name))
+            std.fmt.bufPrint(&fallback, "Transfer #{d}", .{@as(i64, r.torrent_id) + 1}) catch "Transfer"
+        else
+            displayName(name);
+        const shown_name = safeUtf8Buf(title, &nm_buf);
+        const font = theme.mediaTitleFont(shown_name, if (phone) dvui.themeGet().font_body.withSize(14).withWeight(.bold) else dvui.themeGet().font_body);
+        var lines: [1024]u8 = undefined;
+        const caption = if (phone) components.twoLineTitle(shown_name, font, title_cap - 6, &lines) else shown_name;
         // NOT `.expand = .horizontal`: dvui centers a button's label within its
         // rect, so an expanded button parks the title in the middle of the row.
         // Size to content + gravity_x = 0 keeps the name hard left, next to its
         // icon, which is where the eye looks for it in a file list.
-        if (dvui.button(@src(), if (shown_name.len > 0) shown_name else "(unnamed)", .{}, .{
+        if (dvui.button(@src(), if (caption.len > 0) caption else "(unnamed)", .{}, .{
             .id_extra = rid,
             // gravity_x only. This button lives in a VERTICAL box, so setting
             // gravity_y (the main axis) mis-positions it and it overlaps the meta
             // line stacked beneath it — same trap documented in onboarding.zig.
             .gravity_x = 0.0,
             .max_size_content = dvui.Options.MaxSize.width(title_cap),
-            .font = theme.mediaTitleFont(shown_name, dvui.themeGet().font_body),
+            .font = font,
             .color_fill = .{ .color = theme.transparent },
             .color_fill_hover = .{ .color = theme.colors.bg_hover },
             .color_fill_press = .{ .color = theme.colors.bg_elevated },
@@ -714,7 +790,9 @@ fn renderRow(r: *const tp.Row, i: usize, row_index: usize) bool {
         _ = dvui.label(@src(), "{s}", .{meta}, .{
             .id_extra = rid,
             .expand = .horizontal,
-            .color_text = .{ .color = if (st == .errored) theme.colors.danger else theme.colors.text_tertiary },
+            .color_text = .{ .color = if (st == .errored) theme.colors.danger else if (phone) theme.colors.text_secondary else theme.colors.text_tertiary },
+            .font = if (phone) dvui.themeGet().font_body.withSize(12) else dvui.themeGet().font_body,
+            .max_size_content = dvui.Options.MaxSize.width(title_cap),
             .margin = .{ .x = 0, .y = 2, .w = 0, .h = 0 },
         });
     }
@@ -731,14 +809,16 @@ fn renderRow(r: *const tp.Row, i: usize, row_index: usize) bool {
     }
 
     // Play / stream the torrent.
-    if (r.hasTorrent() and r.has_metadata) {
+    if (r.hasTorrent() and r.has_metadata and (!phone or !r.is_dir)) {
         if (dvui.buttonIcon(@src(), "", icons.tvg.lucide.play, .{}, .{}, .{
             .id_extra = rid,
             .color_fill = .{ .color = theme.transparent },
             .color_fill_hover = .{ .color = theme.colors.bg_hover },
             .color_fill_press = .{ .color = theme.colors.bg_elevated },
             .color_text = .{ .color = theme.colors.success },
-            .padding = .{ .x = 4, .y = 4, .w = 4, .h = 4 },
+            .padding = dvui.Rect.all(if (phone) 13 else 4),
+            .min_size_content = if (phone) .{ .w = 18, .h = 18 } else .{},
+            .margin = .{},
             .gravity_y = 0.5,
         })) {
             if (state.app.active_player_idx < state.app.players.items.len) {
@@ -761,12 +841,16 @@ fn renderRow(r: *const tp.Row, i: usize, row_index: usize) bool {
             .color_fill_hover = .{ .color = theme.colors.bg_hover },
             .color_fill_press = .{ .color = theme.colors.bg_elevated },
             .color_text = .{ .color = theme.colors.success },
-            .padding = .{ .x = 4, .y = 4, .w = 4, .h = 4 },
+            .padding = dvui.Rect.all(if (phone) 13 else 4),
+            .min_size_content = if (phone) .{ .w = 18, .h = 18 } else .{},
+            .margin = .{},
             .gravity_y = 0.5,
         })) {
             var fp: [1024]u8 = undefined;
             if (rowDiskPath(r, &fp)) |full| {
-                if (state.app.active_player_idx < state.app.players.items.len) {
+                if (phone) {
+                    @import("browser.zig").playDirect(.{ .url = full, .audio_only = is_audio, .title = r.diskSlice() });
+                } else if (state.app.active_player_idx < state.app.players.items.len) {
                     state.app.players.items[state.app.active_player_idx].load_file(full);
                     // Record into the SHARED watch-history store (with the file
                     // path as the replay link) so it shows on the History page
@@ -808,7 +892,9 @@ fn renderRow(r: *const tp.Row, i: usize, row_index: usize) bool {
             .color_fill_hover = .{ .color = theme.colors.bg_hover },
             .color_fill_press = .{ .color = theme.colors.bg_elevated },
             .color_text = .{ .color = pcol },
-            .padding = .{ .x = 4, .y = 4, .w = 4, .h = 4 },
+            .padding = dvui.Rect.all(if (phone) 13 else 4),
+            .min_size_content = if (phone) .{ .w = 18, .h = 18 } else .{},
+            .margin = .{},
             .gravity_y = 0.5,
         })) {
             if (c.mpv.torrent_is_alive(state.torrentSession(), r.torrent_id) != 0) {
@@ -823,20 +909,22 @@ fn renderRow(r: *const tp.Row, i: usize, row_index: usize) bool {
 
     // A real libtorrent storage/tracker error is recoverable in-place. Recheck
     // revalidates existing bytes and resumes without discarding the transfer.
-    if (r.hasTorrent() and st == .errored) {
+    if (!phone and r.hasTorrent() and st == .errored) {
         if (dvui.buttonIcon(@src(), "", icons.tvg.lucide.@"rotate-cw", .{}, .{}, .{
             .id_extra = rid,
             .color_fill = .{ .color = theme.transparent },
             .color_fill_hover = .{ .color = theme.colors.bg_hover },
             .color_fill_press = .{ .color = theme.colors.bg_elevated },
             .color_text = .{ .color = theme.colors.accent },
-            .padding = .{ .x = 4, .y = 4, .w = 4, .h = 4 },
+            .padding = dvui.Rect.all(if (phone) 13 else 4),
+            .min_size_content = if (phone) .{ .w = 18, .h = 18 } else .{},
+            .margin = .{},
             .gravity_y = 0.5,
         })) _ = recheckTorrent(r.torrent_id);
     }
 
     // Re-download from the history link.
-    if (r.hasHistory() and !r.hasTorrent()) {
+    if (r.hasHistory() and !r.hasTorrent() and (!phone or !r.hasFile())) {
         const hidx: usize = @intCast(r.hist_idx);
         if (hidx < state.app.dl_history_count and state.app.dl_history_link_lens[hidx] > 0) {
             if (dvui.buttonIcon(@src(), "", icons.tvg.lucide.download, .{}, .{}, .{
@@ -845,7 +933,9 @@ fn renderRow(r: *const tp.Row, i: usize, row_index: usize) bool {
                 .color_fill_hover = .{ .color = theme.colors.bg_hover },
                 .color_fill_press = .{ .color = theme.colors.bg_elevated },
                 .color_text = .{ .color = theme.colors.accent },
-                .padding = .{ .x = 4, .y = 4, .w = 4, .h = 4 },
+                .padding = dvui.Rect.all(if (phone) 13 else 4),
+                .min_size_content = if (phone) .{ .w = 18, .h = 18 } else .{},
+                .margin = .{},
                 .gravity_y = 0.5,
             })) {
                 search.loadTorrentToPlayer(state.app.dl_history_links[hidx][0..state.app.dl_history_link_lens[hidx]]);
@@ -855,14 +945,16 @@ fn renderRow(r: *const tp.Row, i: usize, row_index: usize) bool {
     }
 
     // Reveal in the file manager.
-    if (r.hasFile()) {
+    if (!phone and r.hasFile()) {
         if (dvui.buttonIcon(@src(), "", icons.tvg.lucide.@"folder-open", .{}, .{}, .{
             .id_extra = rid,
             .color_fill = .{ .color = theme.transparent },
             .color_fill_hover = .{ .color = theme.colors.bg_hover },
             .color_fill_press = .{ .color = theme.colors.bg_elevated },
             .color_text = .{ .color = theme.colors.text_tertiary },
-            .padding = .{ .x = 4, .y = 4, .w = 4, .h = 4 },
+            .padding = dvui.Rect.all(if (phone) 13 else 4),
+            .min_size_content = if (phone) .{ .w = 18, .h = 18 } else .{},
+            .margin = .{},
             .gravity_y = 0.5,
         })) {
             var fp: [1024]u8 = undefined;
@@ -874,6 +966,38 @@ fn renderRow(r: *const tp.Row, i: usize, row_index: usize) bool {
 
     // Remove from Opal. NEVER deletes disk bytes (that lives in the expanded
     // panel behind its own confirm).
+    if (phone) {
+        const more = phone_cards.moreMenu(rid);
+        defer more.deinit();
+        if (more.anchor) |anchor| {
+            var popup = dvui.floatingMenu(@src(), .{ .from = anchor }, .{});
+            defer popup.deinit();
+            var choices = dvui.menu(@src(), .vertical, .{ .background = true, .color_fill = .{ .color = theme.colors.bg_elevated }, .padding = dvui.Rect.all(6) });
+            defer choices.deinit();
+            if ((r.hasFile() or r.hasTorrent()) and dvui.menuItemLabel(@src(), if (isExpanded(r)) "Hide details" else "Details", .{}, .{ .padding = dvui.Rect.all(12) }) != null) {
+                toggleExpanded(r);
+                popup.close();
+            }
+            if (r.hasTorrent() and st == .errored and dvui.menuItemLabel(@src(), "Recheck", .{}, .{ .padding = dvui.Rect.all(12) }) != null) {
+                _ = recheckTorrent(r.torrent_id);
+                popup.close();
+            }
+            if (r.hasHistory() and !r.hasTorrent() and r.hasFile()) {
+                const hidx: usize = @intCast(r.hist_idx);
+                if (hidx < state.app.dl_history_count and state.app.dl_history_link_lens[hidx] > 0 and dvui.menuItemLabel(@src(), "Download again", .{}, .{ .padding = dvui.Rect.all(12) }) != null) {
+                    search.loadTorrentToPlayer(state.app.dl_history_links[hidx][0..state.app.dl_history_link_lens[hidx]]);
+                    rows_dirty.store(true, .release);
+                    popup.close();
+                }
+            }
+            if (components.confirmDangerButton(@src(), "Remove", rid)) {
+                popup.close();
+                removeRow(r);
+                return true;
+            }
+        }
+        return false;
+    }
     if (components.confirmDangerButton(@src(), "Remove", rid)) {
         removeRow(r);
         return true;
@@ -1009,7 +1133,7 @@ fn renderExpanded(r: *const tp.Row) bool {
     }
 
     if (r.hasFile()) {
-        var frow = dvui.box(@src(), .{ .dir = .horizontal }, .{
+        var frow = dvui.box(@src(), .{ .dir = if (phoneDownloads()) .vertical else .horizontal }, .{
             .id_extra = rowId(r),
             .expand = .horizontal,
             .background = true,

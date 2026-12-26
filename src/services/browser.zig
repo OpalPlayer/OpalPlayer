@@ -3030,7 +3030,7 @@ pub fn playDirect(request: PlaybackRequest) void {
             const enclosure = if (request.history_identity.len > 0) request.history_identity else request.url;
             @import("podcasts.zig").armNowPlaying(enclosure, request.art_url, request.subtitle, request.title);
         }
-        state.gotoPlayer();
+        if (@import("builtin").os.tag != .ios or !@import("music_queue_ios.zig").isAdvancing()) state.gotoPlayer();
     }
 }
 

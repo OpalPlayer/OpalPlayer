@@ -16,11 +16,19 @@ const mobile = @import("../../core/platform_pure.zig").mobile;
 
 /// UI thread only.
 var nav: pure.Nav = .{};
+var requested_detail: ?u32 = null;
+
+/// A deep link can point at the already selected section, including on the
+/// first visit. Keep the request until Settings is ready to draw it.
+pub fn requestDetail(tab: state.SettingsTab) void {
+    requested_detail = @backingInt(tab);
+}
 
 pub fn active(region_w: f32) bool {
     if (comptime !mobile) return false;
     const window_w = @import("../../core/scale_pure.zig").layoutUnits(dvui.windowRect().w, state.app.ui_scale);
-    return pure.phoneMode(true, region_w, window_w);
+    const window_h = @import("../../core/scale_pure.zig").layoutUnits(dvui.windowRect().h, state.app.ui_scale);
+    return pure.phoneMode(true, region_w, window_w, window_h);
 }
 
 /// `id` is the Settings root box (its dvui data is dropped whenever Settings
@@ -29,7 +37,8 @@ pub fn active(region_w: f32) bool {
 pub fn render(id: dvui.Id, tabs: []const settings.NavTab, pane: *const fn (bool) void) void {
     const fresh = dvui.dataGet(null, id, "phone_settings_seen", bool) == null;
     dvui.dataSet(null, id, "phone_settings_seen", true);
-    nav = pure.frame(nav, fresh, @backingInt(state.app.settings_tab));
+    nav = pure.frame(nav, fresh, @backingInt(state.app.settings_tab), requested_detail);
+    requested_detail = null;
 
     var column = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .both });
     defer column.deinit();

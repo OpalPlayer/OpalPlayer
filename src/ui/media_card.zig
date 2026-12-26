@@ -28,7 +28,7 @@ pub const pure = @import("media_card_pure.zig");
 pub const Tint = @import("../core/artwork_tint_pure.zig").Rgb;
 
 /// Card/cover corner radius (spec: cards are radius.md).
-pub const RADIUS: f32 = theme.radius.md;
+pub const RADIUS: f32 = if (@import("builtin").os.tag == .ios) theme.radius.lg else theme.radius.md;
 
 pub const Aspect = pure.Aspect;
 pub const Footer = pure.Footer;
@@ -65,11 +65,11 @@ pub fn cardFooter(desktop: Footer) Footer {
 }
 
 pub fn titleFont() dvui.Font {
-    return dvui.themeGet().font_heading.withSize(theme.font_size.body);
+    return dvui.themeGet().font_heading.withSize(if (phone()) 14 else theme.font_size.body);
 }
 
 pub fn metaFont() dvui.Font {
-    return dvui.themeGet().font_body.withSize(theme.font_size.small);
+    return dvui.themeGet().font_body.withSize(if (@import("builtin").os.tag == .ios and phone()) 12 else theme.font_size.small);
 }
 
 fn metrics() pure.Metrics {
@@ -209,7 +209,11 @@ pub const ArtOptions = struct {
 pub fn art(tex: ?dvui.Texture, opts: ArtOptions) void {
     if (tex) |t| {
         var uv: dvui.Rect = .{ .x = 0, .y = 0, .w = 1, .h = 1 };
-        if (opts.natural) |n| {
+        const original = opts.natural orelse if (@import("builtin").os.tag == .ios and t.width > 0 and t.height > 0)
+            @as(?dvui.Size, .{ .w = @floatFromInt(t.width), .h = @floatFromInt(t.height) })
+        else
+            null;
+        if (original) |n| {
             const crop = @import("search_gallery_pure.zig").coverCrop(.{ .w = n.w, .h = n.h }, .{ .w = active_width, .h = active_cover_h });
             uv = .{ .x = crop.x, .y = crop.y, .w = crop.w, .h = crop.h };
         }
@@ -414,10 +418,15 @@ pub fn title(text: []const u8, lines: u8) bool {
 // Kept directly under `title` so its layout contract (top/left aligned button
 // label) stays in that function's body for the source-level layout tests.
 fn titleWithInk(text: []const u8, lines: u8, watched: bool, aligned: bool) bool {
-    const font = theme.mediaTitleFont(text, titleFont());
+    const compact = aligned and lines == 1 and phone();
+    const font = theme.mediaTitleFont(text, if (compact) dvui.themeGet().font_body.withSize(13) else titleFont());
     const width = parentWidth();
     var wrapped: [520]u8 = undefined;
-    const shown = if (lines >= 2) wrappedTitle(text, font, width - 4, &wrapped) else text;
+    const shown = if (lines >= 2) wrappedTitle(text, font, width - 4, &wrapped) else if (compact and font.textSizeEx(text, .{}).w > width - 4) blk: {
+        var end: usize = 0;
+        _ = font.textSizeEx(text, .{ .max_width = @max(1, width - 4 - font.textSizeEx("…", .{}).w), .end_idx = &end });
+        break :blk @import("footer_pure.zig").compactTitle(&wrapped, text, end);
+    } else text;
     // Shelves reserve both lines for a shared caption baseline. Compact grids
     // leave any spare line below the metadata.
     const h = titleFont().lineHeight() * @as(f32, @floatFromInt(if (aligned) lines else pure.titleLinesUsed(shown, lines)));
@@ -438,7 +447,7 @@ fn titleWithInk(text: []const u8, lines: u8, watched: bool, aligned: bool) bool 
     });
     bw.processEvents();
     bw.drawBackground();
-    dvui.labelNoFmt(@src(), shown, .{}, bw.data().options.strip().override(bw.style()).override(.{ .gravity_x = 0, .gravity_y = 0, .padding = dvui.Rect.all(0) }));
+    dvui.labelNoFmt(@src(), shown, .{}, bw.data().options.strip().override(bw.style()).override(.{ .font = font, .gravity_x = 0, .gravity_y = 0, .padding = dvui.Rect.all(0) }));
     bw.drawFocus();
     const clicked = bw.clicked();
     const wd = bw.data().*;

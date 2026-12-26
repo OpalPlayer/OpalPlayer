@@ -354,3 +354,17 @@ test "credentialSafeIdentity preserves normal browser queries but strips auth" {
         credentialSafeIdentity("https://example.test/a?X-Plex-Token=secret", &buf),
     );
 }
+
+/// Installing a build changes its bundle UUID. The bundled playback check
+/// must never become a collection of dead links in the user's library.
+pub fn bundledPreview(link: []const u8) bool {
+    const path = localFsPath(link) orelse return false;
+    return std.mem.endsWith(u8, path, "/Opal.app/OpalPreview.mp4") and
+        std.mem.indexOf(u8, path, "/Bundle/Application/") != null;
+}
+
+test "exclude only Opal's own sample in an installed iOS bundle" {
+    try std.testing.expect(bundledPreview("/private/var/containers/Bundle/Application/UUID/Opal.app/OpalPreview.mp4"));
+    try std.testing.expect(!bundledPreview("/Documents/OpalPreview.mp4"));
+    try std.testing.expect(!bundledPreview("https://example.com/Opal.app/OpalPreview.mp4"));
+}

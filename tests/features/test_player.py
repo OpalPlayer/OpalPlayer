@@ -813,7 +813,7 @@ def test_macos_now_playing():
         # macOS AND not headless — the server build stops compiling
         # media_remote.m (build.zig Phase S1), so the externs must be
         # comptime-unreachable there too.
-        "zig macos guard": "const enabled = builtin.os.tag == .macos and !@import(\"build_options\").headless;" in z
+        "zig macos guard": "const enabled = (builtin.os.tag == .macos or builtin.os.tag == .ios) and !@import(\"build_options\").headless;" in z
             and "if (!enabled) return;" in z,
         "zig player guard": "active_player_idx >= state.app.players.items.len" in z,
         "pure decode/clamp routed": "clampSeekTarget" in zp and "clampSeekTarget" in z

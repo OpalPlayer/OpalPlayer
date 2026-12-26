@@ -286,6 +286,7 @@ fn formatSize(bytes: u64) [12]u8 {
 // ══════════════════════════════════════════════════════════
 
 pub fn renderContent() void {
+    const phone = @import("../ui/media_card.zig").phone();
     // Full-page root so loading/empty branches fill width/height.
     var page = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .both });
     defer page.deinit();
@@ -295,7 +296,7 @@ pub fn renderContent() void {
         fetchFeed(active_feed_idx);
     }
 
-    {
+    if (!phone) {
         var header = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .padding = .{ .x = 12, .y = 12, .w = 12, .h = 6 } });
         surfaces.iconTile(@src(), icons.tvg.lucide.rss, theme.colors.warning, 24);
         dvui.labelNoFmt(@src(), "Your feeds", .{}, .{ .font = dvui.themeGet().font_heading, .color_text = .{ .color = theme.colors.text_primary }, .expand = .horizontal, .gravity_y = 0.5, .margin = .{ .x = 8 } });
@@ -307,8 +308,11 @@ pub fn renderContent() void {
         defer bar.deinit();
         var menu_items: [MAX_FEEDS]browse_filters.Item = undefined;
         for (0..feed_count) |i| menu_items[i] = .{ .id = i, .label = feeds[i].name[0..feeds[i].name_len], .icon = icons.tvg.lucide.rss, .presentation = .icon_label, .enabled = !is_fetching };
-        if (bar.menu(@src(), .{ .items = menu_items[0..feed_count], .selected = active_feed_idx })) |id| fetchFeed(id);
-        browse_filters.divider(@src(), 39998);
+        if (feed_count > 0) {
+            if (bar.menu(@src(), .{ .items = menu_items[0..feed_count], .selected = active_feed_idx })) |id| fetchFeed(id);
+            browse_filters.divider(@src(), 39998);
+        }
+        if (phone and feed_count < MAX_FEEDS and browse_filters.item(@src(), .{ .id = 39997, .label = "Add feed", .icon = icons.tvg.lucide.plus, .active = state.app.rss_show_add })) state.app.rss_show_add = !state.app.rss_show_add;
         if (is_fetching) {
             dvui.spinner(@src(), .{ .color_text = .{ .color = theme.colors.accent }, .min_size_content = theme.iconSize(.sm), .gravity_y = 0.5 });
         } else if (browse_filters.item(@src(), .{ .id = 40000, .label = "Refresh feed", .icon = icons.tvg.lucide.@"refresh-cw", .enabled = feed_count > 0 })) fetchFeed(active_feed_idx);
@@ -324,7 +328,7 @@ pub fn renderContent() void {
         });
         defer form.deinit();
 
-        _ = dvui.label(@src(), "Add RSS Feed", .{}, .{
+        if (!phone) _ = dvui.label(@src(), "Add RSS Feed", .{}, .{
             .color_text = .{ .color = theme.colors.text_primary },
         });
 
@@ -332,6 +336,7 @@ pub fn renderContent() void {
         var te_name = dvui.textEntry(@src(), .{ .text = .{ .buffer = &add_name_buf }, .placeholder = "Feed name" }, .{
             .expand = .horizontal,
             .padding = .{ .x = 6, .y = 4, .w = 6, .h = 4 },
+            .min_size_content = .{ .h = if (phone) 36 else 0 },
             .color_fill = .{ .color = theme.colors.bg_elevated },
             .color_text = .{ .color = theme.colors.text_primary },
             .corners = theme.dims.rad_sm,
@@ -342,6 +347,7 @@ pub fn renderContent() void {
         var te_url = dvui.textEntry(@src(), .{ .text = .{ .buffer = &add_url_buf }, .placeholder = "https://example.com/feed" }, .{
             .expand = .horizontal,
             .padding = .{ .x = 6, .y = 4, .w = 6, .h = 4 },
+            .min_size_content = .{ .h = if (phone) 36 else 0 },
             .color_fill = .{ .color = theme.colors.bg_elevated },
             .color_text = .{ .color = theme.colors.text_primary },
             .corners = theme.dims.rad_sm,
@@ -360,12 +366,16 @@ pub fn renderContent() void {
             .color_text = .{ .color = theme.colors.text_on_accent },
             .corners = theme.dims.rad_sm,
             .padding = .{ .x = 10, .y = 4, .w = 10, .h = 4 },
+            .min_size_content = .{ .h = if (phone) 36 else 0 },
         });
         if (clicked_add or url_enter) {
-            const name_text = std.mem.sliceTo(&add_name_buf, 0);
-            const url_text = std.mem.sliceTo(&add_url_buf, 0);
-            if (name_text.len > 0 and url_text.len > 0) {
-                addFeed(name_text, url_text);
+            const name_text = std.mem.trim(u8, std.mem.sliceTo(&add_name_buf, 0), " \t\r\n");
+            const url_text = std.mem.trim(u8, std.mem.sliceTo(&add_url_buf, 0), " \t\r\n");
+            if (!validFeed(name_text, url_text)) {
+                state.showToast("Enter a feed name and an HTTP or HTTPS URL");
+            } else if (!addFeedManaged(name_text, url_text)) {
+                state.showToast("Couldn't save this feed");
+            } else {
                 @memset(&add_name_buf, 0);
                 @memset(&add_url_buf, 0);
                 state.app.rss_show_add = false;
@@ -377,12 +387,14 @@ pub fn renderContent() void {
             .color_text = .{ .color = theme.colors.text_secondary },
             .corners = theme.dims.rad_sm,
             .padding = .{ .x = 10, .y = 4, .w = 10, .h = 4 },
+            .min_size_content = .{ .h = if (phone) 36 else 0 },
             .margin = .{ .x = 4, .y = 0, .w = 0, .h = 0 },
         })) {
             state.app.rss_show_add = false;
         }
     }
 
+    if (phone and state.app.rss_show_add) return;
     items_mutex.lock();
     defer items_mutex.unlock();
 
@@ -411,14 +423,14 @@ pub fn renderContent() void {
         return;
     }
 
-    var scroll = dvui.scrollArea(@src(), .{}, .{
+    var scroll = dvui.scrollArea(@src(), .{ .vertical_bar = if (phone) .auto_overlay else .auto }, .{
         .expand = .both,
-        .background = true,
+        .background = !phone,
         .color_fill = .{ .color = theme.colors.bg_surface },
     });
     defer scroll.deinit();
 
-    const row_h: f32 = 84;
+    const row_h: f32 = if (phone) 96 else 84;
     const win = tmdb_pure.visibleRows(item_count, row_h, scroll.si.viewport.y, scroll.si.viewport.h, 4);
     if (win.first > 0) {
         var spacer = dvui.box(@src(), .{}, .{ .min_size_content = .{ .w = 1, .h = row_h * @as(f32, @floatFromInt(win.first)) } });
@@ -445,9 +457,11 @@ pub fn renderContent() void {
         });
         defer row.deinit();
 
-        var emblem = dvui.box(@src(), .{}, .{ .margin = .{ .w = 12 }, .gravity_y = 0.5 });
-        surfaces.iconTile(@src(), if (item.magnet_len > 0) icons.tvg.lucide.film else icons.tvg.lucide.@"file-text", if (item.magnet_len > 0) theme.colors.accent else theme.colors.warning, 20);
-        emblem.deinit();
+        if (!phone) {
+            var emblem = dvui.box(@src(), .{}, .{ .margin = .{ .w = 12 }, .gravity_y = 0.5 });
+            surfaces.iconTile(@src(), if (item.magnet_len > 0) icons.tvg.lucide.film else icons.tvg.lucide.@"file-text", if (item.magnet_len > 0) theme.colors.accent else theme.colors.warning, 20);
+            emblem.deinit();
+        }
 
         // Title + meta row
         {
@@ -459,7 +473,11 @@ pub fn renderContent() void {
             defer col.deinit();
 
             // Title
-            _ = dvui.label(@src(), "{s}", .{title}, .{
+            const title_font = if (phone) dvui.themeGet().font_body.withSize(14).withWeight(.bold) else dvui.themeGet().font_body;
+            var wrapped: [420]u8 = undefined;
+            const display = if (phone) components.twoLineTitle(title, title_font, @max(1, col.data().contentRect().w), &wrapped) else title;
+            _ = dvui.label(@src(), "{s}", .{display}, .{
+                .font = title_font,
                 .id_extra = i + 4000,
                 .padding = dvui.Rect.all(0),
                 .color_text = .{ .color = theme.colors.text_primary },
@@ -536,7 +554,7 @@ pub fn renderContent() void {
 
         // Play button (SVG icon)
         if (item.magnet_len > 0) {
-            if (dvui.buttonIcon(@src(), "", icons.tvg.lucide.play, .{}, .{}, .{
+            if (if (phone) components.iconButtonTouch(@src(), icons.tvg.lucide.play, "Play release", 44, 18) else dvui.buttonIcon(@src(), "", icons.tvg.lucide.play, .{}, .{}, .{
                 .id_extra = i + 6000,
                 .color_fill = .{ .color = theme.colors.accent },
                 .color_text = .{ .color = theme.colors.text_on_accent },
@@ -548,7 +566,7 @@ pub fn renderContent() void {
             }
         }
 
-        if (item.url_len > 0 and components.iconButton(@src(), icons.tvg.lucide.@"external-link", "Open article in browser", false)) @import("../ui/settings.zig").openExternal(item.url[0..item.url_len]);
+        if (item.url_len > 0 and (if (phone) components.iconButtonTouch(@src(), icons.tvg.lucide.@"external-link", "Open article in browser", 44, 18) else components.iconButton(@src(), icons.tvg.lucide.@"external-link", "Open article in browser", false))) @import("../ui/settings.zig").openExternal(item.url[0..item.url_len]);
 
         // ── Right-click context menu ──
         {

@@ -6,6 +6,7 @@ const state = @import("../core/state.zig");
 pub fn tick() void {
     state.players_mutex.lock();
     defer state.players_mutex.unlock();
+    if (comptime @import("builtin").os.tag == .ios) @import("../services/music_ios.zig").drainResolved();
     @import("../services/streamlink.zig").drainResolved();
     @import("../services/plugins.zig").drainResolved();
     @import("../services/youtube_player.zig").drainResolved();

@@ -14,12 +14,12 @@ pub const Hub = enum(u2) { none, browse, more };
 /// Short side (pt) below which a mobile screen is a phone. iPad mini's short
 /// side is 744, the largest phone's 440.
 pub const PHONE_SHORT_SIDE_MAX: f32 = 600;
-/// Bar content height: a 44pt touch target plus room for the label.
-pub const BAR_HEIGHT: f32 = 50;
+/// The whole icon row is a touch target.
+pub const BAR_HEIGHT: f32 = MIN_TOUCH;
 pub const MIN_TOUCH: f32 = @import("mobile_layout_pure.zig").MIN_TOUCH;
 pub const ICON: f32 = 22;
 /// The home indicator sits in the bottom ~13pt of its safe inset; the bar's
-/// fill runs under it while labels stay above it.
+/// fill runs under it while icons stay above it.
 pub const HOME_INDICATOR_BAND: f32 = 14;
 /// A touch this close (pt) to the bottom edge brings a hidden bar back.
 pub const BOTTOM_EDGE: f32 = 24;
@@ -83,7 +83,7 @@ pub fn barVisible(v: Visibility) bool {
 }
 
 /// Padding below the bar's content: the safe inset minus the indicator band,
-/// so the fill reaches the edge and the labels clear the home indicator.
+/// so the fill reaches the edge and the icons clear the home indicator.
 pub fn bottomPad(safe_bottom: f32) f32 {
     if (!std.math.isFinite(safe_bottom)) return 0;
     return std.math.clamp(safe_bottom - HOME_INDICATOR_BAND, 0, 40);
@@ -144,7 +144,7 @@ test "bar hides on player, readers, keyboard and scroll-down; never over a hub" 
     try std.testing.expect(!barVisible(.{ .hub_open = true, .on_player = true }));
 }
 
-test "tab targets meet 44pt and labels clear the home indicator" {
+test "tab targets meet 44pt and icons clear the home indicator" {
     try std.testing.expect(BAR_HEIGHT >= MIN_TOUCH);
     // Five tabs on the narrowest phone (320pt) are still >= 44pt wide.
     try std.testing.expect(320.0 / @as(f32, tabs.len) >= MIN_TOUCH);
@@ -193,4 +193,64 @@ test "regression: phone dialogs sit at the bottom, not floating mid-screen" {
     try std.testing.expectEqual(@as(f32, 852 - 300 - 336 - SHEET_GAP), sheetOrigin(393, 852, 369, 300, 336).y);
     // Taller than the room left: pinned to the top, never off screen.
     try std.testing.expectEqual(@as(f32, 0), sheetOrigin(393, 852, 369, 900, 0).y);
+}
+
+/// Commit once on release. A sideways poster swipe or tap shouldn't resize the page.
+pub fn afterSwipe(visible: bool, dx: f32, dy: f32) bool {
+    if (@abs(dy) < @import("rail_autohide_pure.zig").threshold or @abs(dy) <= @abs(dx)) return visible;
+    return dy > 0;
+}
+
+test "icon bar hides on vertical swipes only and keeps full touch height" {
+    try std.testing.expectEqual(MIN_TOUCH, BAR_HEIGHT);
+    try std.testing.expect(!afterSwipe(true, 8, -72));
+    try std.testing.expect(afterSwipe(false, 2, 45));
+    try std.testing.expect(afterSwipe(true, 110, -41));
+    try std.testing.expect(!afterSwipe(false, -88, 37));
+    try std.testing.expect(afterSwipe(true, 1, -12));
+}
+
+/// Browse uses equal-width columns. Each destination starts in the shortest
+/// column so a tall tile never pushes its neighbour down.
+pub const Waterfall = struct {
+    pub const gap: f32 = 10;
+    pub const max_columns = 5;
+    columns: usize,
+    width: f32,
+    bottoms: [max_columns]f32 = @splat(0),
+
+    pub fn init(available: f32) Waterfall {
+        const w = if (std.math.isFinite(available)) @max(1, available) else 1;
+        const columns: usize = if (w < 260) 1 else if (w < 496) 2 else if (w < 660) 3 else if (w < 810) 4 else 5;
+        const n: f32 = @floatFromInt(columns);
+        return .{ .columns = columns, .width = (w - (n - 1) * gap) / n };
+    }
+
+    pub fn place(self: *Waterfall, height: f32) usize {
+        var col: usize = 0;
+        for (1..self.columns) |i| {
+            if (self.bottoms[i] < self.bottoms[col]) col = i;
+        }
+        self.bottoms[col] += height + gap;
+        return col;
+    }
+};
+
+test "Browse waterfall keeps short tiles stacked and fits portrait and landscape" {
+    var portrait = Waterfall.init(360);
+    try std.testing.expectEqual(2, portrait.columns);
+    try std.testing.expectEqual(0, portrait.place(144));
+    try std.testing.expectEqual(1, portrait.place(104));
+    try std.testing.expectEqual(1, portrait.place(120));
+    try std.testing.expectEqual(0, portrait.place(104));
+    try std.testing.expectEqual(5, Waterfall.init(840).columns);
+    for ([_]f32{ 0, 220, 260, 320, 374, 495, 600, 710, 880 }) |w| {
+        var grid = Waterfall.init(w);
+        const n: f32 = @floatFromInt(grid.columns);
+        try std.testing.expectApproxEqAbs(@max(w, 1), n * grid.width + (n - 1) * Waterfall.gap, 0.01);
+        for (0..15) |i| {
+            const col = grid.place(if (i % 2 == 0) 144 else 104);
+            try std.testing.expect(col < grid.columns);
+        }
+    }
 }

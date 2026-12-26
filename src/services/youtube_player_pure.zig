@@ -5,6 +5,8 @@ pub const CLIENT_VERSION = "21.26.364";
 pub const USER_AGENT = "com.google.android.youtube/21.26.364 (Linux; U; Android 11) gzip";
 pub const VR_CLIENT_VERSION = "1.65.10";
 pub const VR_USER_AGENT = "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip";
+pub const APPLE_CLIENT_VERSION = "1.02";
+pub const APPLE_USER_AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
 pub const PLAYER_URL = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false";
 pub const MAX_URL = 8192;
 
@@ -29,7 +31,9 @@ pub const Streams = struct {
     browser_quality: ?usize = null,
     title: [256]u8 = undefined,
     title_len: usize = 0,
+    hls: bool = false,
     progressive: Stream = .{},
+    video_sd: Stream = .{},
     video_720: Stream = .{},
     video_1080: Stream = .{},
     video_2160: Stream = .{},
@@ -49,6 +53,7 @@ pub const Streams = struct {
         if (wanted.url_len > 0) return wanted;
         if (quality_idx >= 2 and self.video_1080.url_len > 0) return &self.video_1080;
         if (quality_idx >= 1 and self.video_720.url_len > 0) return &self.video_720;
+        if (self.video_sd.url_len > 0 and self.audio.url_len > 0) return &self.video_sd;
         if (self.progressive.url_len > 0) return &self.progressive;
         return null;
     }
@@ -94,6 +99,11 @@ pub fn buildPlayerBody(id: []const u8, out: []u8) ?[]const u8 {
     return std.fmt.bufPrint(out, "{{\"context\":{{\"client\":{{\"clientName\":\"ANDROID\",\"clientVersion\":\"{s}\",\"androidSdkVersion\":30,\"userAgent\":\"{s}\",\"osName\":\"Android\",\"osVersion\":\"11\",\"hl\":\"en\",\"timeZone\":\"UTC\",\"utcOffsetMinutes\":0}}}},\"videoId\":\"{s}\",\"playbackContext\":{{\"contentPlaybackContext\":{{\"html5Preference\":\"HTML5_PREF_WANTS\",\"signatureTimestamp\":20717}}}},\"contentCheckOk\":true,\"racyCheckOk\":true}}", .{ CLIENT_VERSION, USER_AGENT, id }) catch null;
 }
 
+pub fn buildApplePlayerBody(id: []const u8, out: []u8) ?[]const u8 {
+    if (id.len != 11) return null;
+    return std.fmt.bufPrint(out, "{{\"context\":{{\"client\":{{\"clientName\":\"VISIONOS\",\"clientVersion\":\"{s}\",\"deviceMake\":\"Apple\",\"deviceModel\":\"RealityDevice17,1\",\"userAgent\":\"{s}\",\"osName\":\"visionOS\",\"osVersion\":\"26.5.23O471\",\"hl\":\"en\"}}}},\"videoId\":\"{s}\"}}", .{ APPLE_CLIENT_VERSION, APPLE_USER_AGENT, id }) catch null;
+}
+
 pub fn buildVrPlayerBody(id: []const u8, out: []u8) ?[]const u8 {
     if (id.len != 11) return null;
     return std.fmt.bufPrint(out, "{{\"context\":{{\"client\":{{\"clientName\":\"ANDROID_VR\",\"clientVersion\":\"{s}\",\"androidSdkVersion\":32,\"userAgent\":\"{s}\",\"osName\":\"Android\",\"osVersion\":\"12L\",\"hl\":\"en\",\"timeZone\":\"UTC\",\"utcOffsetMinutes\":0}}}},\"videoId\":\"{s}\",\"playbackContext\":{{\"contentPlaybackContext\":{{\"html5Preference\":\"HTML5_PREF_WANTS\",\"signatureTimestamp\":20717}}}},\"contentCheckOk\":true,\"racyCheckOk\":true}}", .{ VR_CLIENT_VERSION, VR_USER_AGENT, id }) catch null;
@@ -123,7 +133,7 @@ fn copyStream(dst: *Stream, url: []const u8, height: u16, length: u64, bitrate: 
     @memcpy(dst.url[0..url.len], url);
     dst.url_len = url.len;
     dst.height = height;
-    dst.content_length = length;
+    dst.content_length = if (length != 0) length else streamLength(url);
     dst.bitrate = bitrate;
     dst.codec_rank = codec_rank;
 }
@@ -131,6 +141,7 @@ fn copyStream(dst: *Stream, url: []const u8, height: u16, length: u64, bitrate: 
 fn parseFormats(value: ?std.json.Value, out: *Streams, adaptive: bool) void {
     const formats = value orelse return;
     if (formats != .array) return;
+    var default_audio = false;
     for (formats.array.items) |format| {
         if (format != .object) continue;
         const obj = format.object;
@@ -146,6 +157,14 @@ fn parseFormats(value: ?std.json.Value, out: *Streams, adaptive: bool) void {
             continue;
         }
         if (std.mem.startsWith(u8, mime, "audio/mp4")) {
+            const track = obj.get("audioTrack");
+            const preferred = if (track != null and track.? == .object) blk: {
+                const flag = track.?.object.get("audioIsDefault") orelse break :blk false;
+                break :blk flag == .bool and flag.bool;
+            } else false;
+            if (default_audio and !preferred) continue;
+            if (!default_audio and preferred) out.audio = .{};
+            default_audio = preferred;
             copyStream(&out.audio, url_v.string, 0, length, bitrate, 2);
             continue;
         }
@@ -157,6 +176,13 @@ fn parseFormats(value: ?std.json.Value, out: *Streams, adaptive: bool) void {
             continue;
         const height: u16 = @intCast(@min(integer(obj.get("height")), 65535));
         const dst: *Stream = switch (height) {
+            // SD-only uploads have no HD rendition. Keep the best native
+            // stream at its actual height, separate from the HD choices.
+            1...719 => blk: {
+                if (height < out.video_sd.height) continue;
+                if (height > out.video_sd.height) out.video_sd = .{};
+                break :blk &out.video_sd;
+            },
             720 => &out.video_720,
             1080 => &out.video_1080,
             2160 => &out.video_2160,
@@ -182,7 +208,7 @@ pub fn parseStreams(allocator: std.mem.Allocator, response: []const u8, out: *St
     parseFormats(streaming.object.get("formats"), out, false);
     parseFormats(streaming.object.get("adaptiveFormats"), out, true);
     return out.progressive.url_len > 0 or
-        (out.audio.url_len > 0 and (out.video_720.url_len > 0 or out.video_1080.url_len > 0 or out.video_2160.url_len > 0));
+        (out.audio.url_len > 0 and (out.video_sd.url_len > 0 or out.video_720.url_len > 0 or out.video_1080.url_len > 0 or out.video_2160.url_len > 0));
 }
 
 /// yt-dlp selects a working YouTube client and signs each CDN URL. In
@@ -441,4 +467,150 @@ test "prefetch queue bounds in-flight work and lets the newest pending request w
     try std.testing.expect(q.finish(b) == null);
     try std.testing.expect(q.finish(d) == null);
     try std.testing.expectEqual(PrefetchQueue.Admit.start, q.request(c));
+}
+
+fn streamLength(url: []const u8) u64 {
+    const start = std.mem.indexOfScalar(u8, url, '?') orelse return 0;
+    var params = std.mem.tokenizeScalar(u8, url[start + 1 ..], '&');
+    while (params.next()) |param| {
+        const length = std.mem.cutPrefix(u8, param, "clen=") orelse continue;
+        return std.fmt.parseInt(u64, length, 10) catch 0;
+    }
+    return 0;
+}
+
+test "missing media length falls back to exact URL field" {
+    try std.testing.expectEqual(@as(u64, 12345), streamLength("https://example.org/video?other=3&clen=12345&n=9"));
+    try std.testing.expectEqual(@as(u64, 0), streamLength("https://example.org/video?notclen=9&clen=bad"));
+}
+
+test "Apple player request uses the selected video and fits the worker buffer" {
+    var storage: [1024]u8 = undefined;
+    const body = buildApplePlayerBody("H91BxkBXttE", &storage).?;
+    const parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, body, .{});
+    defer parsed.deinit();
+    try std.testing.expectEqualStrings("H91BxkBXttE", parsed.value.object.get("videoId").?.string);
+    const client = parsed.value.object.get("context").?.object.get("client").?.object;
+    try std.testing.expectEqualStrings(APPLE_USER_AGENT, client.get("userAgent").?.string);
+    try std.testing.expect(buildApplePlayerBody("short", &storage) == null);
+    try std.testing.expect(buildApplePlayerBody("H91BxkBXttE", storage[0..32]) == null);
+}
+
+test "SD uploads keep their best adaptive video and default language across quality choices" {
+    const response =
+        \\{"streamingData":{"formats":[{"url":"https://combined","mimeType":"video/mp4","height":360}],"adaptiveFormats":[
+        \\{"url":"https://low","mimeType":"video/mp4; codecs=avc1","height":240,"bitrate":500},
+        \\{"url":"https://sd","mimeType":"video/mp4; codecs=avc1","height":480,"bitrate":400,"contentLength":"4242"},
+        \\{"url":"https://lower","mimeType":"video/mp4; codecs=avc1","height":360,"bitrate":600},
+        \\{"url":"https://dub","mimeType":"audio/mp4","bitrate":400,"audioTrack":{"audioIsDefault":false}},
+        \\{"url":"https://original","mimeType":"audio/mp4","bitrate":200,"audioTrack":{"audioIsDefault":true}},
+        \\{"url":"https://dub2","mimeType":"audio/mp4","bitrate":500,"audioTrack":{"audioIsDefault":false}}]}}
+    ;
+    var streams: Streams = .{};
+    try std.testing.expect(parseStreams(std.testing.allocator, response, &streams));
+    try std.testing.expectEqualStrings("https://original", streams.audio.slice());
+    for (0..3) |idx| {
+        const stream = streams.videoFor(idx).?;
+        try std.testing.expectEqualStrings("https://sd", stream.slice());
+        try std.testing.expectEqual(@as(u16, 480), stream.height);
+        try std.testing.expectEqual(@as(u64, 4242), stream.content_length);
+    }
+    streams.audio = .{};
+    try std.testing.expectEqualStrings("https://combined", streams.videoFor(0).?.slice());
+}
+
+fn youtubePlaylist(url: []const u8) bool {
+    if (url.len == 0 or url.len >= MAX_URL) return false;
+    const uri = std.Uri.parse(url) catch return false;
+    const host = (uri.host orelse return false).percent_encoded;
+    return std.mem.eql(u8, uri.scheme, "https") and uri.user == null and
+        std.ascii.endsWithIgnoreCase(host, ".googlevideo.com") and
+        std.mem.endsWith(u8, uri.path.percent_encoded, ".m3u8");
+}
+
+pub fn appleManifest(response: []const u8, storage: []u8) ?[]const u8 {
+    const raw = json.strValueAfter(response, "\"hlsManifestUrl\"") orelse return null;
+    const url = storage[0..json.unescapeJson(raw, storage)];
+    return if (youtubePlaylist(url)) url else null;
+}
+
+fn attribute(line: []const u8, key: []const u8) ?[]const u8 {
+    const start = (std.mem.indexOf(u8, line, key) orelse return null) + key.len;
+    const value = line[start..];
+    if (std.mem.cutPrefix(u8, value, "\"")) |quoted|
+        return quoted[0 .. std.mem.indexOfScalar(u8, quoted, '"') orelse return null];
+    return value[0 .. std.mem.indexOfScalar(u8, value, ',') orelse value.len];
+}
+
+// Only open the selected video and the default audio rendition. Passing a
+// whole multilingual master to libavformat opens many unused playlists.
+pub fn parseAppleMaster(master: []const u8, out: *Streams) bool {
+    if (!std.mem.startsWith(u8, master, "#EXTM3U")) return false;
+    var lines = std.mem.tokenizeAny(u8, master, "\r\n");
+    while (lines.next()) |line| {
+        if (std.mem.startsWith(u8, line, "#EXT-X-MEDIA:")) {
+            if (!std.mem.eql(u8, attribute(line, "TYPE=") orelse continue, "AUDIO") or
+                !std.mem.eql(u8, attribute(line, "DEFAULT=") orelse continue, "YES")) continue;
+            const url = attribute(line, "URI=") orelse continue;
+            if (!youtubePlaylist(url)) continue;
+            const group = attribute(line, "GROUP-ID=") orelse continue;
+            const rank: u64 = if (std.mem.eql(u8, group, "234")) 2 else 1;
+            copyStream(&out.audio, url, 0, 0, rank, 2);
+            continue;
+        }
+        if (!std.mem.startsWith(u8, line, "#EXT-X-STREAM-INF:")) continue;
+        const url = lines.next() orelse break;
+        if (!youtubePlaylist(url)) continue;
+        const res = attribute(line, "RESOLUTION=") orelse continue;
+        const x = std.mem.indexOfScalar(u8, res, 'x') orelse continue;
+        const height = std.fmt.parseInt(u16, res[x + 1 ..], 10) catch continue;
+        const codecs = attribute(line, "CODECS=") orelse continue;
+        const rank: u8 = if (std.mem.startsWith(u8, codecs, "avc1")) 2 else if (std.mem.startsWith(u8, codecs, "vp09")) 1 else continue;
+        const bitrate = std.fmt.parseInt(u64, attribute(line, "BANDWIDTH=") orelse continue, 10) catch continue;
+        const dest = switch (height) {
+            1...719 => &out.video_sd,
+            720 => &out.video_720,
+            1080 => &out.video_1080,
+            2160 => &out.video_2160,
+            else => continue,
+        };
+        if (dest.height > height) continue;
+        if (dest.height < height) dest.* = .{};
+        copyStream(dest, url, height, 0, bitrate, rank);
+    }
+    out.hls = out.audio.url_len > 0 and out.videoFor(2) != null;
+    return out.hls;
+}
+
+test "YouTube HLS selects default audio, AVC video and preserves SD height" {
+    const master =
+        \\#EXTM3U
+        \\#EXT-X-MEDIA:URI="https://manifest.googlevideo.com/dub.m3u8",TYPE=AUDIO,GROUP-ID="234",DEFAULT=NO
+        \\#EXT-X-MEDIA:URI="https://manifest.googlevideo.com/original.m3u8",TYPE=AUDIO,GROUP-ID="234",DEFAULT=YES,AUTOSELECT=YES
+        \\#EXT-X-MEDIA:URI="https://manifest.googlevideo.com/low.m3u8",TYPE=AUDIO,GROUP-ID="233",DEFAULT=YES,AUTOSELECT=YES
+        \\#EXT-X-STREAM-INF:BANDWIDTH=1000,CODECS="avc1.4D401E,mp4a.40.2",RESOLUTION=640x480,AUDIO="234"
+        \\https://manifest.googlevideo.com/sd.m3u8
+        \\#EXT-X-STREAM-INF:BANDWIDTH=1500,CODECS="vp09.00,mp4a.40.2",RESOLUTION=640x480,AUDIO="234"
+        \\https://manifest.googlevideo.com/vp9.m3u8
+        \\#EXT-X-STREAM-INF:BANDWIDTH=1100,CODECS="avc1.4D401E,mp4a.40.2",RESOLUTION=1920x1080,AUDIO="234"
+        \\https://example.org/other.m3u8
+    ;
+    var streams: Streams = .{};
+    try std.testing.expect(parseAppleMaster(master, &streams));
+    try std.testing.expect(streams.hls);
+    try std.testing.expectEqualStrings("https://manifest.googlevideo.com/original.m3u8", streams.audio.slice());
+    try std.testing.expectEqualStrings("https://manifest.googlevideo.com/sd.m3u8", streams.videoFor(2).?.slice());
+    try std.testing.expectEqual(@as(u16, 480), streams.videoFor(0).?.height);
+}
+
+test "YouTube HLS rejects unrelated hosts and incomplete playlists" {
+    var storage: [1024]u8 = undefined;
+    const response =
+        \\{"streamingData":{"hlsManifestUrl":"https://manifest.googlevideo.com/file/index.m3u8"}}
+    ;
+    try std.testing.expect(appleManifest(response, &storage) != null);
+    try std.testing.expect(!youtubePlaylist("https://manifest.googlevideo.com.example.org/file.m3u8"));
+    try std.testing.expect(!youtubePlaylist("http://manifest.googlevideo.com/file.m3u8"));
+    var streams: Streams = .{};
+    try std.testing.expect(!parseAppleMaster("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1200", &streams));
 }

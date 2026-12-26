@@ -45,14 +45,20 @@ var dropup_rects: [11]dvui.Rect = @as([11]dvui.Rect, @splat(.{}));
 /// while FloatingWindowWidget placement uses logical coordinates.
 var dropup_screen_rects: [11]dvui.Rect.Physical = @as([11]dvui.Rect.Physical, @splat(.{}));
 
+pub fn optionsBounds() dvui.Rect.Physical {
+    return dropup_screen_rects[@backingInt(footer.PickerKind.more)];
+}
+
 pub fn renderQualityPickerPopover(active_p: *player.MediaPlayer) void {
     if (footer.open_picker != .quality) return;
     var open = true;
-    var fw = beginDropUp(@src(), .quality, 250, 246, &open);
+    var fw = beginDropUp(@src(), .quality, 250, if (@import("builtin").os.tag == .ios) 258 else 246, &open);
     defer fw.deinit();
     dropUpTitle(@src(), icons.tvg.lucide.monitor, "Stream quality");
 
     const labels = [_][]const u8{ "720p · efficient", "1080p · sharp", "4K · maximum", "Audio only" };
+    const scroll: ?*dvui.ScrollAreaWidget = if (@import("builtin").os.tag == .ios) dvui.scrollArea(@src(), .{}, .{ .expand = .both, .background = false }) else null;
+    defer if (scroll) |area| area.deinit();
     var pad = dvui.box(@src(), .{ .dir = .vertical }, .{
         .expand = .both,
         .padding = dvui.Rect.all(theme.spacing.sm),
@@ -98,8 +104,18 @@ pub fn beginDropUp(
         dropup.GAP,
     );
 
-    const i: usize = @intCast(@max(0, @intFromEnum(kind)));
-    dropup_rects[i] = .{ .x = pt.x, .y = pt.y, .w = w, .h = h };
+    const i: usize = @intCast(@max(0, @backingInt(kind)));
+    const phone = @import("builtin").os.tag == .ios and @min(win.w, win.h) < 600;
+    if (phone) {
+        const inset = footer.mobile_side_inset;
+        const bar = footer.anchorFor(.more);
+        const bar_y = if (bar.y > 0) bar.y else win.h - inset.bottom - @import("mobile_layout_pure.zig").BAR_HEIGHT;
+        const panel = dropup.phonePanel(.{ .x = win.x, .y = win.y, .w = win.w, .h = win.h }, inset.left, inset.right, inset.top, bar_y, .{ .w = @max(w, 320), .h = h });
+        dropup_rects[i] = .{ .x = panel.x, .y = panel.y, .w = panel.w, .h = panel.h };
+    } else dropup_rects[i] = .{ .x = pt.x, .y = pt.y, .w = w, .h = h };
+    const trim: f32 = 2 * (theme.spacing.xs + 1);
+    const content_w = if (phone) @max(1, dropup_rects[i].w - trim) else w;
+    const content_h = if (phone) @max(1, dropup_rects[i].h - trim) else h;
 
     const fw = dvui.floatingWindow(src, .{
         .modal = false, // no backdrop — the video stays visible and undimmed
@@ -107,8 +123,8 @@ pub fn beginDropUp(
         .open_flag = open,
         .resize = .none,
     }, .{
-        .min_size_content = .{ .w = w, .h = h },
-        .max_size_content = .{ .w = w, .h = h },
+        .min_size_content = .{ .w = content_w, .h = content_h },
+        .max_size_content = .{ .w = content_w, .h = content_h },
         .background = true,
         .color_fill = @import("color_compat.zig").wrap(theme.colors.bg_elevated),
         .color_border = @import("color_compat.zig").wrap(theme.colors.border_subtle),
@@ -155,6 +171,7 @@ pub fn pickerOption(
     selected: bool,
 ) bool {
     const transparent = theme.transparent;
+    const row_h: f32 = if (@import("builtin").os.tag == .ios) 44 else 34;
     var hovered = false;
     var row = dvui.box(src, .{ .dir = .horizontal }, .{
         .id_extra = id_extra,
@@ -162,9 +179,8 @@ pub fn pickerOption(
         .background = true,
         .color_fill = @import("color_compat.zig").wrap(if (selected) theme.colors.bg_surface else transparent),
         .corners = dvui.CornerRect.all(theme.radius.sm),
-        // 34px content + 1px top/bottom margin = a 36px option rhythm.
-        .min_size_content = .{ .w = 0, .h = 34 },
-        .max_size_content = .{ .w = std.math.floatMax(f32), .h = 34 },
+        .min_size_content = .{ .w = 0, .h = row_h },
+        .max_size_content = .{ .w = std.math.floatMax(f32), .h = row_h },
         .padding = .{ .x = theme.spacing.sm, .y = 0, .w = theme.spacing.sm, .h = 0 },
         .margin = .{ .x = 0, .y = 1, .w = 0, .h = 1 },
     });
@@ -232,8 +248,16 @@ pub fn handleDropUpInput() void {
     // whichever is up.
     if (footer.open_picker == .none and !state.app.sub_picker_open) return;
     const active_kind: footer.PickerKind = if (footer.open_picker != .none) footer.open_picker else .subs;
-    const i: usize = @intCast(@max(0, @intFromEnum(active_kind)));
+    const i: usize = @intCast(@max(0, @backingInt(active_kind)));
     const panel_rect = dropup_screen_rects[i];
+    // Only direct triggers toggle on release. Secondary menus borrow the
+    // anchor of another button and must dismiss when that button is tapped.
+    const trigger: ?dropup.Rect = if (@import("builtin").os.tag == .ios and
+        (active_kind == .audio or active_kind == .sub or active_kind == .more))
+    blk: {
+        const r = footer.picker_anchor[i].scale(dvui.windowNaturalScale(), dvui.Rect.Physical);
+        break :blk .{ .x = r.x, .y = r.y, .w = r.w, .h = r.h };
+    } else null;
 
     for (dvui.events()) |*e| {
         switch (e.evt) {
@@ -244,14 +268,13 @@ pub fn handleDropUpInput() void {
                 }
             },
             .mouse => |me| {
-                if (dropup.dismissesOnPress(
+                if (dropup.outsideTrigger(trigger, me.p.x, me.p.y) and dropup.dismissesOnPress(
                     me.action == .press,
                     me.button.pointer(),
                     .{ .x = panel_rect.x, .y = panel_rect.y, .w = panel_rect.w, .h = panel_rect.h },
                     me.p.x,
                     me.p.y,
-                ))
-                {
+                )) {
                     footer.closePickers();
                 }
             },
@@ -325,13 +348,15 @@ pub fn renderChapterPickerPopover(active_p: *player.MediaPlayer) void {
 pub fn renderAspectPickerPopover(active_p: *player.MediaPlayer) void {
     if (footer.open_picker != .aspect) return;
     var open: bool = true;
-    var fw = beginDropUp(@src(), .aspect, 260, 388, &open);
+    var fw = beginDropUp(@src(), .aspect, 260, if (@import("builtin").os.tag == .ios) 480 else 388, &open);
     defer fw.deinit();
     dropUpTitle(@src(), icons.tvg.lucide.ratio, "Framing & aspect");
 
     const modes = [_][]const u8{ "-1", "-1", "-1", "16:9", "4:3", "21:9", "239:100", "1:1", "9:16" };
     const labels = [_][]const u8{ "Auto · full frame", "Balanced · gentle crop", "Fill · edge to edge", "16:9 widescreen", "4:3 classic", "21:9 cinema", "2.39:1 cinema", "1:1 square", "9:16 portrait" };
 
+    const scroll: ?*dvui.ScrollAreaWidget = if (@import("builtin").os.tag == .ios) dvui.scrollArea(@src(), .{}, .{ .expand = .both, .background = false }) else null;
+    defer if (scroll) |area| area.deinit();
     var pad = dvui.box(@src(), .{ .dir = .vertical }, .{
         .expand = .both,
         .padding = .{ .x = theme.spacing.sm, .y = theme.spacing.sm, .w = theme.spacing.sm, .h = theme.spacing.sm },
@@ -340,7 +365,7 @@ pub fn renderAspectPickerPopover(active_p: *player.MediaPlayer) void {
 
     for (modes, 0..) |m, k| {
         const is_cur = if (k < 3)
-            std.mem.eql(u8, state.app.video_aspect_buf[0..state.app.video_aspect_len], "-1") and @as(usize, @intFromEnum(state.app.video_fill_mode)) == k
+            std.mem.eql(u8, state.app.video_aspect_buf[0..state.app.video_aspect_len], "-1") and @as(usize, @backingInt(state.videoFrameMode().*)) == k
         else
             std.mem.eql(u8, state.app.video_aspect_buf[0..state.app.video_aspect_len], m);
         if (pickerOption(@src(), k, icons.tvg.lucide.ratio, labels[k], is_cur)) {
@@ -351,7 +376,7 @@ pub fn renderAspectPickerPopover(active_p: *player.MediaPlayer) void {
             @memset(state.app.video_aspect_buf[0..], 0);
             @memcpy(state.app.video_aspect_buf[0..m.len], m);
             state.app.video_aspect_len = m.len;
-            state.app.video_fill_mode = switch (k) {
+            state.videoFrameMode().* = switch (k) {
                 1 => .balanced,
                 2 => .cover,
                 else => .fit,
@@ -368,7 +393,15 @@ pub fn renderTrackPickerPopover(active_p: *player.MediaPlayer, track_type: []con
     if (footer.open_picker != kind) return;
     var open: bool = true;
     const title = if (kind == .audio) "Audio Track" else "Subtitles";
-    var fw = beginDropUp(@src(), kind, 320, 262, &open);
+    var count: i64 = 0;
+    _ = c.mpv.mpv_get_property(active_p.mpv_ctx, "track-list/count", c.mpv.MPV_FORMAT_INT64, &count);
+
+    const phone = @import("builtin").os.tag == .ios and @min(dvui.windowRect().w, dvui.windowRect().h) < 600;
+    // Bound the panel by available tracks, independent of the scroll area's
+    // previous layout. One slot is normally the video stream.
+    const slots: f32 = @floatFromInt(std.math.clamp(count - 1, 1, 5));
+    const height: f32 = if (!phone) 262 else if (kind == .audio) 66 + slots * 46 else 316;
+    var fw = beginDropUp(@src(), kind, 320, height, &open);
     defer fw.deinit();
     const track_icon = if (kind == .audio) icons.tvg.lucide.music else icons.tvg.lucide.captions;
     dropUpTitle(@src(), track_icon, title);
@@ -381,14 +414,11 @@ pub fn renderTrackPickerPopover(active_p: *player.MediaPlayer, track_type: []con
     });
     defer scroll.deinit();
 
-    var count: i64 = 0;
-    _ = c.mpv.mpv_get_property(active_p.mpv_ctx, "track-list/count", c.mpv.MPV_FORMAT_INT64, &count);
-
     // Visibility is separate from the selected subtitle track. Preserve the sid
     // so turning subtitles back on is instant, while remembering the off choice
     // for the next file and the next app launch.
+    var visible: c_int = 1;
     if (kind == .sub) {
-        var visible: c_int = 1;
         _ = c.mpv.mpv_get_property(active_p.mpv_ctx, "sub-visibility", c.mpv.MPV_FORMAT_FLAG, &visible);
         if (pickerOption(@src(), 9990, icons.tvg.lucide.captions, "Off", visible == 0)) {
             _ = c.mpv.mpv_command_string(active_p.mpv_ctx, "set sub-visibility no");
@@ -451,7 +481,7 @@ pub fn renderTrackPickerPopover(active_p: *player.MediaPlayer, track_type: []con
             @as(usize, @intCast(i)),
             track_icon,
             @import("../core/text.zig").safeUtf8(row_name),
-            is_selected,
+            is_selected and visible != 0,
         )) {
             var cmd: [64]u8 = undefined;
             const prop = if (kind == .audio) "aid" else "sid";
@@ -494,16 +524,20 @@ pub fn renderTrackPickerPopover(active_p: *player.MediaPlayer, track_type: []con
         components.divider();
         const lang = if (state.app.sub_lang_len > 0) state.app.sub_lang_buf[0..state.app.sub_lang_len] else "eng";
         var lang_label: [80]u8 = undefined;
-        const label = std.fmt.bufPrint(&lang_label, "Search language: {s}", .{lang}) catch "Search language";
+        const label = if (phone)
+            std.fmt.bufPrint(&lang_label, "Language · {s}", .{lang}) catch "Language"
+        else
+            std.fmt.bufPrint(&lang_label, "Search language: {s}", .{lang}) catch "Search language";
         if (pickerOption(@src(), 9991, icons.tvg.lucide.globe, label, false)) {
             footer.closePickers();
             footer.picker_anchor[4] = footer.anchorFor(.sub);
             footer.open_picker = .lang;
         }
-        if (pickerOption(@src(), 9992, icons.tvg.lucide.languages, "Use this language for audio and subtitles", false)) {
+        if (pickerOption(@src(), 9992, icons.tvg.lucide.languages, if (phone) "Match audio & subtitles" else "Use this language for audio and subtitles", false)) {
             footer.applyUniversalLanguage(active_p.mpv_ctx, lang);
         }
-        if (dvui.button(@src(), "Find subtitles online…", .{}, .{
+        if (dvui.button(@src(), if (phone) "Find subtitles" else "Find subtitles online…", .{}, .{
+            .min_size_content = .{ .h = if (phone) 44 - 2 * theme.spacing.xs else 0 },
             .id_extra = 990,
             .expand = .horizontal,
             .color_fill = @import("color_compat.zig").wrap(theme.transparent),

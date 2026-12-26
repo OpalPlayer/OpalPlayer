@@ -53,7 +53,8 @@ def test_home_compact_and_coming_up_status():
     status = body.find('"unavailable right now"')
     checks = {
         "smaller shelf cards": "live_w / 13.0, 104.0, 150.0" in home,
-        "tighter rail headers": ".y = theme.spacing.md, .w = theme.spacing.xs, .h = theme.spacing.xs" in home,
+        "tighter rail headers": ".y = if (media_card.phone()) 2 else theme.spacing.md, .w = theme.spacing.xs, .h = theme.spacing.xs" in home,
+        "phone covers fit the safe area": "phonePosterWidth(col.data().contentRect().w" in home,
         "status drawn after the section header": hdr != -1 and status > hdr,
         "no stray failed-return": "return calendar.failed" not in body,
         "empty calendar draws nothing": "if (calendar.count == 0 and !calendar.failed) return false;" in body,
@@ -62,3 +63,14 @@ def test_home_compact_and_coming_up_status():
     if missing:
         return "fail", "compact Home incomplete: " + ", ".join(missing)
     return "pass", "Home shelves are denser; Coming up's degraded-state note and Retry sit in its header"
+
+
+@test("Home publishes Coming up artwork on mobile and desktop", "Home")
+def test_home_poster_completion():
+    for host in ("src/main.zig", "src/ui/ios_frame.zig"):
+        if "tickEarly();" not in _src(host):
+            return "fail", f"{host} skips shared poster collection"
+    tick = _src("src/app_services.zig").split("pub fn tickEarly() void {", 1)[1].split("\n}", 1)[0]
+    if 'poster.zig").collectPending();' not in tick:
+        return "fail", "Completed cover requests stay pending on mobile"
+    return "pass", "Both frame loops collect pending covers before drawing Home"

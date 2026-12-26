@@ -29,12 +29,21 @@ pub fn init() void {
     state.app.router.navigate(.home);
 }
 
-pub fn frame() !dvui.App.Result {
-    @import("native_browser.zig").beginFrame();
-    defer @import("native_browser.zig").endFrame();
+// Release temporary service and input buffers before entering nested views.
+// Inlining this work into frame retained hundreds of KiB on the iPhone stack.
+noinline fn updateBeforeRender() void {
     @import("../app_services.zig").tickEarly();
     @import("../app_services.zig").tickServices();
     @import("ui.zig").pollFileOpen();
+    if (comptime @import("builtin").os.tag == .ios) {
+        @import("../services/ai_chat.zig").ensureInit();
+        const targeted = state.app.dropped_file_ready.load(.acquire) or host.uiTest();
+        if (targeted) state.app.resume_prompt_checked = true;
+        @import("../main.zig").offerResume(targeted);
+        @import("ui_restore.zig").tick(targeted);
+        @import("../services/handoff.zig").tick();
+        @import("../services/recorder.zig").tick();
+    }
     drainOpenRequest();
     @import("../app_services.zig").tickPlayers();
     for (dvui.events()) |event| {
@@ -47,7 +56,7 @@ pub fn frame() !dvui.App.Result {
         power.noteInput(io.monotonicMilliTimestamp());
         const now = io.milliTimestamp();
         if (state.app.router.current == .player and me.button.pointer() and (me.action == .press or me.action == .release)) {
-            const in_chrome = @import("footer.zig").mouseInControlPanel(me.p) or @import("shell.zig").mouseInPlayerTopChrome(me.p);
+            const in_chrome = @import("footer.zig").pickerOpen() or @import("footer.zig").mouseInControlPanel(me.p) or @import("shell.zig").mouseInPlayerTopChrome(me.p);
             // A tap on the video toggles the chrome (press decides; the
             // matching release must not revive it). Taps on chrome keep it.
             if (me.action == .press) {
@@ -61,12 +70,19 @@ pub fn frame() !dvui.App.Result {
         state.app.last_mouse_move_ms = now;
     }
     @import("../app_services.zig").tickPlayback();
-    // Re-evaluate with this frame's input so a touch lifts the display link
-    // to 60 Hz on the next tick (tickEarly ran before events were seen).
+    @import("../player/media_remote.zig").frameTick();
+    if (comptime @import("builtin").os.tag == .ios) @import("input.zig").processGlobalInputs();
+    // Sample once after input and player events, before drawing.
     host.setFrameRate(power.update().frames);
     if (comptime host.ui_test_supported) if (host.uiTest()) @import("ios_uitest.zig").tick();
-    @import("../core/config.zig").saveIfDirty();
+    @import("../main.zig").flushPendingWrites();
     if (host.takeBack()) handleBack();
+}
+
+pub fn frame() !dvui.App.Result {
+    @import("native_browser.zig").beginFrame();
+    defer @import("native_browser.zig").endFrame();
+    updateBeforeRender();
 
     var safe: layout.Insets = .{};
     var keyboard: f32 = 0;
@@ -78,7 +94,14 @@ pub fn frame() !dvui.App.Result {
     // Player: the video ignores the cutout insets; only its chrome honours them.
     const video_insets = layout.fit(screen.w, screen.h, layout.playerVideoInsets(state.app.router.current == .player, edges)).insets;
 
-    if (state.app.router.current == .player) {
+    // DVUI's window accepts one expanding child. Banners and toasts
+    // share the viewport with the page instead of being laid out below it.
+    var layers = dvui.overlay(@src(), .{ .expand = .both });
+    defer layers.deinit();
+    const audio = @import("builtin").os.tag == .ios and @import("ios_audio.zig").render();
+    if (audio) {
+        @import("shell.zig").setPlayerTopChrome(.{});
+    } else if (state.app.router.current == .player) {
         try renderPlayer(viewport, video_insets, layout.playerChromeInsets(edges));
     } else {
         // The strip beside the Dynamic Island holds the shell's brand/menu
@@ -101,6 +124,15 @@ pub fn frame() !dvui.App.Result {
         try @import("shell.zig").render();
     }
     renderOverlays();
+    if (comptime @import("builtin").os.tag == .ios) {
+        for (state.app.players.items) |p| {
+            const hidden = !p.video_drawn;
+            p.video_drawn = false;
+            if (hidden == p.video_hidden.load(.monotonic)) continue;
+            p.video_hidden.store(hidden, .release);
+            if (!hidden) p.render_wake.set(io.io());
+        }
+    }
 
     if (first_frame) {
         first_frame = false;
@@ -160,12 +192,19 @@ fn renderPlayer(viewport: layout.Viewport, video: layout.Insets, edges: layout.I
     {
         var video_layer = dvui.overlay(@src(), .{ .expand = .both, .margin = .{ .x = video.left, .y = video.top, .w = video.right, .h = video.bottom } });
         defer video_layer.deinit();
-        try @import("grid.zig").renderGrid();
+        if (@import("builtin").os.tag == .ios and state.app.lang_learn_enabled) {
+            var column = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .both, .padding = .{ .x = edges.left, .y = edges.top, .w = edges.right, .h = edges.bottom + layout.BAR_HEIGHT } });
+            defer column.deinit();
+            try @import("shell.zig").renderPlayerContent();
+            const learning = @import("../services/lang_learn.zig");
+            learning.pollSubtitle();
+            learning.renderSubtitleBar();
+        } else try @import("shell.zig").renderPlayerContent();
     }
     {
         // Full-width layer: the bar paints edge to edge and pads its own
         // content by the cutout insets (footer.mobile_side_inset).
-        @import("footer.zig").mobile_side_inset = .{ .left = edges.left, .right = edges.right };
+        @import("footer.zig").mobile_side_inset = edges;
         var controls = dvui.overlay(@src(), .{ .expand = .both, .margin = .{ .x = 0, .y = 0, .w = 0, .h = edges.bottom } });
         defer controls.deinit();
         @import("live_tv_osd.zig").render();
@@ -189,11 +228,23 @@ fn renderPlayer(viewport: layout.Viewport, video: layout.Insets, edges: layout.I
     defer top_bar.deinit();
     if (components.iconButtonTouch(@src(), icons.@"chevron-left", "Back to browsing", layout.MIN_TOUCH, layout.BAR_ICON)) state.app.router.leavePlayer();
     back_button_rect = top_bar.data().borderRectScale().r;
+    if (comptime @import("builtin").os.tag == .ios) {
+        const mode = state.videoFrameMode();
+        const fill = mode.* == .cover;
+        if (components.iconButtonTouch(@src(), if (fill) icons.@"minimize-2" else icons.@"maximize-2", if (fill) "Fit video" else "Fill screen", layout.MIN_TOUCH, layout.BAR_ICON)) {
+            mode.* = if (fill) .fit else .cover;
+            if (!host.uiTest()) state.markConfigDirty();
+            state.showToast(if (fill) "Fit video" else "Fill screen");
+            dvui.refresh(null, @src(), null);
+        }
+        // The automated Back tap targets only the first control.
+        back_button_rect.w = @min(back_button_rect.w, layout.MIN_TOUCH * dvui.windowNaturalScale());
+    }
     @import("shell.zig").setPlayerTopChrome(top_bar.data().borderRectScale().r);
 }
 
 /// Same floating layer as the desktop frame (main.zig), minus desktop-only
-/// dialogs (dependency setup, updater, cheat sheet).
+/// dialogs (dependency setup, updater).
 fn renderOverlays() void {
     // First run: same welcome as desktop, incl. "Install starter sources" —
     // without it a fresh install has no torrent indexers at all.
@@ -201,10 +252,13 @@ fn renderOverlays() void {
     @import("metadata_dialog.zig").renderMetadataDialog();
     @import("../services/search.zig").renderNsfwModal();
     const settings = @import("settings.zig");
+    @import("../services/projectjav.zig").renderModal();
     settings.renderSettingsModal();
+    if (comptime @import("builtin").os.tag == .ios) settings.renderCheatSheet();
     settings.renderMediaInfo();
     @import("command_palette.zig").render();
     @import("footer.zig").renderSubPicker();
+    @import("babel_ui.zig").renderRecapCard();
     @import("ui.zig").renderWorkspaceModals();
     @import("footer.zig").renderResumePrompt();
     @import("ui.zig").renderToast();

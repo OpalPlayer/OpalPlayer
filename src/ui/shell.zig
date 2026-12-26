@@ -100,22 +100,58 @@ pub var cutout_band: f32 = 0;
 const rail_pure = @import("rail_autohide_pure.zig");
 var rail_auto: rail_pure.State = .{};
 var rail_last_route: ?Route = null;
+var tab_swipe_start: ?dvui.Point.Physical = null;
+var revealing_tabs = false;
+
 fn trackRailAutohide() void {
     const was = rail_auto.visible;
     if (rail_last_route != state.app.router.current) {
         rail_last_route = state.app.router.current;
+        tab_swipe_start = null;
+        revealing_tabs = false;
         rail_pure.update(&rail_auto, .route_changed);
     }
     const scale = dvui.windowNaturalScale() * @max(0.1, state.app.ui_scale);
     const phone = phoneLayout();
-    for (dvui.events()) |e| {
+    for (dvui.events()) |*e| {
         if (e.evt != .mouse or !e.evt.mouse.button.touch()) continue;
         const me = e.evt.mouse;
+        if (phone) {
+            if (me.button != .touch0) {
+                if (me.action == .press) tab_swipe_start = null;
+                continue;
+            }
+            switch (me.action) {
+                .press => {
+                    tab_swipe_start = null;
+                    revealing_tabs = false;
+                    if (phone_hub != .none or host_insets.bottom > 0 or immersiveReaderOpen()) continue;
+                    const bottom = (dvui.windowRectPixels().h - me.p.y) / dvui.windowNaturalScale();
+                    if (!rail_auto.visible and phone_nav.revealsBar(bottom)) {
+                        // The reveal gesture must not activate the tab under it.
+                        revealing_tabs = true;
+                        e.handled = true;
+                    } else if (!rail_auto.visible or bottom > phone_nav.BAR_HEIGHT + phone_nav.bottomPad(safe_bottom)) {
+                        tab_swipe_start = me.p;
+                    }
+                },
+                .release => {
+                    if (revealing_tabs) {
+                        e.handled = true;
+                        rail_auto.visible = true;
+                    } else if (tab_swipe_start) |start| {
+                        rail_auto.visible = phone_nav.afterSwipe(rail_auto.visible, (me.p.x - start.x) / scale, (me.p.y - start.y) / scale);
+                    }
+                    revealing_tabs = false;
+                    tab_swipe_start = null;
+                },
+                else => {},
+            }
+            continue;
+        }
         switch (me.action) {
             .press => {
                 rail_pure.update(&rail_auto, .{ .press = me.p.x / scale - host_insets.left });
-                // Phone: a touch on the bottom edge brings the tab bar back.
-                if (phone and phone_nav.revealsBar((dvui.windowRectPixels().h - me.p.y) / dvui.windowNaturalScale())) rail_auto.visible = true;
             },
             .motion => |d| rail_pure.update(&rail_auto, .{ .motion = d.y / scale }),
             else => {},
@@ -418,14 +454,19 @@ pub fn render() !void {
             // The rail is gone: a stale rect must not trigger a hover peek.
             sidebar_rect = .{ .x = 0, .y = 0, .w = 0, .h = 0 };
         }
-        // Phones: cap the page at what is left above the mini-player and tab
-        // bar (last frame's heights). A page without its own scroll area
-        // (e.g. Library with no sources) otherwise grew past the screen and
-        // squeezed the tab bar to zero height.
-        const body_max_h: f32 = if (phone) phone_nav.bodyMaxHeight(dvui.parentGet().data().contentRect().h, phone_body_y, phone_below_h) else std.math.floatMax(f32);
+        // A squeezed dock must never set the next frame's page height.
+        const fixed_phone = phone and @import("builtin").os.tag == .ios;
+        const tabs_h = if (fixed_phone and phoneTabsVisible())
+            phone_nav.BAR_HEIGHT + 1 + phone_nav.bottomPad(safe_bottom) / @max(0.1, state.app.ui_scale)
+        else
+            0;
+        const dock_h = if (fixed_phone and r != .player and anyHasMedia()) footer.phoneDockHeight() else 0;
+        const dock_pad = if (dock_h > 0 and tabs_h == 0 and host_insets.bottom == 0) phone_nav.bottomPad(safe_bottom) / @max(0.1, state.app.ui_scale) else 0;
+        const below_h = if (fixed_phone) tabs_h + dock_h + dock_pad else phone_below_h;
+        const body_max_h: f32 = if (phone) phone_nav.bodyMaxHeight(dvui.parentGet().data().contentRect().h, phone_body_y, below_h) else std.math.floatMax(f32);
         var body = dvui.box(@src(), .{ .dir = .horizontal }, .{
             .expand = .both,
-            .min_size_content = .{ .w = live_width, .h = 0 },
+            .min_size_content = .{ .w = live_width, .h = if (fixed_phone) body_max_h else 0 },
             .max_size_content = .{ .w = live_width, .h = body_max_h },
         });
         defer body.deinit();
@@ -538,7 +579,7 @@ pub fn render() !void {
     // Phones measure it with the tab bar so the page body leaves them room.
     var below = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal });
     if (state.app.router.current != .player and anyHasMedia()) {
-        footer.renderGlobalBottomTray();
+        if (phone and @import("builtin").os.tag == .ios) footer.renderPhoneDock() else footer.renderGlobalBottomTray();
     }
     // Phones: tab bar below the mini-player, above the home indicator.
     if (phone) renderPhoneTabBar() else phone_tab_rects = @splat(.{});
@@ -958,6 +999,7 @@ fn renderOverflowItems() void {
     if (dvui.menuItemLabel(@src(), "Web remote settings", .{}, item_opts) != null) {
         closeOverflowMenu();
         state.app.settings_tab = .WebUi;
+        if (phoneLayout()) @import("settings/phone.zig").requestDetail(.WebUi);
         state.app.router.navigate(.settings);
     }
     if (dvui.menuItemLabel(@src(), "Donate", .{}, item_opts) != null) {
@@ -1083,7 +1125,7 @@ fn omnibox(narrow: bool) void {
         .color_fill = @import("color_compat.zig").wrap(theme.colors.bg_elevated),
         .color_border = @import("color_compat.zig").wrap(if (query_was_focused) theme.colors.focus_ring else theme.colors.border_subtle),
         .border = dvui.Rect.all(1),
-        .corners = theme.dims.rad_md,
+        .corners = if (phoneLayout()) dvui.CornerRect.all(14) else theme.dims.rad_md,
         .margin = .{ .x = theme.spacing.xs, .y = 0, .w = theme.spacing.xs, .h = 0 },
         .gravity_y = 0.5,
     });
@@ -1213,27 +1255,31 @@ fn scopeChip() void {
         .rss => icons.tvg.lucide.rss,
         else => icons.tvg.lucide.tv,
     };
-    dvui.icon(@src(), scope.label(), glyph, .{}, .{ .color_text = @import("color_compat.zig").wrap(theme.colors.accent), .min_size_content = .{ .w = 14, .h = 14 }, .gravity_y = 0.5 });
-    var menu = dvui.menu(@src(), .horizontal, .{ .color_fill = @import("color_compat.zig").wrap(transparent), .gravity_y = 0.5 });
-    const trigger = dvui.menuItemLabel(@src(), scope.label(), .{ .submenu = true }, .{
-        .color_text = @import("color_compat.zig").wrap(theme.colors.accent),
-        .color_fill = @import("color_compat.zig").wrap(transparent),
-        .padding = .{ .x = 5, .y = 3, .w = 5, .h = 3 },
-    });
-    if (trigger) |rect| {
-        var popup = dvui.floatingMenu(@src(), .{ .from = rect }, .{ .color_fill = @import("color_compat.zig").wrap(theme.colors.bg_surface) });
-        var choices = dvui.menu(@src(), .vertical, .{ .background = true, .color_fill = @import("color_compat.zig").wrap(theme.colors.bg_surface) });
-        inline for (comptime @import("opal-reflect").fields(search_mod.scope_model.Scope)) |entry| {
-            const choice: search_mod.scope_model.Scope = @fromBackingInt(@intCast(entry.value));
-            if (dvui.menuItemLabel(@src(), choice.label(), .{}, .{ .id_extra = entry.value, .expand = .horizontal, .color_text = @import("color_compat.zig").wrap(if (choice == scope) theme.colors.accent else theme.colors.text_primary) })) |_| {
-                popup.close();
-                search_mod.changeSearchScope(choice);
+    const compact = phoneLayout() and dvui.windowRect().w <= 520;
+    if (!compact) dvui.icon(@src(), scope.label(), glyph, .{}, .{ .color_text = @import("color_compat.zig").wrap(theme.colors.accent), .min_size_content = .{ .w = 14, .h = 14 }, .gravity_y = 0.5 });
+    {
+        var menu = dvui.menu(@src(), .horizontal, .{ .color_fill = @import("color_compat.zig").wrap(transparent), .gravity_y = 0.5 });
+        const options: dvui.Options = .{
+            .color_text = @import("color_compat.zig").wrap(theme.colors.accent),
+            .color_fill = @import("color_compat.zig").wrap(transparent),
+            .padding = .{ .x = 5, .y = 3, .w = 5, .h = 3 },
+        };
+        const trigger = if (compact) dvui.menuItemIcon(@src(), scope.label(), glyph, .{ .submenu = true }, options.override(.{ .min_size_content = theme.iconSize(.sm) })) else dvui.menuItemLabel(@src(), scope.label(), .{ .submenu = true }, options);
+        if (trigger) |rect| {
+            var popup = dvui.floatingMenu(@src(), .{ .from = rect }, .{ .color_fill = @import("color_compat.zig").wrap(theme.colors.bg_surface) });
+            var choices = dvui.menu(@src(), .vertical, .{ .background = true, .color_fill = @import("color_compat.zig").wrap(theme.colors.bg_surface) });
+            inline for (comptime @import("opal-reflect").fields(search_mod.scope_model.Scope)) |entry| {
+                const choice: search_mod.scope_model.Scope = @fromBackingInt(@intCast(entry.value));
+                if (dvui.menuItemLabel(@src(), choice.label(), .{}, .{ .id_extra = entry.value, .expand = .horizontal, .color_text = @import("color_compat.zig").wrap(if (choice == scope) theme.colors.accent else theme.colors.text_primary) })) |_| {
+                    popup.close();
+                    search_mod.changeSearchScope(choice);
+                }
             }
+            choices.deinit();
+            popup.deinit();
         }
-        choices.deinit();
-        popup.deinit();
+        menu.deinit();
     }
-    menu.deinit();
     var data: dvui.WidgetData = undefined;
     const remove = dvui.buttonIcon(@src(), "Search all content", icons.tvg.lucide.x, .{}, .{}, .{
         .data_out = &data,
@@ -1312,41 +1358,45 @@ fn navRowInteract(row: *dvui.BoxWidget) bool {
 
 // ── Page dispatch ──
 
+pub fn renderPlayerContent() !void {
+    // Player route: the grid (video/waveform cell) on the left, and — when
+    // synced lyrics are loaded — a docked lyrics column on the right. The
+    // lyrics column is a real layout slot, NOT an overlay, so it can never
+    // cover the waveform/video in the cell.
+    const show_lyrics = blk: {
+        if (state.app.active_player_idx >= state.app.players.items.len) break :blk false;
+        if (state.app.players.items[state.app.active_player_idx].provider != .mpv) break :blk false;
+        break :blk @import("../services/music_subsonic.zig").lyricsHave();
+    };
+
+    if (show_lyrics) {
+        const lyrics_below = dvui.windowRect().w < 720;
+        // Horizontal split: video/waveform grid (flex) + docked lyrics
+        // column (fixed 320px). renderGrid()'s own grid_wrapper is
+        // `.expand = .both`, so it IS the flex child directly — no extra
+        // `left` wrapper. That matters: the video texture fills the cell
+        // via `.expand = .ratio`, which (dvui.placeIn) only grows to a
+        // parent whose content rect already has a DEFINITE height. Every
+        // ancestor box must propagate full height down its main axis; an
+        // extra vertical wrapper here added a min-size propagation level
+        // that (together with the fixed, non-vertically-expanding lyrics
+        // sibling) left the cell chain resolving to the grid's tiny min
+        // height, collapsing the ratio image to a min-sized box. Fewer
+        // levels + both split children vertically-expanding (see the
+        // panel's `.expand = .vertical`) keeps the height unambiguous.
+        var split = dvui.box(@src(), .{ .dir = if (lyrics_below) .vertical else .horizontal }, .{ .expand = .both });
+        defer split.deinit();
+        try @import("grid.zig").renderGrid();
+        @import("../services/music_subsonic.zig").renderLyricsPanel(if (lyrics_below) .bottom else .side);
+    } else {
+        try @import("grid.zig").renderGrid();
+    }
+}
+
 pub fn renderPage(r: Route) !void {
     switch (r) {
         .player => {
-            // Player route: the grid (video/waveform cell) on the left, and — when
-            // synced lyrics are loaded — a docked lyrics column on the right. The
-            // lyrics column is a real layout slot, NOT an overlay, so it can never
-            // cover the waveform/video in the cell.
-            const show_lyrics = blk: {
-                if (state.app.active_player_idx >= state.app.players.items.len) break :blk false;
-                if (state.app.players.items[state.app.active_player_idx].provider != .mpv) break :blk false;
-                break :blk @import("../services/music_subsonic.zig").lyricsHave();
-            };
-
-            if (show_lyrics) {
-                const lyrics_below = dvui.windowRect().w < 720;
-                // Horizontal split: video/waveform grid (flex) + docked lyrics
-                // column (fixed 320px). renderGrid()'s own grid_wrapper is
-                // `.expand = .both`, so it IS the flex child directly — no extra
-                // `left` wrapper. That matters: the video texture fills the cell
-                // via `.expand = .ratio`, which (dvui.placeIn) only grows to a
-                // parent whose content rect already has a DEFINITE height. Every
-                // ancestor box must propagate full height down its main axis; an
-                // extra vertical wrapper here added a min-size propagation level
-                // that (together with the fixed, non-vertically-expanding lyrics
-                // sibling) left the cell chain resolving to the grid's tiny min
-                // height, collapsing the ratio image to a min-sized box. Fewer
-                // levels + both split children vertically-expanding (see the
-                // panel's `.expand = .vertical`) keeps the height unambiguous.
-                var split = dvui.box(@src(), .{ .dir = if (lyrics_below) .vertical else .horizontal }, .{ .expand = .both });
-                defer split.deinit();
-                try @import("grid.zig").renderGrid();
-                @import("../services/music_subsonic.zig").renderLyricsPanel(if (lyrics_below) .bottom else .side);
-            } else {
-                try @import("grid.zig").renderGrid();
-            }
+            try renderPlayerContent();
 
             // Transport controls overlay (play/pause/scrubber/volume). The
             // legacy layout calls this right after the grid (main.zig); the page
@@ -1362,7 +1412,7 @@ pub fn renderPage(r: Route) !void {
         .library => @import("connections.zig").renderLibrary(),
         .connect => @import("connections.zig").render(),
         .settings => drawer.renderTabContent(.Settings),
-        .assistant => if (comptime @import("../core/platform_pure.zig").mobile) drawer.renderTabContent(.AI) else if (!@import("profiles_ui.zig").blocksTab(.AI)) @import("home.zig").renderAssistant(),
+        .assistant => if (comptime @import("builtin").abi.isAndroid()) drawer.renderTabContent(.AI) else if (!@import("profiles_ui.zig").blocksTab(.AI)) @import("home.zig").renderAssistant(),
         .search => if (search_mod.currentScope() == .wallpapers) @import("../services/wallpapers.zig").renderContent() else drawer.renderTabContent(.Search),
         .home => @import("home.zig").render(), // personal hub: metrics + lists
         .browse => {
@@ -1510,15 +1560,32 @@ pub fn phoneBarStateForTest(buf: []u8) []const u8 {
 /// Phone bottom tab bar: Home · Search · Library · Browse · More. Hides with
 /// the rail auto-hide state (scroll down hides, scroll up / bottom-edge touch
 /// / navigation shows), in full-screen readers and under the keyboard.
-fn renderPhoneTabBar() void {
-    phone_tab_rects = @splat(.{});
-    if (!phone_nav.barVisible(.{
+var show_tab_focus = false;
+
+fn phoneTabsVisible() bool {
+    return phone_nav.barVisible(.{
         .on_player = state.app.router.current == .player,
         .immersive_reader = immersiveReaderOpen(),
         .keyboard_open = host_insets.bottom > 0,
         .scroll_visible = rail_auto.visible,
         .hub_open = phone_hub != .none,
-    })) return;
+    });
+}
+
+fn renderPhoneTabBar() void {
+    // A finger leaves keyboard focus on the last tab even after navigating
+    // elsewhere. Only display that outline during keyboard navigation.
+    for (dvui.events()) |event| switch (event.evt) {
+        .key => |key| if (key.action == .down and key.code == .tab) {
+            show_tab_focus = true;
+        },
+        .mouse => |me| if (me.action == .press) {
+            show_tab_focus = false;
+        },
+        else => {},
+    };
+    phone_tab_rects = @splat(.{});
+    if (!phoneTabsVisible()) return;
     var bar = dvui.box(@src(), .{ .dir = .horizontal, .equal_space = true }, .{
         .expand = .horizontal,
         .background = true,
@@ -1553,28 +1620,20 @@ fn phoneTabButton(tab: phone_nav.Tab, active: bool, i: usize) bool {
         .border = dvui.Rect.all(0),
         .corners = theme.dims.rad_md,
         .margin = dvui.Rect.all(0),
-        .padding = .{ .x = 0, .y = (phone_nav.BAR_HEIGHT - phone_nav.MIN_TOUCH) / 2, .w = 0, .h = (phone_nav.BAR_HEIGHT - phone_nav.MIN_TOUCH) / 2 },
+        .padding = dvui.Rect.all(0),
     });
     button.processEvents();
     button.drawBackground();
     phone_tab_rects[i] = button.data().borderRectScale().r;
     const child = button.data().options.strip().override(button.style());
-    var col = dvui.box(@src(), .{ .dir = .vertical }, .{ .gravity_x = 0.5, .gravity_y = 0.5 });
     dvui.icon(@src(), label, phoneTabIcon(tab), .{}, child.override(.{
         .color_text = @import("color_compat.zig").wrap(fg),
         .min_size_content = .{ .w = phone_nav.ICON, .h = phone_nav.ICON },
         .max_size_content = .{ .w = phone_nav.ICON, .h = phone_nav.ICON },
         .gravity_x = 0.5,
+        .gravity_y = 0.5,
     }));
-    dvui.labelNoFmt(@src(), label, .{}, child.override(.{
-        .color_text = @import("color_compat.zig").wrap(fg),
-        .font = dvui.themeGet().font_body.withSize(theme.font_size.small),
-        .gravity_x = 0.5,
-        .margin = dvui.Rect.all(0),
-        .padding = .{ .x = 0, .y = theme.spacing.xxs, .w = 0, .h = 0 },
-    }));
-    col.deinit();
-    if (!active) button.drawFocus();
+    if (!active and show_tab_focus) button.drawFocus();
     const clicked = button.clicked();
     button.deinit();
     return clicked;
@@ -1595,10 +1654,10 @@ fn activatePhoneTab(tab: phone_nav.Tab) void {
     dvui.refresh(null, @src(), null);
 }
 
-/// Browse / More hub: the rail's destinations as an inset-grouped list of
-/// 44pt rows. Picking one navigates and closes the hub.
+/// The phone's Browse grid and More list share a scroll container.
 fn renderPhoneHub() void {
     var scroll = dvui.scrollArea(@src(), .{ .vertical_bar = .hide }, .{
+        .id_extra = @backingInt(phone_hub),
         .expand = .both,
         .background = false,
     });
@@ -1616,36 +1675,180 @@ fn renderPhoneHub() void {
     if (phone_hub == .more) renderMoreHub() else renderBrowseHub();
 }
 
+const browse_sources = WATCH_SOURCES ++ LISTEN_SOURCES ++ READ_SOURCES ++ [_]state.DrawerTab{.Web} ++ CONNECTED_SOURCES;
+const browse_count = 1 + browse_sources.len;
+pub var browse_tile_bounds: [browse_count]dvui.Rect.Physical = @splat(.{});
+
 fn renderBrowseHub() void {
-    components.sectionHeader("Watch");
-    {
-        var card = hubCard(1);
-        defer card.deinit();
-        if (hubRow(i18n.t(.nav_watching), icons.tvg.lucide.tv, state.app.router.current == .watching, 9700)) pickHub(.watching);
-        hubSources(&WATCH_SOURCES, 9710);
+    const waterfall = phone_nav.Waterfall;
+    const available = dvui.parentGet().data().contentRect().w;
+    var grid = waterfall.init(available);
+    const heights = [_]f32{ 148, 108, 128, 112, 144, 116, 108, 136 };
+    var placement: [browse_count]usize = undefined;
+    var sizes: [browse_count]f32 = undefined;
+    const compact = grid.columns > 2 or grid.width < 150;
+    for (0..browse_count) |i| {
+        sizes[i] = if (grid.columns == 1) 104 else heights[i % heights.len] - @as(f32, if (compact) 8 else 0);
+        placement[i] = grid.place(sizes[i]);
     }
-    components.sectionHeader("Listen");
-    {
-        var card = hubCard(2);
-        defer card.deinit();
-        hubSources(&LISTEN_SOURCES, 9730);
-    }
-    components.sectionHeader("Read");
-    {
-        var card = hubCard(3);
-        defer card.deinit();
-        hubSources(&READ_SOURCES, 9750);
-    }
-    components.sectionHeader("Web");
-    {
-        var card = hubCard(4);
-        defer card.deinit();
-        if (hubRow(i18n.t(.nav_browser), iconForTab(.Web), browseSourceActive(.Web), 9770)) {
-            phone_hub = .none;
-            state.navigateToTabNow(.Web);
+    var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
+    defer row.deinit();
+    for (0..grid.columns) |col| {
+        var stack = dvui.box(@src(), .{ .dir = .vertical }, .{
+            .id_extra = col,
+            .min_size_content = .{ .w = grid.width },
+            .max_size_content = dvui.Options.MaxSize.width(grid.width),
+            .margin = .{ .x = if (col > 0) waterfall.gap else 0 },
+        });
+        defer stack.deinit();
+        for (placement, 0..) |target, i| {
+            if (target != col) continue;
+            const source: ?state.DrawerTab = if (i == 0) null else browse_sources[i - 1];
+            if (!browseTile(source, i, grid.width, sizes[i])) continue;
+            if (source) |tab| {
+                phone_hub = .none;
+                if (tab == .Web) {
+                    state.navigateToTabNow(.Web);
+                } else {
+                    state.app.browse_source = tab;
+                    state.app.drawer_tab = tab;
+                    pickHub(.browse);
+                }
+            } else pickHub(.watching);
         }
-        hubSources(&CONNECTED_SOURCES, 9780);
     }
+}
+
+fn categoryColor(source: ?state.DrawerTab) dvui.Color {
+    return if (source) |tab| switch (tab) {
+        .TMDB, .Novels, .Radio => .{ .r = 164, .g = 133, .b = 255 },
+        .YouTube, .Drama, .Music => .{ .r = 252, .g = 111, .b = 144 },
+        .Anime, .Comics, .RSS => .{ .r = 255, .g = 167, .b = 85 },
+        .Iptv, .Podcasts, .Web => .{ .r = 61, .g = 209, .b = 186 },
+        else => theme.colors.accent,
+    } else theme.colors.accent;
+}
+
+/// Empty searches are a launch point for a scoped query. Selecting a type
+/// only changes this search, leaving the user's source preferences intact.
+pub fn renderSearchCategories() void {
+    const kinds = [_]struct { tab: state.DrawerTab, scope: search_mod.scope_model.Scope }{
+        .{ .tab = .TMDB, .scope = .movies_tv },  .{ .tab = .Music, .scope = .music },
+        .{ .tab = .YouTube, .scope = .youtube }, .{ .tab = .Anime, .scope = .anime },
+        .{ .tab = .Iptv, .scope = .live_tv },    .{ .tab = .Podcasts, .scope = .podcasts },
+        .{ .tab = .Comics, .scope = .comics },   .{ .tab = .Radio, .scope = .radio },
+        .{ .tab = .Novels, .scope = .books },    .{ .tab = .RSS, .scope = .rss },
+    };
+    var scroll = dvui.scrollArea(@src(), .{ .vertical_bar = .hide }, .{ .expand = .both, .background = false });
+    defer scroll.deinit();
+    var page = dvui.box(@src(), .{}, .{ .expand = .horizontal, .padding = dvui.Rect.all(12) });
+    defer page.deinit();
+    dvui.labelNoFmt(@src(), i18n.t(.nav_search), .{}, .{
+        .font = dvui.themeGet().font_body.withSize(theme.font_size.display).withWeight(.bold),
+        .margin = .{ .h = 10 },
+    });
+    const available = page.data().contentRect().w;
+    const cols = std.math.clamp(@as(usize, @intFromFloat(@max(1, (available + 10) / 157))), 1, 5);
+    const width = @max(1, (available + 1) / @as(f32, @floatFromInt(cols)) - 10);
+    var flow = dvui.flexbox(@src(), .{ .justify_content = .start }, .{ .expand = .horizontal });
+    defer flow.deinit();
+    for (kinds, 0..) |kind, i| {
+        if (@import("profiles_ui.zig").blocksTab(kind.tab)) continue;
+        const accent = categoryColor(kind.tab);
+        const text = kind.scope.label();
+        const picked = search_mod.currentScope() == kind.scope;
+        var btn: dvui.ButtonWidget = undefined;
+        btn.init(@src(), .{}, .{
+            .id_extra = i,
+            .label = .{ .text = text },
+            .margin = .{ .w = 9, .h = 10 },
+            .padding = .{ .x = 12, .y = 10, .w = 12, .h = 10 },
+            .min_size_content = .{ .w = @max(1, width - 24), .h = 48 },
+            .max_size_content = .{ .w = @max(1, width - 24), .h = 48 },
+            .corners = dvui.CornerRect.all(16),
+            .color_fill = .{ .color = theme.colors.bg_surface.lerp(accent, if (picked) 0.36 else 0.15) },
+            .color_fill_press = .{ .color = theme.colors.bg_surface.lerp(accent, 0.4) },
+            .color_fill_hover = .{ .color = theme.colors.bg_surface.lerp(accent, 0.25) },
+            .background = true,
+            .border = .{},
+        });
+        btn.processEvents();
+        btn.drawBackground();
+        var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .both });
+        dvui.icon(@src(), text, iconForTab(kind.tab), .{}, .{ .min_size_content = .{ .w = 21, .h = 21 }, .gravity_y = 0.5, .color_text = .{ .color = accent }, .margin = .{ .w = 9 } });
+        const f = dvui.themeGet().font_body.withSize(13).withWeight(.bold);
+        var title_buf: [128]u8 = undefined;
+        dvui.labelNoFmt(@src(), components.twoLineTitle(text, f, @max(1, width - 56), &title_buf), .{}, .{ .font = f, .gravity_y = 0.5, .padding = .{} });
+        row.deinit();
+        const clicked = btn.clicked();
+        btn.deinit();
+        if (clicked) {
+            search_mod.changeSearchScope(if (picked) .all else kind.scope);
+            focus_search_next_frame = true;
+            dvui.refresh(null, @src(), null);
+        }
+    }
+}
+
+fn browseTile(source: ?state.DrawerTab, i: usize, width: f32, height: f32) bool {
+    const cc = @import("color_compat.zig");
+    const label = if (source) |tab| tabLabel(tab) else i18n.t(.nav_watching);
+    const glyph = if (source) |tab| iconForTab(tab) else icons.tvg.lucide.tv;
+    const active = if (source) |tab| browseSourceActive(tab) else state.app.router.current == .watching;
+    const accent = categoryColor(source);
+    const base = theme.colors.bg_surface;
+    const stops = [_]dvui.Gradient.Stop{
+        .{ .offset = 0, .color = base.lerp(accent, if (active) 0.48 else 0.30) },
+        .{ .offset = 1, .color = base.lerp(accent, 0.055) },
+    };
+    const fill: dvui.ColorOrGradient = .{ .gradient = .{ .linear = .{ .stops = &stops, .angle_degrees = 120 } } };
+    const size: dvui.Size = .{ .w = width, .h = height };
+    var button: dvui.ButtonWidget = undefined;
+    button.init(@src(), .{}, .{
+        .id_extra = 9700 + i,
+        .label = .{ .text = label },
+        .min_size_content = size,
+        .max_size_content = dvui.Options.MaxSize.size(size),
+        .margin = .{ .h = phone_nav.Waterfall.gap },
+        .padding = dvui.Rect.all(0),
+        .border = dvui.Rect.all(0),
+        .background = true,
+        .corners = dvui.CornerRect.all(18),
+        .color_fill = fill,
+        .color_fill_hover = fill,
+        .color_fill_press = cc.wrap(base.lerp(accent, 0.4)),
+    });
+    button.processEvents();
+    button.drawBackground();
+    browse_tile_bounds[i] = button.data().borderRectScale().r;
+    var layer = dvui.overlay(@src(), .{ .expand = .both });
+    const pad: f32 = if (width < 150 or height < 112) 12 else 16;
+    const font = theme.mediaTitleFont(label, dvui.themeGet().font_body.withWeight(.bold).withSize(if (width < 155) 12 else theme.font_size.subtitle));
+    var buf: [256]u8 = undefined;
+    const text = components.twoLineTitle(label, font, @max(1, width - 2 * pad), &buf);
+    const lines: f32 = if (std.mem.indexOfScalar(u8, text, '\n') != null) 2 else 1;
+    const icon_space = height - 2 * pad - lines * font.lineHeight() - 6;
+    const side: f32 = @max(0, @min(icon_space, if (height >= 128) @as(f32, 44) else 32));
+    if (side >= 14) dvui.icon(@src(), label, glyph, .{}, .{
+        .color_text = cc.wrap(accent.lerp(theme.colors.text_primary, 0.22)),
+        .min_size_content = .{ .w = side, .h = side },
+        .max_size_content = .{ .w = side, .h = side },
+        .gravity_x = 1,
+        .margin = .{ .y = pad, .w = pad },
+        .padding = dvui.Rect.all(0),
+    });
+    dvui.labelNoFmt(@src(), text, .{}, .{
+        .font = font,
+        .gravity_y = 1,
+        .color_text = cc.wrap(theme.colors.text_primary),
+        .margin = .{ .x = pad, .h = pad },
+        .padding = dvui.Rect.all(0),
+    });
+    layer.deinit();
+    if (show_tab_focus) button.drawFocus();
+    const clicked = button.clicked();
+    button.deinit();
+    return clicked;
 }
 
 fn renderMoreHub() void {
@@ -1679,18 +1882,6 @@ fn pickHub(route: Route) void {
     dvui.refresh(null, @src(), null);
 }
 
-fn hubSources(sources: []const state.DrawerTab, id: usize) void {
-    for (sources, 0..) |source, i| {
-        if (hubRow(tabLabel(source), iconForTab(source), browseSourceActive(source), id + i + 1)) {
-            phone_hub = .none;
-            state.app.browse_source = source;
-            state.app.drawer_tab = source;
-            state.app.router.navigate(.browse);
-            dvui.refresh(null, @src(), null);
-        }
-    }
-}
-
 fn hubCard(id: usize) *dvui.BoxWidget {
     return dvui.box(@src(), .{ .dir = .vertical }, .{
         .id_extra = id,
@@ -1701,6 +1892,8 @@ fn hubCard(id: usize) *dvui.BoxWidget {
         .padding = dvui.Rect.all(theme.spacing.xs),
     });
 }
+
+pub var settings_row_bounds: dvui.Rect.Physical = .{};
 
 fn hubRow(label: []const u8, glyph: []const u8, active: bool, id: usize) bool {
     const fill = if (active) theme.colors.bg_selected else transparent;
@@ -1721,6 +1914,7 @@ fn hubRow(label: []const u8, glyph: []const u8, active: bool, id: usize) bool {
         .margin = dvui.Rect.all(0),
         .padding = .{ .x = theme.spacing.md, .y = theme.spacing.xs, .w = theme.spacing.sm, .h = theme.spacing.xs },
     });
+    if (id == 9830) settings_row_bounds = button.data().borderRectScale().r;
     button.processEvents();
     button.drawBackground();
     var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .both });

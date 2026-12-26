@@ -162,6 +162,19 @@ int main(int argc, char** argv) try {
     require(torrent_disk_free_bytes("") == -1 && torrent_disk_free_bytes(nullptr) == -1, "empty path reported space");
     std::cout << "PASS: transfer facts, pause flag, upload counter, disk free\n";
 
+    // The phone's initial metadata poll must not request a full playback
+    // window before the container gate has selected its byte ranges.
+    const int last = files.num_pieces() - 1;
+    const int first = int(size_a / piece_size);
+    require(!node->handle.have_piece(lt::piece_index_t(first)), "fixture already contains header");
+    prime_stream_header(node->handle, first);
+    wait_for([&]{ return node->handle.piece_priority(lt::piece_index_t(first)) == lt::top_priority; },
+             "startup did not prioritize the header");
+    require(node->handle.piece_priority(lt::piece_index_t(last)) == lt::dont_download,
+            "metadata poll requested unrelated tail pieces");
+    require(node->handle.piece_priority(lt::piece_index_t(first + 1)) == lt::dont_download,
+            "metadata poll requested an entire playback window");
+
     // ── RAM streams refuse the disk-window call ──
     auto ram_ses = static_cast<SessionContext*>(torrent_init());
     local_only(ram_ses);

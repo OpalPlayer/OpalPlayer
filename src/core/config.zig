@@ -134,6 +134,7 @@ fn saveChecked() !void {
     setKey("playback_speed", fmtFloat(&fb, @floatCast(state.app.playback_speed)));
     setKey("playback_muted", if (state.app.playback_muted) "1" else "0");
     setKey("video_frame_mode", @tagName(state.app.video_fill_mode));
+    if (@import("builtin").os.tag == .ios) setKey("landscape_frame_mode", @tagName(state.app.landscape_fill_mode));
     setKey("translate_lang", state.app.translate_lang_buf[0..state.app.translate_lang_len]);
     setKey("translate_enabled", if (state.app.translate_enabled) "1" else "0");
     setKey("tts_voice", state.app.tts_voice_buf[0..state.app.tts_voice_len]);
@@ -480,7 +481,7 @@ pub fn load() void {
     }
 
     remote.applyBinding(restored_bind, restored_port);
-    if (!@import("platform_pure.zig").mobile and state.app.web_remote_enabled and !state.app.is_headless) remote.start();
+    if (!@import("builtin").abi.isAndroid() and state.app.web_remote_enabled and !state.app.is_headless) remote.start();
 
     // Restore after every row: credentials can appear after the connected row.
     @import("../services/opds.zig").setConfiguredConnected(restore_opds_connected);
@@ -773,6 +774,8 @@ fn applyConfig(key: []const u8, val: []const u8) void {
             @memcpy(state.app.video_aspect_buf[0..val.len], val);
             state.app.video_aspect_len = val.len;
         }
+    } else if (std.mem.eql(u8, key, "landscape_frame_mode")) {
+        state.app.landscape_fill_mode = std.meta.stringToEnum(state.VideoFillMode, val) orelse .cover;
     } else if (std.mem.eql(u8, key, "video_frame_mode")) {
         state.app.video_fill_mode = if (std.mem.eql(u8, val, "cover")) .cover else if (std.mem.eql(u8, val, "balanced")) .balanced else .fit;
     } else if (std.mem.eql(u8, key, "translate_lang")) {

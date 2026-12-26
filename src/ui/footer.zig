@@ -42,6 +42,46 @@ var more_menu_bar_fit: footer_pure.BarLayout = footer_pure.barLayout(0);
 var more_menu_bar_pt: f32 = 0;
 /// More menu content height measured last frame — sizes the panel to fit.
 var more_menu_content_h: f32 = 1000;
+const OptionsPage = enum(u8) { playback, video, cast };
+var options_page: OptionsPage = .playback;
+
+fn phoneChoices(src: std.builtin.SourceLocation, labels: []const []const u8, selected: usize) ?usize {
+    var row = dvui.box(src, .{ .dir = .horizontal, .equal_space = true }, .{
+        .expand = .horizontal,
+        .background = true,
+        .color_fill = @import("color_compat.zig").wrap(theme.colors.bg_surface),
+        .corners = theme.dims.rad_sm,
+    });
+    defer row.deinit();
+    var picked: ?usize = null;
+    for (labels, 0..) |label, i| {
+        const active = i == selected;
+        if (dvui.button(@src(), label, .{}, .{
+            .id_extra = i,
+            .expand = .horizontal,
+            .gravity_y = 0.5,
+            .min_size_content = .{ .w = 0, .h = ml_pure.MIN_TOUCH },
+            .max_size_content = dvui.Options.MaxSize.height(ml_pure.MIN_TOUCH),
+            .font = dvui.themeGet().font_body.withSize(if (labels.len > 3) 12 else 14),
+            .margin = dvui.Rect.all(0),
+            .padding = dvui.Rect.all(0),
+            .border = dvui.Rect.all(0),
+            .corners = theme.dims.rad_sm,
+            .color_fill = @import("color_compat.zig").wrap(if (active) theme.colors.bg_selected else theme.transparent),
+            .color_fill_hover = @import("color_compat.zig").wrap(if (active) theme.colors.bg_selected else theme.transparent),
+            .color_text = @import("color_compat.zig").wrap(if (active) theme.colors.accent else theme.colors.text_secondary),
+        })) picked = i;
+    }
+    return picked;
+}
+
+fn phoneOptionsHeader() void {
+    var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .margin = .{ .h = 4 } });
+    defer row.deinit();
+    if (phoneChoices(@src(), &.{ "Playback", "Video", "Cast" }, @backingInt(options_page))) |i| options_page = @fromBackingInt(@intCast(i));
+    if (components.iconButtonTouch(@src(), icons.tvg.lucide.x, "Dismiss options", ml_pure.MIN_TOUCH, 18)) closePickers();
+}
+
 pub const MediaLayoutForTest = struct {
     menu_count: usize = 0,
     youtube_quality: dvui.Rect.Physical = .{},
@@ -130,6 +170,7 @@ pub fn closePickers() void {
 
 /// All footer picker chips share one open slot.
 fn togglePicker(kind: PickerKind) void {
+    if (kind == .more) options_page = .playback;
     const from_overflow = open_picker == .more;
     const was_open = open_picker == kind and !state.app.sub_picker_open;
     closePickers();
@@ -516,6 +557,7 @@ pub fn renderSubPicker() void {
     });
     defer pad.deinit();
 
+    const phone = @import("builtin").os.tag == .ios and @min(dvui.windowRect().w, dvui.windowRect().h) < 600;
     const engine_busy = engine.state == .searching or engine.state == .downloading;
 
     // ── Search row: free-text query + one accent action ──
@@ -528,10 +570,10 @@ pub fn renderSubPicker() void {
 
         var te = dvui.textEntry(@src(), .{
             .text = .{ .buffer = &state.app.sub_search_buf },
-            .placeholder = "Search a title — e.g. The Boys S01E01",
+            .placeholder = if (phone) "Title or episode" else "Search a title — e.g. The Boys S01E01",
         }, .{
             .expand = .horizontal,
-            .min_size_content = .{ .w = 200, .h = 20 },
+            .min_size_content = .{ .w = if (phone) 64 else 200, .h = 20 },
             .color_fill = @import("color_compat.zig").wrap(theme.colors.bg_elevated),
             .color_border = @import("color_compat.zig").wrap(theme.colors.border_subtle),
             .color_text = @import("color_compat.zig").wrap(player_text),
@@ -563,6 +605,10 @@ pub fn renderSubPicker() void {
             }
         }
 
+        if (phone) {
+            row.deinit();
+            row = dvui.box(@src(), .{ .dir = .horizontal, .equal_space = true }, .{ .expand = .horizontal });
+        }
         // Re-detect from the playing file — quiet secondary.
         if (dvui.button(@src(), "Auto", .{}, .{
             .color_fill = @import("color_compat.zig").wrap(theme.colors.bg_elevated),
@@ -605,7 +651,7 @@ pub fn renderSubPicker() void {
             .margin = .{ .x = 0, .y = 0, .w = 0, .h = theme.spacing.xs },
         });
         defer meta.deinit();
-        if (engine.query_len > 0) {
+        if (!phone and engine.query_len > 0) {
             var q_buf: [160]u8 = undefined;
             const q_show = text_mod.safeUtf8Buf(engine.query_buf[0..@min(engine.query_len, 120)], &q_buf);
             var lbl_buf: [176]u8 = undefined;
@@ -632,7 +678,7 @@ pub fn renderSubPicker() void {
     // ── Live status while any worker runs ── (worker states have no UI wake
     // of their own — the spinner row's refresh keeps the modal repainting.)
     if (engine.state == .searching) {
-        subStatusRow("Scouring OpenSubtitles and Addic7ed…", 57010);
+        subStatusRow(if (phone) "Searching…" else "Scouring OpenSubtitles and Addic7ed…", 57010);
     } else if (engine.state == .downloading) {
         subStatusRow("Downloading subtitle…", 57011);
     } else if (subs.is_searching.load(.acquire) or subs.is_downloading.load(.acquire)) {
@@ -653,6 +699,10 @@ pub fn renderSubPicker() void {
 
     // ── Empty state ──
     if (engine.result_count == 0 and keyed_count == 0 and !any_busy) {
+        if (phone) {
+            _ = dvui.label(@src(), "{s}", .{if (engine.state == .failed) "Try a different title." else "No subtitles found."}, .{ .gravity_x = 0.5 });
+            return;
+        }
         if (engine.state == .failed) {
             components.emptyState(icons.tvg.lucide.captions, "Nothing surfaced", "Try a shorter title, or switch the search language from the globe chip.");
         } else {
@@ -877,6 +927,27 @@ fn mobileBarButton(src: std.builtin.SourceLocation, id: usize, icon: []const u8,
     return hit;
 }
 
+pub fn phoneDockHeight() f32 {
+    return if (activeMediaPlayer() != null) ml_pure.BAR_HEIGHT else 0;
+}
+
+pub fn renderPhoneDock() void {
+    const p = activeMediaPlayer() orelse return;
+    const playback = p.playbackSnapshot();
+    var row = dvui.box(@src(), .{ .dir = .horizontal }, .{
+        .expand = .horizontal,
+        .min_size_content = .{ .w = 0, .h = ml_pure.BAR_HEIGHT },
+        .max_size_content = .{ .w = std.math.floatMax(f32), .h = ml_pure.BAR_HEIGHT },
+        .background = true,
+        .color_fill = @import("color_compat.zig").wrap(theme.colors.bg_app),
+    });
+    defer row.deinit();
+    if (mobileBarButton(@src(), 801, if (playback.paused) icons.tvg.lucide.play else icons.tvg.lucide.pause, false, "Play/Pause", .none)) p.togglePause();
+    renderScrubber(p, playback.percent(), playback.time_pos, playback.duration, @import("../core/io_global.zig").milliTimestamp());
+    if (mobileBarButton(@src(), 802, icons.tvg.lucide.@"maximize-2", false, "Open player", .none)) state.app.router.navigate(.player);
+    if (mobileBarButton(@src(), 803, icons.tvg.lucide.x, false, "Close player", .none)) state.app.pending_remove_player_idx = @intCast(state.app.active_player_idx);
+}
+
 /// Compact mobile transport: a single full-width row. Everything else
 /// (fullscreen, picture, seek +/-10s, aspect, chapters, close...) stays behind
 /// the more (ellipsis) popover.
@@ -902,38 +973,43 @@ fn renderMobileBar(active_p: *player.MediaPlayer, toggle_icon: []const u8, perce
     if (mobileBarButton(@src(), 4, icons.tvg.lucide.@"ellipsis-vertical", open_picker == .more, "Playback options", .more)) togglePicker(.more);
 }
 
+pub fn seekBoundsForTest() dvui.Rect.Physical {
+    return scrubber_wheel_rect;
+}
+
 /// Touch seek over the full-height band (>= 44pt hit area). dvui.slider always
 /// draws a hollow ring knob we cannot restyle, so mobile owns the input and
-/// paints a solid accent dot itself. Returns true when the fraction changed.
-fn mobileSeekInput(fraction: *f32) bool {
+/// paints a solid accent dot itself. Commit only on release so a drag
+/// does not repeatedly flush the decoder or restart network buffering.
+fn mobileSeekInput(fraction: *f32, now_ms: i64) bool {
     const ml = @import("mobile_layout_pure.zig");
+    const Drag = struct {
+        var preview: f32 = 0;
+    };
     var hit = dvui.box(@src(), .{}, .{ .expand = .both, .min_size_content = .{ .w = 100, .h = ml.BAR_HEIGHT } });
     defer hit.deinit();
     const rs = hit.data().contentRectScale();
-    var changed = false;
+    var commit = false;
     for (dvui.events()) |*e| {
         if (!dvui.eventMatch(e, .{ .id = hit.data().id, .r = rs.r })) continue;
         if (e.evt != .mouse) continue;
         const me = e.evt.mouse;
-        var p: ?dvui.Point.Physical = null;
         if (me.action == .press and me.button.pointer()) {
             dvui.captureMouse(hit.data(), e.num);
-            e.handle(@src(), hit.data());
-            p = me.p;
-        } else if (me.action == .motion and dvui.captured(hit.data().id)) {
-            e.handle(@src(), hit.data());
-            p = me.p;
+            commit = false;
         } else if (me.action == .release and me.button.pointer() and dvui.captured(hit.data().id)) {
             dvui.captureMouse(null, e.num);
             dvui.dragEnd(me.button);
-            e.handle(@src(), hit.data());
-        }
-        if (p) |pp| {
-            fraction.* = ml.seekFraction(pp.x, rs.r.x, rs.r.w);
-            changed = true;
-        }
+            commit = true;
+        } else if (me.action != .motion or !dvui.captured(hit.data().id)) continue;
+        e.handle(@src(), hit.data());
+        Drag.preview = ml.seekFraction(me.p.x, rs.r.x, rs.r.w);
     }
-    return changed;
+    if (commit or dvui.captured(hit.data().id)) {
+        state.app.last_mouse_move_ms = now_ms;
+        fraction.* = Drag.preview;
+    }
+    return commit;
 }
 
 /// Natural widths of the full player's transport and utility groups from the
@@ -1030,7 +1106,7 @@ fn renderScrubber(
         }
     };
 
-    {
+    if (!mobile_bar or srow.data().contentRect().w >= elapsed_w + trailing_w + 138) {
         _ = dvui.label(@src(), "{s}", .{ElapsedClock.get(t_sec)}, .{
             .color_text = @import("color_compat.zig").wrap(player_text),
             .font = dvui.themeGet().font_body.withSize(theme.font_size.small),
@@ -1133,7 +1209,9 @@ fn renderScrubber(
     // The piece-map fetch + scan used to run every frame (~30fps); both numbers
     // are cached at ~2Hz keyed on the torrent id (same idiom as PipCache below —
     // switching to a different torrent invalidates it immediately).
-    const played_frac = footer_pure.percentToFrac(percent_pos);
+    var slider_pct: f32 = footer_pure.percentToFrac(percent_pos);
+    const released = mobile_bar and mobileSeekInput(&slider_pct, now_ms);
+    const played_frac = slider_pct;
     if (active_p.current_torrent_id >= 0) {
         const BufCache = struct {
             var tid: i32 = -1;
@@ -1258,8 +1336,7 @@ fn renderScrubber(
 
     // Keep DVUI keyboard and accessibility support. Hide its native knob,
     // whose border is painted even when the slider colors are transparent.
-    var slider_pct: f32 = played_frac;
-    const changed = if (mobile_bar) mobileSeekInput(&slider_pct) else blk: {
+    const changed = if (mobile_bar) released else blk: {
         var slider_data: dvui.WidgetData = undefined;
         const before = dvui.alpha(0);
         const moved = dvui.slider(@src(), .{ .fraction = &slider_pct }, .{
@@ -1283,15 +1360,23 @@ fn renderScrubber(
         // Throttle routed through footer_pure: the tests pin BOTH halves of the
         // rule — a fast drag is rate-limited, but a big jump (a click far from
         // the playhead) is never swallowed by the rate limit.
-        if (footer_pure.shouldSeek(now_ms, S.last_seek_ms, seek_pct, S.last_seek_pct)) {
-            var buf: [64]u8 = undefined;
-            if (@import("opal-fmt").bufPrintZ(&buf, "seek {d:.2} absolute-percent+keyframes", .{seek_pct})) |seek_cmd| {
-                _ = c.mpv.mpv_command_string(active_p.mpv_ctx, seek_cmd.ptr);
-            } else |_| {}
-
-            if (active_p.current_torrent_id >= 0 and footer_pure.shouldPrioritize(now_ms, S.last_seek_ms)) {
+        if (mobile_bar or footer_pure.shouldSeek(now_ms, S.last_seek_ms, seek_pct, S.last_seek_pct)) {
+            if (mobile_bar and active_p.proxy_handle.isValid() and active_p.current_torrent_id >= 0) {
+                // Stop waiting for obsolete pieces. The next HTTP Range request
+                // sets the actual byte target, including for variable bitrate.
+                c.mpv.torrent_cancel_reads(state.torrentSession(), active_p.current_torrent_id);
+            } else if (active_p.current_torrent_id >= 0 and (mobile_bar or footer_pure.shouldPrioritize(now_ms, S.last_seek_ms))) {
                 @import("../player/torrent_deadlines.zig").seekToPercent(state.torrentSession(), active_p.current_torrent_id, active_p.selected_file_idx, seek_pct);
             }
+            var buf: [64]u8 = undefined;
+            const command = if (mobile_bar and safe_dur > 0)
+                @import("opal-fmt").bufPrintZ(&buf, "seek {d:.3} absolute+exact", .{safe_dur * slider_pct})
+            else
+                @import("opal-fmt").bufPrintZ(&buf, "seek {d:.2} absolute-percent+keyframes", .{seek_pct});
+            if (command) |seek_cmd| {
+                const result = c.mpv.mpv_command_string(active_p.mpv_ctx, seek_cmd.ptr);
+                if (mobile_bar and result < 0) state.showToast("Can't seek in this stream");
+            } else |_| {}
 
             S.last_seek_ms = now_ms;
             S.last_seek_pct = seek_pct;
@@ -1448,6 +1533,7 @@ fn pickerChipAtGravity(
     gravity_y: f32,
 ) bool {
     const in_menu = gravity_y == 0;
+    const row_height: f32 = if (in_menu and @import("../core/platform_pure.zig").mobile) ml_pure.MIN_TOUCH else 30;
     const quality_badge = !in_menu and kind == .quality and chip_text.len > 0;
     var btn = dvui.box(src, .{ .dir = .horizontal }, .{
         .id_extra = id_extra,
@@ -1459,8 +1545,8 @@ fn pickerChipAtGravity(
         // Menu rows span the panel so hover fills line up instead of hugging
         // each label at a different width.
         .expand = if (in_menu) .horizontal else .none,
-        .min_size_content = .{ .w = 0, .h = 30 },
-        .max_size_content = .{ .w = std.math.floatMax(f32), .h = 30 },
+        .min_size_content = .{ .w = 0, .h = row_height },
+        .max_size_content = .{ .w = std.math.floatMax(f32), .h = row_height },
         .gravity_y = gravity_y,
     });
 
@@ -1539,6 +1625,8 @@ fn currentTrackChipText(
     track_type: []const u8,
     out_buf: []u8,
 ) struct { text: []const u8, active: bool } {
+    // Hiding captions deliberately preserves mpv's selected track.
+    if (std.mem.eql(u8, track_type, "sub") and !state.app.subtitles_enabled) return .{ .text = "Off", .active = false };
     const C = track_chip_cache;
     const slot: usize = if (std.mem.eql(u8, track_type, "audio")) 0 else 1;
     const key = @intFromPtr(ctx);
@@ -1631,7 +1719,7 @@ fn currentAudioDevicePinned(ctx: *c.mpv.mpv_handle) bool {
 /// by the toolbar aspect chip in this file.
 pub fn currentAspectChipText(ctx: *c.mpv.mpv_handle) []const u8 {
     const configured = state.app.video_aspect_buf[0..state.app.video_aspect_len];
-    if (std.mem.eql(u8, configured, "-1")) return switch (state.app.video_fill_mode) {
+    if (std.mem.eql(u8, configured, "-1")) return switch (state.videoFrameMode().*) {
         .fit => "Auto",
         .balanced => "Balanced",
         .cover => "Fill",
@@ -2486,63 +2574,141 @@ pub fn renderLiquidGlassOverlay() void {
             media_layout_for_test.youtube_quality = .{};
         }
         var open = true;
-        var fw = pickers.beginDropUp(@src(), .more, 300, footer_pure.moreMenuHeight(more_menu_content_h), &open);
+        const phone = @import("builtin").os.tag == .ios and @min(dvui.windowRect().w, dvui.windowRect().h) < 600;
+        // Stable outer frame: a wrapped row or changing transfer status must
+        // never move the controls under a finger. Only the body scrolls.
+        var fw = pickers.beginDropUp(@src(), .more, if (phone) 352 else 300, if (phone) 324 else footer_pure.moreMenuHeight(more_menu_content_h), &open);
         defer fw.deinit();
-        pickers.dropUpTitle(@src(), icons.tvg.lucide.settings, "Playback options");
-        var options_scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both, .background = false });
+        if (phone) phoneOptionsHeader() else pickers.dropUpTitle(@src(), icons.tvg.lucide.settings, "Playback options");
+        const controls = !phone or options_page == .playback;
+        const video = !phone or options_page == .video;
+        const casting = !phone or options_page == .cast;
+        var options_scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both, .background = false, .id_extra = if (phone) @backingInt(options_page) else 0 });
         defer options_scroll.deinit();
         // Content size from the previous layout pass; next frame fits to it.
-        more_menu_content_h = options_scroll.si.virtual_size.h;
-        if (!compact and is_paused and active_p.texture != null and state.app.router.current == .player) {
-            if (pickerMenuChip(@src(), 732, icons.tvg.lucide.@"eye-off", "Hide controls", false, "Move the pointer or press a key to show controls again", .none)) {
-                closePickers();
-                state.app.frame_focus = true;
-                dvui.refresh(null, @src(), null);
+        if (!phone) more_menu_content_h = options_scroll.si.virtual_size.h;
+        if (comptime @import("builtin").os.tag == .ios) {
+            if (casting) renderIOSCastMenu();
+            if (controls) {
+                const channels = @import("../services/live_tv_session.zig");
+                if (channels.active()) {
+                    if (channels.listLen() > 1) {
+                        if (pickerMenuChip(@src(), 750, icons.tvg.lucide.@"chevron-first", "Previous channel", false, "Previous channel", .none)) {
+                            channels.zap(.prev);
+                            closePickers();
+                        }
+                        if (pickerMenuChip(@src(), 751, icons.tvg.lucide.@"chevron-last", "Next channel", false, "Next channel", .none)) {
+                            channels.zap(.next);
+                            closePickers();
+                        }
+                        if (pickerMenuChip(@src(), 752, icons.tvg.lucide.@"chevron-left", "Last watched channel", false, "Return to previous station", .none)) {
+                            channels.back();
+                            closePickers();
+                        }
+                    }
+                    if (pickerMenuChip(@src(), 753, icons.tvg.lucide.tv, "Channel guide", false, "Show current and next programme", .none)) {
+                        _ = channels.handleKey(.tab, false);
+                        closePickers();
+                    }
+                    if (pickerMenuChip(@src(), 754, icons.tvg.lucide.@"fast-forward", "Go live", false, "Return to live playback", .none)) {
+                        channels.goLive();
+                        closePickers();
+                    }
+                }
+                const speeds = [_]f64{ 0.5, 0.75, 1, 1.25, 1.5, 2 };
+                const labels = [_][]const u8{ "0.5×", "0.75×", "1×", "1.25×", "1.5×", "2×" };
+                const selected = for (speeds, 0..) |rate, i| {
+                    if (@abs(playback.speed - rate) < 0.001) break i;
+                } else speeds.len;
+                if (if (phone) phoneChoices(@src(), &labels, selected) else components.segment(@src(), &labels, selected)) |index| {
+                    var speed = speeds[index];
+                    _ = c.mpv.mpv_set_property_async(active_p.mpv_ctx, 0, "speed", c.mpv.MPV_FORMAT_DOUBLE, &speed);
+                }
+                if (phone) {
+                    var pair = dvui.box(@src(), .{ .dir = .horizontal, .equal_space = true }, .{ .expand = .horizontal });
+                    defer pair.deinit();
+                    if (pickerMenuChip(@src(), 715, icons.tvg.lucide.rewind, "Back 10s", false, "Seek back", .none)) _ = c.mpv.mpv_command_string(active_p.mpv_ctx, "seek -10");
+                    if (pickerMenuChip(@src(), 716, icons.tvg.lucide.@"fast-forward", "Forward 10s", false, "Seek forward", .none)) _ = c.mpv.mpv_command_string(active_p.mpv_ctx, "seek 10");
+                }
+                if (pickerMenuChip(@src(), 740, icons.tvg.lucide.@"volume-x", if (playback.muted) "Unmute" else "Mute", playback.muted, "Toggle sound", .none)) {
+                    _ = c.mpv.mpv_command_string(active_p.mpv_ctx, "cycle mute");
+                }
+                if (pickerMenuChip(@src(), 741, icons.tvg.lucide.languages, "Language learning", state.app.lang_learn_enabled, "Hear subtitles and save flashcards", .none)) {
+                    state.app.lang_learn_enabled = !state.app.lang_learn_enabled;
+                    @import("../services/lang_learn.zig").onToggle(state.app.lang_learn_enabled);
+                    state.markConfigDirty();
+                    closePickers();
+                }
+                if (pickerMenuChip(@src(), 764, icons.tvg.lucide.mic, "Ask Opal", false, "Dictate a scene jump or playback command", .none)) {
+                    closePickers();
+                    @import("../services/ai_voice.zig").opal_ios_dictate();
+                }
+            }
+            if (video) {
+                if (pickerMenuChip(@src(), 742, icons.tvg.lucide.info, "Media information", state.app.media_info_open, "Show media information", .none)) {
+                    state.app.media_info_open = true;
+                    closePickers();
+                }
+                if (pickerMenuChip(@src(), 743, icons.tvg.lucide.activity, "Playback statistics", state.app.stats_overlay_open, "Toggle playback statistics", .none)) {
+                    state.app.stats_overlay_open = !state.app.stats_overlay_open;
+                    closePickers();
+                }
             }
         }
-        const tv_lib = @import("../services/tv_library.zig");
-        if (tv_lib.playingEpisode()) {
-            if (pickerMenuChip(@src(), 717, icons.tvg.lucide.@"chevron-first", "Previous episode", tv_lib.neighborEpisode(-1) != null, "Previous episode", .none)) {
-                if (tv_lib.neighborEpisode(-1) != null) tv_lib.playNeighborEpisode(-1);
+        if (controls) {
+            if (!compact and is_paused and active_p.texture != null and state.app.router.current == .player) {
+                if (pickerMenuChip(@src(), 732, icons.tvg.lucide.@"eye-off", "Hide controls", false, "Move the pointer or press a key to show controls again", .none)) {
+                    closePickers();
+                    state.app.frame_focus = true;
+                    dvui.refresh(null, @src(), null);
+                }
             }
-            if (pickerMenuChip(@src(), 718, icons.tvg.lucide.@"chevron-last", "Next episode", tv_lib.neighborEpisode(1) != null, "Next episode", .none)) {
-                if (tv_lib.neighborEpisode(1) != null) tv_lib.playNeighborEpisode(1);
+            const tv_lib = @import("../services/tv_library.zig");
+            if (tv_lib.playingEpisode()) {
+                if (pickerMenuChip(@src(), 717, icons.tvg.lucide.@"chevron-first", "Previous episode", tv_lib.neighborEpisode(-1) != null, "Previous episode", .none)) {
+                    if (tv_lib.neighborEpisode(-1) != null) tv_lib.playNeighborEpisode(-1);
+                }
+                if (pickerMenuChip(@src(), 718, icons.tvg.lucide.@"chevron-last", "Next episode", tv_lib.neighborEpisode(1) != null, "Next episode", .none)) {
+                    if (tv_lib.neighborEpisode(1) != null) tv_lib.playNeighborEpisode(1);
+                }
             }
-        }
-        if (playback.playlist_count > 1 and !more_menu_bar_fit.skip_buttons) {
-            if (pickerMenuChip(@src(), 719, icons.tvg.lucide.@"skip-back", "Previous track", playback.playlist_pos > 0, "Previous track", .none)) _ = c.mpv.mpv_command_string(active_p.mpv_ctx, "playlist-prev");
-            if (pickerMenuChip(@src(), 720, icons.tvg.lucide.@"skip-forward", "Next track", playback.playlist_pos + 1 < playback.playlist_count, "Next track", .none)) _ = c.mpv.mpv_command_string(active_p.mpv_ctx, "playlist-next");
-        }
-        if (skip_segments.current()) |cur| {
-            if (pickerMenuChip(@src(), 721, icons.tvg.lucide.@"skip-forward", skip_policy.buttonLabel(cur.decision), true, "Skip this segment", .none)) skip_segments.requestSkip();
-        }
+            if (playback.playlist_count > 1 and !more_menu_bar_fit.skip_buttons) {
+                if (pickerMenuChip(@src(), 719, icons.tvg.lucide.@"skip-back", "Previous track", playback.playlist_pos > 0, "Previous track", .none)) _ = c.mpv.mpv_command_string(active_p.mpv_ctx, "playlist-prev");
+                if (pickerMenuChip(@src(), 720, icons.tvg.lucide.@"skip-forward", "Next track", playback.playlist_pos + 1 < playback.playlist_count, "Next track", .none)) _ = c.mpv.mpv_command_string(active_p.mpv_ctx, "playlist-next");
+            }
+            if (skip_segments.current()) |cur| {
+                if (pickerMenuChip(@src(), 721, icons.tvg.lucide.@"skip-forward", skip_policy.buttonLabel(cur.decision), true, "Skip this segment", .none)) skip_segments.requestSkip();
+            }
 
-        if (comptime @import("../core/platform_pure.zig").mobile) {
-            if (pickerMenuChip(@src(), 730, icons.tvg.lucide.x, "Close player", false, "Close this player", .none)) {
-                state.app.pending_remove_player_idx = @as(i32, @intCast(state.app.active_player_idx));
-                closePickers();
+            if (comptime @import("../core/platform_pure.zig").mobile) {
+                if (pickerMenuChip(@src(), 730, icons.tvg.lucide.x, "Close player", false, "Close this player", .none)) {
+                    state.app.pending_remove_player_idx = @as(i32, @intCast(state.app.active_player_idx));
+                    closePickers();
+                }
             }
         }
         // Fullscreen, picture and ±10s duplicate bar buttons; list them only
         // once the bar has shed them (barLayout.skip_buttons).
-        const shed = !more_menu_bar_fit.skip_buttons;
-        if (more_menu_bar_pt < 540 and pickerMenuChip(@src(), 713, icons.tvg.lucide.@"maximize-2", "Fullscreen", false, "Toggle fullscreen", .none)) {
-            if (state.app.fullscreen_player_idx != null) state.app.fullscreen_player_idx = null else state.app.fullscreen_player_idx = state.app.active_player_idx;
-            closePickers();
+        if (video) {
+            const shed = !more_menu_bar_fit.skip_buttons;
+            if (!compact and more_menu_bar_pt < 540 and pickerMenuChip(@src(), 713, icons.tvg.lucide.@"maximize-2", "Fullscreen", false, "Toggle fullscreen", .none)) {
+                if (state.app.fullscreen_player_idx != null) state.app.fullscreen_player_idx = null else state.app.fullscreen_player_idx = state.app.active_player_idx;
+                closePickers();
+            }
+            const av_pure = @import("../player/av_pure.zig");
+            const current_picture = av_pure.picturePresetFromInt(state.app.picture_preset);
+            var picture_label_buf: [64]u8 = undefined;
+            const picture_label = std.fmt.bufPrint(&picture_label_buf, "Picture: {s}", .{av_pure.pictureLabel(current_picture)}) catch "Picture preset";
+            if (shed and pickerMenuChip(@src(), 714, icons.tvg.lucide.sparkles, picture_label, current_picture != .auto, "Cycle picture preset", .none)) {
+                state.app.picture_preset = (state.app.picture_preset + 1) % 6;
+                for (state.app.players.items) |p| player.applyPicturePreset(p);
+                state.markConfigDirty();
+            }
         }
-        const av_pure = @import("../player/av_pure.zig");
-        const current_picture = av_pure.picturePresetFromInt(state.app.picture_preset);
-        var picture_label_buf: [64]u8 = undefined;
-        const picture_label = std.fmt.bufPrint(&picture_label_buf, "Picture: {s}", .{av_pure.pictureLabel(current_picture)}) catch "Picture preset";
-        if (shed and pickerMenuChip(@src(), 714, icons.tvg.lucide.sparkles, picture_label, current_picture != .auto, "Cycle picture preset", .none)) {
-            state.app.picture_preset = (state.app.picture_preset + 1) % 6;
-            for (state.app.players.items) |p| player.applyPicturePreset(p);
-            state.markConfigDirty();
-        }
-        if (more_menu_bar_pt < 720 and pickerMenuChip(@src(), 715, icons.tvg.lucide.rewind, "Back 10 seconds", false, "Seek back", .none)) _ = c.mpv.mpv_command_string(active_p.mpv_ctx, "seek -10");
-        if (more_menu_bar_pt < 720 and pickerMenuChip(@src(), 716, icons.tvg.lucide.@"fast-forward", "Forward 10 seconds", false, "Seek forward", .none)) _ = c.mpv.mpv_command_string(active_p.mpv_ctx, "seek 10");
+        if (!phone and more_menu_bar_pt < 720 and pickerMenuChip(@src(), 715, icons.tvg.lucide.rewind, "Back 10 seconds", false, "Seek back", .none)) _ = c.mpv.mpv_command_string(active_p.mpv_ctx, "seek -10");
+        if (!phone and more_menu_bar_pt < 720 and pickerMenuChip(@src(), 716, icons.tvg.lucide.@"fast-forward", "Forward 10 seconds", false, "Seek forward", .none)) _ = c.mpv.mpv_command_string(active_p.mpv_ctx, "seek 10");
         // Continuum: "Continue on…" each paired device (Settings > Device sync).
-        {
+        if (casting) {
             const handoff = @import("../services/handoff.zig");
             const ls = &state.app.lsync;
             for (ls.peers[0..ls.peer_count], 0..) |*peer, pi| {
@@ -2556,54 +2722,55 @@ pub fn renderLiquidGlassOverlay() void {
             }
         }
 
-        // This is a source control, so it remains reachable while loading,
-        // after a low-resolution fallback, and when returning from audio only.
-        if (active_p.isYoutubeSource()) {
-            var quality_buf: [32]u8 = undefined;
-            const height = if (active_p.youtube_active_height > 0) @as(i64, active_p.youtube_active_height) else active_p.cached_video_height;
-            const quality = if (height > 0) std.fmt.bufPrint(&quality_buf, "Quality: {d}p", .{height}) catch "Quality" else "Stream quality";
-            if (pickerMenuChip(@src(), 711, icons.tvg.lucide.monitor, quality, true, "YouTube stream quality", .quality)) togglePicker(.quality);
-        }
-
-        // Aspect — reports state rather than acting; sheds with the
-        // secondary chips before anything you press to control playback.
-        {
-            const ar_text = currentAspectChipText(active_p.mpv_ctx);
-            const ar_active = !std.mem.eql(u8, ar_text, "Auto");
-            // A bare "Auto" beside "Picture: Auto" was ambiguous — name it.
-            var ar_buf: [48]u8 = undefined;
-            const ar_label = std.fmt.bufPrint(&ar_buf, "Aspect: {s}", .{ar_text}) catch ar_text;
-            if (pickerMenuChip(@src(), 700, icons.tvg.lucide.ratio, ar_label, ar_active, "Framing & aspect", .aspect)) {
-                togglePicker(.aspect);
+        if (video) {
+            // This is a source control, so it remains reachable while loading,
+            // after a low-resolution fallback, and when returning from audio only.
+            if (active_p.isYoutubeSource()) {
+                var quality_buf: [32]u8 = undefined;
+                const height = if (active_p.youtube_active_height > 0) @as(i64, active_p.youtube_active_height) else active_p.cached_video_height;
+                const quality = if (height > 0) std.fmt.bufPrint(&quality_buf, "Quality: {d}p", .{height}) catch "Quality" else "Stream quality";
+                if (pickerMenuChip(@src(), 711, icons.tvg.lucide.monitor, quality, true, "YouTube stream quality", .quality)) togglePicker(.quality);
             }
-        }
 
-        // Chapters — only when count > 1, and only while the picker chips fit.
-        {
-            var chp_buf: [16]u8 = undefined;
-            const chp = currentChapterChipText(active_p.mpv_ctx, &chp_buf);
-            if (chp.count > 1) {
-                if (pickerMenuChip(@src(), 701, icons.tvg.lucide.bookmark, chp.text, true, "Chapters", .chapter)) {
-                    togglePicker(.chapter);
+            // Aspect — reports state rather than acting; sheds with the
+            // secondary chips before anything you press to control playback.
+            {
+                const ar_text = currentAspectChipText(active_p.mpv_ctx);
+                const ar_active = !std.mem.eql(u8, ar_text, "Auto");
+                // A bare "Auto" beside "Picture: Auto" was ambiguous — name it.
+                var ar_buf: [48]u8 = undefined;
+                const ar_label = std.fmt.bufPrint(&ar_buf, "Aspect: {s}", .{ar_text}) catch ar_text;
+                if (pickerMenuChip(@src(), 700, icons.tvg.lucide.ratio, ar_label, ar_active, "Framing & aspect", .aspect)) {
+                    togglePicker(.aspect);
+                }
+            }
+
+            // Chapters — only when count > 1, and only while the picker chips fit.
+            {
+                var chp_buf: [16]u8 = undefined;
+                const chp = currentChapterChipText(active_p.mpv_ctx, &chp_buf);
+                if (chp.count > 1) {
+                    if (pickerMenuChip(@src(), 701, icons.tvg.lucide.bookmark, chp.text, true, "Chapters", .chapter)) {
+                        togglePicker(.chapter);
+                    }
                 }
             }
         }
-
         // Audio output device (speaker chip — highlighted when a device is
         // pinned instead of "auto").
-        {
+        if (casting) {
             const dev_pinned = currentAudioDevicePinned(active_p.mpv_ctx);
             if (pickerMenuChip(@src(), 708, icons.tvg.lucide.speaker, "Output device", dev_pinned, "Audio output device", .audio_device)) {
                 togglePicker(.audio_device);
             }
         }
 
-        if (active_p.current_torrent_id < 0 and playback.playlist_count > 1) {
+        if (controls and active_p.current_torrent_id < 0 and playback.playlist_count > 1) {
             if (pickerMenuChip(@src(), 707, icons.tvg.lucide.list, "Playlist", true, "Choose a queued track", .playlist)) togglePicker(.playlist);
         }
 
         // Files (torrent multi-file playlist).
-        if (active_p.current_torrent_id >= 0) {
+        if (controls and active_p.current_torrent_id >= 0) {
             const file_count = c.mpv.torrent_get_file_count(state.torrentSession(), active_p.current_torrent_id);
             if (file_count > 1) {
                 var f_buf: [16]u8 = undefined;
@@ -2614,7 +2781,7 @@ pub fn renderLiquidGlassOverlay() void {
             }
         }
 
-        if (active_p.current_torrent_id >= 0) {
+        if (video and active_p.current_torrent_id >= 0) {
             var info_row = dvui.box(@src(), .{ .dir = .vertical }, .{
                 .expand = .horizontal,
                 .min_size_content = .{ .w = 0, .h = 18 },
@@ -3242,9 +3409,10 @@ pub fn renderResumePrompt() void {
     var prompt_fade = dvui.animate(@src(), .{ .kind = .alpha, .duration = theme.motionDuration(theme.motion.base), .easing = theme.motion.enter }, .{ .expand = .both });
     defer prompt_fade.deinit();
 
+    const compact_prompt = dvui.windowRect().w < 540;
     var bar = dvui.box(@src(), .{ .dir = .horizontal }, .{
         .gravity_x = 0.5,
-        .gravity_y = 0.08,
+        .gravity_y = if (compact_prompt) 0.14 else 0.08,
         .background = true,
         .color_fill = @import("color_compat.zig").wrap(theme.colors.bg_elevated),
         .corners = dvui.CornerRect.all(theme.radius.lg),
@@ -3273,12 +3441,13 @@ pub fn renderResumePrompt() void {
     var ts_buf: [16]u8 = undefined;
     const ts = @import("../services/youtube_pure.zig").formatDuration(@intFromFloat(@max(state.app.resume_prompt_pos_secs, 0)), &ts_buf);
     const msg = if (state.app.resume_prompt_session)
-        "Restore your previous session?"
+        (if (compact_prompt) "Resume playback?" else "Restore your previous session?")
     else if (ts.len > 0)
         std.fmt.bufPrint(&msg_buf, "Resume \u{201c}{s}\u{201d} at {s}?", .{ label, ts }) catch label
     else
         std.fmt.bufPrint(&msg_buf, "Resume \u{201c}{s}\u{201d} \u{b7} {d}%", .{ label, state.app.resume_prompt_pct }) catch label;
     _ = dvui.label(@src(), "{s}", .{msg}, .{
+        .max_size_content = dvui.Options.MaxSize.width(if (compact_prompt) @max(60, dvui.windowRect().w - 201) else std.math.floatMax(f32)),
         .color_text = @import("color_compat.zig").wrap(theme.colors.text_primary),
         .gravity_y = 0.5,
         .margin = .{ .x = 0, .y = 0, .w = theme.spacing.md, .h = 0 },
@@ -3316,7 +3485,7 @@ pub fn renderResumePrompt() void {
 
     // "\u{2715}" (✕) is not in the UI font and rendered as tofu — the
     // dismiss affordance is a lucide x icon button instead.
-    const dismissed = if (state.app.resume_prompt_session)
+    const dismissed = if (state.app.resume_prompt_session and !compact_prompt)
         dvui.button(@src(), "Start Fresh", .{}, .{
             .color_fill = @import("color_compat.zig").wrap(theme.transparent),
             .color_fill_hover = @import("color_compat.zig").wrap(theme.colors.bg_hover),
@@ -3641,5 +3810,35 @@ pub fn paintPlayerFade(bounds: dvui.Rect.Physical, stops: [5]dvui.Gradient.Stop)
         dvui.renderTriangles(.{ .vertexes = &vertices, .indices = &indices, .bounds = bounds }, null) catch {
             bounds.fill(.all(0), .{ .color = .{ .color = theme.playerGlass(196) } });
         };
+    }
+}
+
+extern fn opal_ios_route_picker() void;
+
+fn renderIOSCastMenu() void {
+    const cast = @import("../services/cast.zig");
+    if (pickerMenuChip(@src(), 760, icons.tvg.lucide.speaker, "AirPlay audio", false, "Choose a system audio route", .none)) {
+        closePickers();
+        opal_ios_route_picker();
+    }
+    const scanning = cast.is_scanning.load(.acquire);
+    if (pickerMenuChip(@src(), 761, icons.tvg.lucide.cast, if (scanning) "Finding receivers…" else "Find cast devices", scanning, "Scan for Chromecast and DLNA", .none)) cast.scanDevices();
+    if (cast.is_casting.load(.acquire)) {
+        if (pickerMenuChip(@src(), 762, icons.tvg.lucide.pause, "Play or pause receiver", false, "Toggle receiver playback", .none)) cast.toggleRemotePlayback();
+        if (pickerMenuChip(@src(), 763, icons.tvg.lucide.x, "Stop casting", false, "Stop receiver playback", .none)) cast.stopCast();
+    }
+    if (pickerMenuChip(@src(), 765, icons.tvg.lucide.film, "Convert local video to MP4", cast.convert_local_video, "Prepare a 720p copy before casting. Uses battery and temporary storage.", .none)) {
+        cast.convert_local_video = !cast.convert_local_video;
+    }
+    if (scanning) return;
+    var snapshot: cast.Snapshot = .{};
+    cast.snapshot(&snapshot);
+    for (snapshot.devices[0..snapshot.count], 0..) |*device, i| {
+        const name = @import("../core/text.zig").safeUtf8(device.nameSlice());
+        if (pickerMenuChip(@src(), 770 + i, icons.tvg.lucide.cast, name, snapshot.active_idx == i, "Cast to this receiver", .none)) {
+            state.players_mutex.lock();
+            defer state.players_mutex.unlock();
+            if (cast.castActive(i) == null) closePickers();
+        }
     }
 }

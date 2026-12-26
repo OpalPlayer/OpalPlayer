@@ -8,12 +8,15 @@ const mobile = @import("core/platform_pure.zig").mobile;
 
 /// Theme reapply, credential publish and worker-mailbox drains.
 pub fn tickEarly() void {
+    // Publish finished images and release staging slots on every UI host.
+    @import("core/poster.zig").collectPending();
     // Apply any theme change requested off the UI thread (config.load runs
     // theme.setPreset on the background worker, which can't touch dvui directly).
     theme.reapplyIfPending();
     // Battery/thermal policy for this frame (frame pacing, animation floor,
     // Live TV previews). Evaluated once; render code reads the cached result.
-    _ = @import("core/power.zig").update();
+    // Mobile evaluates after processing touches in ios_frame.
+    if (!mobile) _ = @import("core/power.zig").update();
     if (state.app.config_loaded.load(.acquire)) @import("services/search_preview.zig").publishCredentials(state.app.tmdb.api_key[0..state.app.tmdb.api_key_len]);
 
     // Queue producers include playlist/AI/remote worker threads. Drain their
@@ -65,9 +68,11 @@ pub fn tickServices() void {
     // Download for offline: queue, transfer results, progress capture + sync.
     @import("services/offline.zig").tick();
     @import("services/recall_index.zig").tick();
-    if (!mobile) {
+    if (!mobile or @import("builtin").os.tag == .ios) {
         // Offline progress pushed by paired devices -> this host's history.
         @import("services/offline_server.zig").tick();
+    }
+    if (!mobile) {
         @import("services/agent_tasks.zig").tick();
         @import("services/operator.zig").tick();
     }
@@ -174,6 +179,9 @@ pub fn tickPlayback() void {
         };
         var any_playing = false;
         for (state.app.players.items) |p| {
+            // Audio should continue with the screen locked. Only visible
+            // video needs to inhibit automatic lock on iOS.
+            if (@import("builtin").os.tag == .ios and (state.app.router.current != .player or p.cached_vid_no or p.cached_video_width <= 0)) continue;
             if (p.current_url_len > 0 and !p.cached_paused) {
                 any_playing = true;
                 break;

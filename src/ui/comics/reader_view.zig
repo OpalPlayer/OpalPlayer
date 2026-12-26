@@ -11,6 +11,7 @@ const alloc = @import("../../core/alloc.zig").allocator;
 const safeUtf8 = @import("../../core/text.zig").safeUtf8;
 const workers = @import("../../core/workers.zig");
 const pure = @import("../../services/comics_pure.zig");
+const media_card = @import("../media_card.zig");
 const reader_pure = @import("../../services/reader_pure.zig");
 const western = @import("../../services/western_comics.zig");
 const narration = @import("../../services/comic_narration.zig");
@@ -139,7 +140,9 @@ test "Native Browse comic reader toolbar stays on one row and keeps navigation r
 }
 fn readerButton(src: std.builtin.SourceLocation, icon: []const u8, label: []const u8, enabled: bool, active: bool, danger: bool, bounds: *dvui.Rect.Physical) bool {
     var data: dvui.WidgetData = undefined;
-    const style: dvui.Options = .{ .data_out = &data, .min_size_content = .{ .w = 16, .h = 16 }, .padding = dvui.Rect.all(4), .margin = dvui.Rect.all(1), .gravity_y = 0.5, .corners = theme.dims.rad_sm, .color_fill = .{ .color = if (active) theme.colors.accent else theme.transparent }, .color_fill_hover = .{ .color = theme.colors.bg_hover }, .color_text = .{ .color = if (!enabled) theme.colors.text_tertiary else if (danger) theme.colors.danger else if (active) theme.colors.text_on_accent else theme.colors.text_primary } };
+    const phone = media_card.phone();
+    const glyph: f32 = if (phone) 20 else 16;
+    const style: dvui.Options = .{ .data_out = &data, .min_size_content = .{ .w = glyph, .h = glyph }, .padding = dvui.Rect.all(if (phone) 12 else 4), .margin = dvui.Rect.all(if (phone) 0 else 1), .gravity_y = 0.5, .corners = theme.dims.rad_sm, .color_fill = .{ .color = if (active) theme.colors.accent else theme.transparent }, .color_fill_hover = .{ .color = theme.colors.bg_hover }, .color_text = .{ .color = if (!enabled) theme.colors.text_tertiary else if (danger) theme.colors.danger else if (active) theme.colors.text_on_accent else theme.colors.text_primary } };
     const clicked = if (enabled) dvui.buttonIcon(src, label, icon, .{}, .{}, style) else disabled: {
         dvui.icon(src, label, icon, .{}, style);
         break :disabled false;
@@ -149,7 +152,7 @@ fn readerButton(src: std.builtin.SourceLocation, icon: []const u8, label: []cons
     return clicked;
 }
 fn readerMenuItem(src: std.builtin.SourceLocation, label: []const u8) bool {
-    return dvui.menuItemLabel(src, label, .{}, .{ .expand = .horizontal, .color_fill = .{ .color = theme.colors.bg_surface }, .color_fill_hover = .{ .color = theme.colors.bg_hover }, .color_text = .{ .color = theme.colors.text_primary } }) != null;
+    return dvui.menuItemLabel(src, label, .{}, .{ .expand = .horizontal, .min_size_content = .{ .h = if (media_card.phone()) 40 else 0 }, .color_fill = .{ .color = theme.colors.bg_surface }, .color_fill_hover = .{ .color = theme.colors.bg_hover }, .color_text = .{ .color = theme.colors.text_primary } }) != null;
 }
 /// One stable-height strip. Long titles scroll within the remaining width;
 /// narrow panes keep secondary actions in a menu instead of adding rows.
@@ -157,7 +160,8 @@ pub fn renderReaderToolbar() void {
     const comic = &state.app.comic;
     var layout: ReaderToolbarLayout = .{};
     const available = dvui.parentGet().data().contentRect().w;
-    const compact = available < 480;
+    const phone = media_card.phone();
+    const compact = phone or available < 480;
     const chapters = core.hasChapterList();
     var info_buffer: [64]u8 = undefined;
     // The page being read, in scroll mode too (it used to show only how many
@@ -173,17 +177,24 @@ pub fn renderReaderToolbar() void {
     defer if (saved_view[0] != comic.view_mode or saved_view[1] != comic.rtl or saved_view[2] != comic.zoom) state.markConfigDirty();
     const info_font = dvui.themeGet().font_body.withSize(theme.font_size.small);
     const button_count: usize = 4 + @as(usize, @intFromBool(chapters)) + (if (compact) @as(usize, 1) else 5 + @as(usize, @intFromBool(comic.prev_url_len > 0)) + @as(usize, @intFromBool(comic.next_url_len > 0)));
-    const title_width = @max(0, available - @as(f32, @floatFromInt(button_count)) * 26 - info_font.textSize(info).w - 16);
+    const touch = reader_pure.phoneToolbar(available, info_font.textSize(info).w, chapters);
+    const hide_mode = phone and touch.hide_mode;
+    const title_width = if (phone) touch.title else @max(0, available - @as(f32, @floatFromInt(button_count)) * 26 - info_font.textSize(info).w - 16);
     var spare: dvui.Rect.Physical = .{};
     var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .background = true, .color_fill = .{ .color = theme.colors.bg_surface }, .padding = .{ .x = 4, .y = 2, .w = 4, .h = 2 } });
     if (chapters and readerButton(@src(), icons.tvg.lucide.list, if (core.md_chapter_picker) "Hide chapters" else "Choose chapter", true, core.md_chapter_picker, false, &layout.chapter)) core.md_chapter_picker = !core.md_chapter_picker;
     if (!compact and comic.prev_url_len > 0 and readerButton(@src(), icons.tvg.lucide.@"chevrons-left", "Previous issue", true, false, false, &spare)) core.loadComic(comic.prev_url[0..comic.prev_url_len]);
-    var title = dvui.scrollArea(@src(), .{ .horizontal = .auto, .horizontal_bar = .hide, .vertical = .none }, .{ .min_size_content = .{ .w = title_width, .h = 24 }, .max_size_content = .{ .w = title_width, .h = 24 }, .gravity_y = 0.5 });
-    const text = safeUtf8(comic.title[0..comic.title_len]);
-    _ = dvui.label(@src(), "{s}", .{text}, .{ .color_text = .{ .color = theme.colors.text_primary }, .padding = .{ .x = 6, .y = 2, .w = 6, .h = 2 } });
-    layout.title = title.data().borderRectScale().r;
-    reader_components.tip(@src(), title.data().*, text);
-    title.deinit();
+    if (title_width > 0) {
+        var title = dvui.scrollArea(@src(), .{ .horizontal = .auto, .horizontal_bar = .hide, .vertical = .none }, .{ .min_size_content = .{ .w = title_width, .h = 24 }, .max_size_content = .{ .w = title_width, .h = 24 }, .gravity_y = 0.5 });
+        const text = safeUtf8(comic.title[0..comic.title_len]);
+        _ = dvui.label(@src(), "{s}", .{text}, .{ .color_text = .{ .color = theme.colors.text_primary }, .padding = .{ .x = 6, .y = 2, .w = 6, .h = 2 } });
+        layout.title = title.data().borderRectScale().r;
+        reader_components.tip(@src(), title.data().*, text);
+        title.deinit();
+    } else {
+        var spacer = dvui.box(@src(), .{}, .{ .expand = .horizontal });
+        spacer.deinit();
+    }
     var info_data: dvui.WidgetData = undefined;
     _ = dvui.label(@src(), "{s}", .{info}, .{ .data_out = &info_data, .font = dvui.themeGet().font_body.withSize(theme.font_size.small), .color_text = .{ .color = theme.colors.text_secondary }, .gravity_y = 0.5, .padding = .{ .x = 4, .w = 4 } });
     layout.info = info_data.borderRectScale().r;
@@ -197,7 +208,7 @@ pub fn renderReaderToolbar() void {
         .single_page => "Reading mode: single page (switch to two-page spread)",
         .spread => "Reading mode: two-page spread (switch to scroll)",
     };
-    if (readerButton(@src(), mode_icon, mode_label, true, false, false, &layout.mode)) {
+    if (!hide_mode and readerButton(@src(), mode_icon, mode_label, true, false, false, &layout.mode)) {
         comic.view_mode = reader_pure.nextMode(comic.view_mode);
         comic.scroll_to_page = true;
     }
@@ -219,12 +230,20 @@ pub fn renderReaderToolbar() void {
         if (readerButton(@src(), if (comic.narrating) icons.tvg.lucide.@"circle-stop" else icons.tvg.lucide.@"volume-2", "Toggle narration", true, comic.narrating, false, &layout.narration)) narration.toggleNarration();
     } else {
         var more = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_y = 0.5 });
-        var menu = dvui.menu(@src(), .horizontal, .{ .background = false, .color_fill = .{ .color = theme.transparent }, .padding = dvui.Rect.all(0), .margin = dvui.Rect.all(1) });
-        if (dvui.menuItemIcon(@src(), "More reader controls", icons.tvg.lucide.@"ellipsis-vertical", .{ .submenu = true }, .{ .min_size_content = .{ .w = 16, .h = 16 }, .padding = dvui.Rect.all(4), .color_fill = .{ .color = theme.transparent }, .color_text = .{ .color = theme.colors.text_primary } })) |anchor| {
+        var menu = dvui.menu(@src(), .horizontal, .{ .background = false, .color_fill = .{ .color = theme.transparent }, .padding = dvui.Rect.all(0), .margin = dvui.Rect.all(if (phone) 0 else 1) });
+        if (dvui.menuItemIcon(@src(), "More reader controls", icons.tvg.lucide.@"ellipsis-vertical", .{ .submenu = true }, .{ .min_size_content = .{ .w = 16, .h = 16 }, .padding = dvui.Rect.all(if (phone) 14 else 4), .color_fill = .{ .color = theme.transparent }, .color_text = .{ .color = theme.colors.text_primary } })) |anchor| {
             var popup = dvui.floatingMenu(@src(), .{ .from = anchor }, .{});
             defer popup.deinit();
             var items = dvui.menu(@src(), .vertical, .{ .background = true, .color_fill = .{ .color = theme.colors.bg_surface }, .border = dvui.Rect.all(1), .color_border = .{ .color = theme.colors.border_subtle } });
             defer items.deinit();
+            if (hide_mode and readerMenuItem(@src(), switch (comic.view_mode) {
+                .scroll => "Single page",
+                .single_page => "Two-page spread",
+                .spread => "Scroll pages",
+            })) {
+                comic.view_mode = reader_pure.nextMode(comic.view_mode);
+                comic.scroll_to_page = true;
+            }
             if (comic.prev_url_len > 0 and readerMenuItem(@src(), "Previous issue")) core.loadComic(comic.prev_url[0..comic.prev_url_len]);
             if (comic.next_url_len > 0 and readerMenuItem(@src(), "Next issue")) core.loadComic(comic.next_url[0..comic.next_url_len]);
             if (readerMenuItem(@src(), if (comic.rtl) "Read left to right" else "Read right to left")) comic.rtl = !comic.rtl;
@@ -310,7 +329,8 @@ pub fn renderPaneContent(pane_idx: usize) void {
     const western_reader = western.pure.splitRoute(state.app.comic.url_buf[0..state.app.comic.url_len]) != null;
     if (core.hasChapterList()) {
         if (core.md_chapter_picker) {
-            var chapter_scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .horizontal, .min_size_content = .{ .h = 100 }, .max_size_content = .{ .w = std.math.floatMax(f32), .h = 320 } });
+            const phone = media_card.phone();
+            var chapter_scroll = dvui.scrollArea(@src(), .{}, .{ .expand = if (phone) .both else .horizontal, .min_size_content = .{ .h = 100 }, .max_size_content = .{ .w = std.math.floatMax(f32), .h = if (phone) std.math.floatMax(f32) else 320 } });
             defer chapter_scroll.deinit();
             // About this series (AniList), then the chapters.
             @import("series_about.zig").render();
@@ -326,6 +346,7 @@ pub fn renderPaneContent(pane_idx: usize) void {
                     break;
                 }
             }
+            if (phone) return;
         }
     }
     // ── Reader keyboard navigation (handled in-scope; input.zig untouched) ──

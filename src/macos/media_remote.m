@@ -1,4 +1,4 @@
-// Native macOS Now Playing + hardware media keys.
+// Native Apple Now Playing + hardware media keys.
 //
 // MPNowPlayingInfoCenter publishes the current track to Control Center / the
 // lock screen / AirPods, and MPRemoteCommandCenter receives the hardware
@@ -6,13 +6,17 @@
 //
 // Threading contract: the command handlers NEVER call into Zig. They enqueue
 // small {cmd, arg} records into a pthread_mutex-protected ring that the UI
-// thread drains once per frame via opal_media_remote_poll() (see
-// src/player/media_remote.zig). Handlers run on the main queue, but the queue
+// thread drains via opal_media_remote_poll() on frames (macOS) or via
+// the main queue (iOS, including while the screen is locked). See
+// src/player/media_remote.zig. Handlers run on the main queue, but the queue
 // is safe from any thread regardless.
 
 #import <Foundation/Foundation.h>
 #import <MediaPlayer/MediaPlayer.h>
 #include <pthread.h>
+#if TARGET_OS_IOS
+#import <AVFoundation/AVFoundation.h>
+#endif
 
 // Command codes — MUST stay in sync with Command in
 // src/player/media_remote_pure.zig (the Zig side decodes these).
@@ -22,6 +26,8 @@ enum {
     OPAL_MR_CMD_PAUSE = 2,
     OPAL_MR_CMD_TOGGLE = 3,
     OPAL_MR_CMD_SEEK_ABSOLUTE = 4, // arg = target position, seconds
+    OPAL_MR_CMD_NEXT = 6,
+    OPAL_MR_CMD_PREVIOUS = 7,
     OPAL_MR_CMD_SEEK_RELATIVE = 5, // arg = signed delta, seconds
 };
 
@@ -50,6 +56,13 @@ static void opal_mr_push(int cmd, double arg) {
     g_queue[tail].arg = arg;
     g_q_count++;
     pthread_mutex_unlock(&g_q_lock);
+#if TARGET_OS_IOS
+    // CADisplayLink stops while locked. Drain on the SDL owner thread even
+    // when no frame is due, without running the UI or a background timer.
+    extern void opal_ios_remote_command(void);
+    extern void opal_music_schedule(void);
+    dispatch_async(dispatch_get_main_queue(), ^{ opal_ios_remote_command(); opal_music_schedule(); });
+#endif
 }
 
 // Poll one pending remote command. Returns the command code (OPAL_MR_CMD_NONE
@@ -78,6 +91,17 @@ void opal_media_remote_init(void) {
     if (g_inited) return;
     g_inited = 1;
     @autoreleasepool {
+#if TARGET_OS_IOS
+        NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
+        [nc addObserverForName:AVAudioSessionRouteChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+            if ([note.userInfo[AVAudioSessionRouteChangeReasonKey] unsignedIntegerValue] == AVAudioSessionRouteChangeReasonOldDeviceUnavailable)
+                opal_mr_push(OPAL_MR_CMD_PAUSE, 0);
+        }];
+        [nc addObserverForName:AVAudioSessionInterruptionNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+            if ([note.userInfo[AVAudioSessionInterruptionTypeKey] unsignedIntegerValue] == AVAudioSessionInterruptionTypeBegan)
+                opal_mr_push(OPAL_MR_CMD_PAUSE, 0);
+        }];
+#endif
         MPRemoteCommandCenter *cc = [MPRemoteCommandCenter sharedCommandCenter];
 
         [cc.playCommand addTargetWithHandler:^MPRemoteCommandHandlerStatus(MPRemoteCommandEvent *event) {
@@ -103,6 +127,16 @@ void opal_media_remote_init(void) {
             return MPRemoteCommandHandlerStatusSuccess;
         }];
 
+#if TARGET_OS_IOS
+        [cc.nextTrackCommand addTargetWithHandler:^MPRemoteCommandHandlerStatus(MPRemoteCommandEvent *event) {
+            opal_mr_push(OPAL_MR_CMD_NEXT, 0);
+            return MPRemoteCommandHandlerStatusSuccess;
+        }];
+        [cc.previousTrackCommand addTargetWithHandler:^MPRemoteCommandHandlerStatus(MPRemoteCommandEvent *event) {
+            opal_mr_push(OPAL_MR_CMD_PREVIOUS, 0);
+            return MPRemoteCommandHandlerStatusSuccess;
+        }];
+#endif
         // 10s skip buttons (shown when next/previous track are unhandled).
         cc.skipForwardCommand.preferredIntervals = @[ @(10.0) ];
         [cc.skipForwardCommand addTargetWithHandler:^MPRemoteCommandHandlerStatus(MPRemoteCommandEvent *event) {
@@ -143,10 +177,16 @@ void opal_nowplaying_update(const char *title, const char *artist,
         info[MPNowPlayingInfoPropertyPlaybackRate] = @(rate);
 
         MPNowPlayingInfoCenter *center = [MPNowPlayingInfoCenter defaultCenter];
+#if TARGET_OS_IOS
+        extern void opal_music_add_art(NSMutableDictionary *);
+        opal_music_add_art(info);
+#endif
         center.nowPlayingInfo = info;
+#if TARGET_OS_OSX
         // Setting playbackState is what makes macOS route media keys to us.
         center.playbackState = (rate > 0.0) ? MPNowPlayingPlaybackStatePlaying
                                             : MPNowPlayingPlaybackStatePaused;
+#endif
     }
 }
 
@@ -154,7 +194,17 @@ void opal_nowplaying_update(const char *title, const char *artist,
 void opal_nowplaying_clear(void) {
     @autoreleasepool {
         MPNowPlayingInfoCenter *center = [MPNowPlayingInfoCenter defaultCenter];
+#if TARGET_OS_OSX
         center.playbackState = MPNowPlayingPlaybackStateStopped;
+#endif
+#if TARGET_OS_IOS
+        extern void opal_music_metadata(uint64_t, bool, bool, const char *, size_t);
+        opal_music_metadata(0, false, false, "", 0);
+#endif
         center.nowPlayingInfo = nil;
     }
 }
+
+#if TARGET_OS_IOS
+void opal_music_test_previous(void) { opal_mr_push(OPAL_MR_CMD_PREVIOUS, 0); }
+#endif

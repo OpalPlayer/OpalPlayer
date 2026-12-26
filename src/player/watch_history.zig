@@ -339,6 +339,7 @@ pub fn init() void {
 /// Thread-safety: only called from the UI/render thread (player.zig frame
 /// callback and importJson user action), so no internal locking is needed.
 pub fn savePosition(name: []const u8, percent: f64, link: []const u8) void {
+    if (pure.bundledPreview(link)) return;
     if (state.app.incognito_mode) return;
     if (name.len == 0 or name.len >= MAX_NAME_LEN) return;
     if (percent < 0.5) return;
@@ -375,6 +376,7 @@ pub fn savePosition(name: []const u8, percent: f64, link: []const u8) void {
 /// Save a seconds-accurate watch position (plus percent for UI that reads it).
 /// Same keying and cadence as savePosition, just richer data.
 pub fn savePositionFull(name: []const u8, percent: f64, position_secs: f64, duration_secs: f64, link: []const u8, catalog_tmdb_id: i32) void {
+    if (pure.bundledPreview(link)) return;
     if (state.app.incognito_mode) return;
     if (name.len == 0 or name.len >= MAX_NAME_LEN) return;
     if (percent < 0.5) return;

@@ -119,6 +119,21 @@ pub fn centeredFrame(vw: f32, vh: f32, dw: f32, dh: f32) FrameRect {
     const h = dh * k;
     return .{ .x = (vw - w) / 2, .y = (vh - h) / 2, .w = w, .h = h };
 }
+/// The frame sizer has already applied the selected aspect mode. Cover
+/// therefore needs negative offsets, with the excess clipped by the pane.
+pub fn croppedFrame(vw: f32, vh: f32, dw: f32, dh: f32) FrameRect {
+    if (!(vw > 0 and vh > 0 and dw > 0 and dh > 0) or !std.math.isFinite(vw + vh + dw + dh))
+        return centeredFrame(vw, vh, dw, dh);
+    return .{ .x = (vw - dw) / 2, .y = (vh - dh) / 2, .w = dw, .h = dh };
+}
+
+test "landscape cover keeps symmetric overflow on either axis" {
+    const tall = croppedFrame(874, 402, 874, 492);
+    try std.testing.expect(tall.y == -45 and tall.x == 0 and tall.h == 492);
+    const wide = croppedFrame(874, 402, 960, 402);
+    try std.testing.expect(wide.x == -43 and wide.y == 0 and wide.w == 960);
+}
+
 /// Top (y) of a box of `h` centred on `center_y` (icon buttons, time labels,
 /// track and thumb all share one centre line).
 pub fn centeredTop(center_y: f32, h: f32) f32 {

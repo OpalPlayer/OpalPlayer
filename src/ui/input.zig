@@ -41,7 +41,7 @@ pub fn processGlobalInputs() void {
     // stay global, which a terminal never uses. Clicking outside gives the
     // shortcuts back; so does Ctrl+Shift+Esc, which the terminal reserves as its
     // way out.
-    const terminal_owns_keys = @import("agent_terminal.zig").capturesKeyboard();
+    const terminal_owns_keys = if (comptime @import("../core/platform_pure.zig").mobile) false else @import("agent_terminal.zig").capturesKeyboard();
     for (dvui.events()) |*e| {
         if (terminal_owns_keys and e.evt == .key and !e.evt.key.mod.command()) continue;
         if (e.evt == .key and e.evt.key.action == .down) {
@@ -100,7 +100,7 @@ pub fn processGlobalInputs() void {
 
             // Ctrl+shortcuts always work (Cmd on macOS via the platform-aware
             // "ctrl/cmd" keybind — Ctrl still accepted everywhere).
-            const ctrl_or_cmd = mod.control() or mod.matchBind("ctrl/cmd");
+            const ctrl_or_cmd = mod.control() or mod.matchBind("ctrl/cmd") or (builtin.os.tag == .ios and mod.command());
             if (ctrl_or_cmd) {
                 if (state.app.page_shell_enabled and !state.app.command_palette_open and !state.app.cheatsheet_open and !mod.shift() and !mod.alt() and (key == .left_bracket or key == .right_bracket)) {
                     if (key == .left_bracket) state.app.router.goBack() else state.app.router.goForward();
@@ -118,7 +118,7 @@ pub fn processGlobalInputs() void {
                     dvui.refresh(null, @src(), null);
                     continue;
                 }
-                if (key == .q) {
+                if (builtin.os.tag != .ios and key == .q) {
                     requestAppClose();
                     continue;
                 }
@@ -126,7 +126,7 @@ pub fn processGlobalInputs() void {
                     if (comptime @import("../services/native_browser.zig").supported) {
                         // AppKit owns Cmd+W, including while an Opal text field
                         // is focused. Its SDL mirror must never close the app.
-                        if (mod.command()) {
+                        if (builtin.os.tag == .macos and mod.command()) {
                             e.handled = true;
                             continue;
                         }
@@ -141,7 +141,9 @@ pub fn processGlobalInputs() void {
                     // Always active, including while a search/address field is
                     // focused. Native close shortcuts must never be swallowed
                     // by text editing.
-                    closePlayerOrApp();
+                    if (builtin.os.tag == .ios) {
+                        if (state.app.router.current == .player) state.app.router.leavePlayer();
+                    } else closePlayerOrApp();
                     e.handled = true;
                     continue;
                 }
@@ -349,11 +351,11 @@ pub fn processGlobalInputs() void {
                     },
                     // Z = Toggle video fill mode (fit / cover)
                     .z => {
-                        state.app.video_fill_mode = if (state.app.video_fill_mode == .cover) .fit else .cover;
+                        state.videoFrameMode().* = if (state.videoFrameMode().* == .cover) .fit else .cover;
                         // The UI owns cover cropping because it knows the actual
                         // cell viewport. Applying mpv panscan here as well would
                         // crop twice and still would not remove DVUI letterboxing.
-                        const mode_str = if (state.app.video_fill_mode == .cover) "Cover (crop fill)" else "Fit (letterbox)";
+                        const mode_str = if (state.videoFrameMode().* == .cover) "Cover (crop fill)" else "Fit (letterbox)";
                         state.showToast(mode_str);
                         state.markConfigDirty();
                         dvui.refresh(null, @src(), null);

@@ -1,4 +1,6 @@
 const std = @import("std");
+const ios = @import("builtin").os.tag == .ios;
+extern fn opal_ios_speak(text: [*]const u8, len: usize, line: [*]const u8, line_len: usize, speed: f32) void;
 const dvui = @import("dvui");
 const icons = @import("icons");
 const c = @import("../core/c.zig");
@@ -9,7 +11,8 @@ const logs = @import("../core/logs.zig");
 /// Language Learning Module.
 /// - Reads current subtitle text from mpv ("sub-text" property)
 /// - Splits into clickable words
-/// - Clicking a word sends HTTP request to lang_server.py → KittenTTS
+/// - iOS speaks the selected text locally through AVSpeechSynthesizer.
+/// - Desktop sends an HTTP request to lang_server.py → KittenTTS
 /// - Receives WAV audio back, plays via aplay
 const LANG_SERVER_PORT = 41594;
 const MAX_WORDS = 64;
@@ -49,6 +52,7 @@ var server_starting: bool = false;
 
 /// Start the TTS server as a managed child process.
 pub fn startServer() void {
+    if (comptime ios) return;
     if (server_process != null) return; // Already managed
     if (server_starting) return;
     server_starting = true;
@@ -177,7 +181,7 @@ pub fn pollSubtitle() void {
             tokenizeWords(sub_text);
 
             // Trigger translation if enabled
-            if (state.app.translate_enabled and !translate_busy) {
+            if (!ios and state.app.translate_enabled and !translate_busy) {
                 const hash = std.hash.Wyhash.hash(0, sub_text);
                 if (hash != last_translated_hash) {
                     last_translated_hash = hash;
@@ -200,6 +204,7 @@ pub fn pollSubtitle() void {
     // than running the blocking curl (httpGetRaw, --max-time 10) on the render
     // thread. pollSubtitle stays read-only w.r.t. the server: the status UI reads
     // the cached state.app.tts_server_ok, which the worker refreshes off-thread.
+    if (comptime ios) return;
     kickHealthProbe();
 
     // Poll ASR and dubbing
@@ -656,6 +661,33 @@ pub fn checkServerHealth() bool {
 }
 
 /// Render the interactive subtitle bar below the video.
+fn renderIosLearningBar() void {
+    if (current_sub_len == 0) {
+        _ = dvui.label(@src(), "Waiting for subtitles…", .{}, .{});
+        return;
+    }
+    {
+        var scroll = dvui.scrollArea(@src(), .{ .horizontal = .auto, .vertical = .none, .horizontal_bar = .hide }, .{
+            .expand = .horizontal,
+            .min_size_content = .{ .h = 44 },
+            .max_size_content = .{ .w = std.math.floatMax(f32), .h = 44 },
+        });
+        defer scroll.deinit();
+        var row = dvui.box(@src(), .{ .dir = .horizontal }, .{});
+        defer row.deinit();
+        for (0..word_count) |i| {
+            const word = words[i][0..word_lens[i]];
+            if (dvui.button(@src(), word, .{}, .{ .id_extra = i, .min_size_content = .{ .w = 32, .h = 32 } })) {
+                opal_ios_speak(word.ptr, word.len, &current_sub_text, current_sub_len, state.app.tts_speed);
+            }
+        }
+    }
+    var actions = dvui.box(@src(), .{ .dir = .horizontal }, .{});
+    defer actions.deinit();
+    if (dvui.button(@src(), "Speak line", .{}, .{})) opal_ios_speak(&current_sub_text, current_sub_len, &current_sub_text, current_sub_len, state.app.tts_speed);
+    if (dvui.button(@src(), "Save flashcard", .{}, .{})) saveSubtitleFlashcard();
+}
+
 pub fn renderSubtitleBar() void {
     if (!state.app.lang_learn_enabled) return;
     // Always show bar when learning mode is on (sticky)
@@ -669,6 +701,7 @@ pub fn renderSubtitleBar() void {
     });
     defer bar.deinit();
 
+    if (comptime ios) return renderIosLearningBar();
     const has_subs = current_sub_len > 0;
 
     if (has_subs) {

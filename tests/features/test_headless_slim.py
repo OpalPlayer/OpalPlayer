@@ -84,7 +84,7 @@ def test_headless_call_gates():
             and '@import("build_options").headless) return;' in tmdb,
         # clear() runs from appDeinit; the externs live in media_remote.m, which
         # build.zig no longer compiles headless.
-        "now-playing gated": "const enabled = builtin.os.tag == .macos and !@import(\"build_options\").headless;" in mr
+        "now-playing gated": "const enabled = (builtin.os.tag == .macos or builtin.os.tag == .ios) and !@import(\"build_options\").headless;" in mr
             and mr.count("if (!enabled) return;") >= 2,
         # detectResourceRoot's SDL_GetBasePath — a server resolves from CWD/XDG.
         "resource root gated": "SDL_GetBasePath" in mn

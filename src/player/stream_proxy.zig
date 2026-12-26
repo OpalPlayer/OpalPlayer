@@ -27,7 +27,7 @@ const range_parser = @import("stream_proxy_range_pure.zig");
 // reads undownloaded data. A deadline closes the short body and mpv reconnects.
 // ══════════════════════════════════════════════════════════
 
-const CHUNK_SIZE: usize = 512 * 1024;
+const CHUNK_SIZE: usize = if (@import("builtin").os.tag == .ios) 128 * 1024 else 512 * 1024;
 pub const MAX_STREAMS: usize = 8;
 const PORT_RANGE_START: u16 = 45678;
 const PORT_RANGE_END: u16 = 45778; // exclusive
@@ -460,6 +460,7 @@ fn handleConnection(args: ConnArgs) !void {
     if (is_head) return;
 
     var offset: i64 = range_start;
+    var next_window = offset +| (2 * 1024 * 1024);
     var data_buf: [CHUNK_SIZE]u8 = undefined;
 
     while (offset <= range_end) {
@@ -469,6 +470,13 @@ fn handleConnection(args: ConnArgs) !void {
         streams_mutex.unlock();
         if (should_stop) break;
 
+        // Keep the urgent window ahead of the bytes mpv is actually reading.
+        // Memory streams already follow each read in torrent_read_bytes.
+        if (offset >= next_window) {
+            if (c.mpv.torrent_is_memory_only(state.torrentSession(), torrent_id) == 0)
+                @import("torrent_deadlines.zig").seekToByte(state.torrentSession(), torrent_id, file_idx, offset);
+            next_window = offset +| (2 * 1024 * 1024);
+        }
         const remaining: usize = @intCast(range_end - offset + 1);
         const want = @min(remaining, CHUNK_SIZE);
         const read = c.mpv.torrent_read_bytes(

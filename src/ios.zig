@@ -102,33 +102,100 @@ pub const std_options: std.Options = .{
 const shell = @import("ui/ios_frame.zig");
 pub fn appInit(win: *dvui.Window) !void {
     @import("core/state.zig").app.dvui_win = win;
+    @import("player/player.zig").perfInit();
     shell.init();
 }
 pub fn appDeinit(win: *dvui.Window) void {
     _ = win;
+    @import("services/remote.zig").stop();
+    @import("player/media_remote.zig").clear();
+    @import("services/recorder.zig").deinit();
     persist();
 }
 
+export fn opal_ios_remote_command() callconv(.c) void {
+    @import("player/media_remote.zig").handleRemoteEvent();
+}
+
+// No display link runs behind the lock screen. Only pump an active music
+// session, with fast retries during a track transition and sparse checks
+// during playback. Never render the UI or start a video here.
+export fn opal_ios_music_background_tick() callconv(.c) f64 {
+    const state = @import("core/state.zig");
+    if (state.app.active_player_idx >= state.app.players.items.len) return 0;
+    const p = state.app.players.items[state.app.active_player_idx];
+    if (!@import("services/music_queue_ios.zig").matches(p)) return 0;
+    {
+        state.players_mutex.lock();
+        defer state.players_mutex.unlock();
+        @import("services/music_ios.zig").drainResolved();
+        @import("services/youtube_player.zig").drainResolved();
+        @import("player/player.zig").updateTorrentBackgroundTasks();
+    }
+    @import("player/media_remote.zig").frameTick();
+    if (comptime @import("builtin").os.tag == .ios) {
+        if (opal_ios_music_check()) std.debug.print("OPAL_MUSIC_BACKGROUND pos={d:.1} paused={} serial={d}\n", .{ p.last_seen_pos, p.cached_paused, p.load_serial });
+    }
+    if (p.load_error_len > 0) return 0;
+    if (p.is_loading) return 0.3;
+    if (p.cached_paused) return 0;
+    const remaining = (p.cached_duration - p.last_seen_pos) / @max(0.1, p.cached_speed);
+    return std.math.clamp(remaining, 0.5, 10);
+}
+extern fn opal_ios_music_check() bool;
 /// iOS terminates suspended apps without a deinit. UIKit posts the background
 /// notification on the main (SDL/UI) thread between frames, so the same
 /// desktop close-path saves are safe here.
 export fn opal_ios_background() callconv(.c) void {
+    @import("services/remote.zig").stop();
     persist();
     // Background audio keeps mpv running; stop decoding/scaling invisible video.
     @import("core/power.zig").suspendBackgroundVideo();
 }
 export fn opal_ios_foreground() callconv(.c) void {
     @import("core/power.zig").resumeBackgroundVideo();
+    if (@import("core/state.zig").app.web_remote_enabled) @import("services/remote.zig").start();
 }
 /// NSProcessInfo Low Power Mode / thermal state (bridge.m, main thread).
 export fn opal_ios_power_changed(low_power: bool, thermal: c_int) callconv(.c) void {
     @import("core/power.zig").setDeviceState(low_power, thermal);
 }
 fn persist() void {
+    @import("ui/ui_restore.zig").captureOnQuit();
+    @import("services/comics.zig").tickResume(true);
     const config = @import("core/config.zig");
     config.captureCloseSession();
     config.save();
 }
 pub fn appFrame() !dvui.App.Result {
     return shell.frame();
+}
+
+export fn opal_ios_record_cancelled(slot: usize) callconv(.c) bool {
+    return @import("services/recorder.zig").cancelled(slot);
+}
+
+export fn opal_ios_assistant_input(raw: [*:0]const u8) callconv(.c) void {
+    const chat = @import("services/ai_chat.zig");
+    const state = @import("core/state.zig");
+    const line = std.mem.span(raw);
+    if (line.len >= chat.input_buf.len or chat.is_generating.load(.acquire)) {
+        state.showToast("Shorten the request or wait for the current reply");
+        return;
+    }
+    if (@import("ui/profiles_ui.zig").blocksKid()) return;
+    if (chat.input_len > 0) {
+        state.showToast("Finish the existing Assistant draft first");
+        return;
+    }
+    if (@import("services/scene_jump.zig").tryHandle(line)) return;
+    @memcpy(chat.input_buf[0..line.len], line);
+    chat.input_buf[line.len] = 0;
+    chat.input_len = line.len;
+    chat.trySendMessage();
+    state.app.router.navigate(.assistant);
+}
+
+export fn opal_ios_conversion_cancelled(seq: u64) callconv(.c) bool {
+    return @import("services/cast.zig").conversionCancelled(seq);
 }

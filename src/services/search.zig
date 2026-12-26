@@ -1312,7 +1312,8 @@ pub fn renderSearchContent(comptime hasContentLibrary: fn () bool, comptime Movi
     }
     refreshSearchView();
     const browsing_libraries = view_cache.query_len == 0 and currentScope() == .all;
-    const needs_library = browsing_libraries and !hasContentLibrary();
+    const phone_categories = @import("builtin").os.tag == .ios and @import("../ui/media_card.zig").phone() and view_cache.query_len == 0 and currentScope() != .all;
+    const needs_library = phone_categories or (browsing_libraries and !hasContentLibrary());
     if (browsing_libraries and !needs_library) {
         if (!connected_feed_started) {
             connected_feed_started = true;
@@ -1345,8 +1346,8 @@ pub fn renderShellSearchControls(dense: bool) void {
     const filters_tip = std.fmt.bufPrint(&tip_buf, "Filters ({d} active)", .{count}) catch "Filters";
     const filters_clicked = if (dense) searchIconButton(91002, icons.tvg.lucide.@"sliders-horizontal", filters_tip, filters_open or count > 0) else searchButton(91002, label, filters_open);
     if (filters_clicked) filters_open = !filters_open;
-    if (searchSelectImpl(91300, &SORT_LABELS, @intFromEnum(view_sort), dense)) |choice| {
-        view_sort = @enumFromInt(choice);
+    if (searchSelectImpl(91300, &SORT_LABELS, @backingInt(view_sort), dense)) |choice| {
+        view_sort = @fromBackingInt(@intCast(choice));
         view_dirty = true;
     }
     if (view_cache.loading) {
@@ -1457,12 +1458,12 @@ var size_choice: usize = 0;
 
 fn renderSearchFilters() void {
     var panel = dvui.flexbox(@src(), .{}, .{ .expand = .horizontal, .background = true, .color_fill = .{ .color = theme.colors.bg_surface }, .padding = dvui.Rect.all(theme.spacing.sm) });
-    if (searchSelect(91100, &CONTENT_LABELS, @intFromEnum(view_filters.content))) |v| {
-        view_filters.content = @enumFromInt(v);
+    if (searchSelect(91100, &CONTENT_LABELS, @backingInt(view_filters.content))) |v| {
+        view_filters.content = @fromBackingInt(@intCast(v));
         view_dirty = true;
     }
-    if (searchSelect(91101, &AVAILABILITY_LABELS, @intFromEnum(view_filters.availability))) |v| {
-        view_filters.availability = @enumFromInt(v);
+    if (searchSelect(91101, &AVAILABILITY_LABELS, @backingInt(view_filters.availability))) |v| {
+        view_filters.availability = @fromBackingInt(@intCast(v));
         view_dirty = true;
     }
     if (searchSelect(91102, &QUALITY_LABELS, view_filters.min_quality)) |v| {
@@ -1509,11 +1510,11 @@ fn renderActiveSearchFilters() void {
     if (search_view.activeCount(view_filters) == 0) return;
     var chips = dvui.flexbox(@src(), .{}, .{ .expand = .horizontal, .padding = .{ .x = theme.spacing.sm, .y = 2, .w = theme.spacing.sm, .h = 2 } });
     defer chips.deinit();
-    if (view_filters.content != .all and filterChip(91200, CONTENT_LABELS[@intFromEnum(view_filters.content)])) {
+    if (view_filters.content != .all and filterChip(91200, CONTENT_LABELS[@backingInt(view_filters.content)])) {
         view_filters.content = .all;
         view_dirty = true;
     }
-    if (view_filters.availability != .all and filterChip(91201, AVAILABILITY_LABELS[@intFromEnum(view_filters.availability)])) {
+    if (view_filters.availability != .all and filterChip(91201, AVAILABILITY_LABELS[@backingInt(view_filters.availability)])) {
         view_filters.availability = .all;
         view_dirty = true;
     }
@@ -2356,16 +2357,16 @@ fn renderContentGallery(pending: *?ResultAction) void {
     var best: [@typeInfo(search_content.Category).@"enum".field_names.len]search_intent.Strength = @splat(.weak);
     for (visible[0..visible_count]) |index| {
         if (hidden[index]) continue;
-        const cat_index = @intFromEnum(content_projection.groups[index].category);
+        const cat_index = @backingInt(content_projection.groups[index].category);
         members[cat_index][member_count[cat_index]] = index;
         member_count[cat_index] += 1;
-        if (@intFromEnum(gallery_rank.strength[index]) > @intFromEnum(best[cat_index])) best[cat_index] = gallery_rank.strength[index];
+        if (@backingInt(gallery_rank.strength[index]) > @backingInt(best[cat_index])) best[cat_index] = gallery_rank.strength[index];
     }
     if (view_sort == .relevance) for (&members, member_count) |*list, count| {
         std.sort.insertion(usize, list[0..count], {}, struct {
             fn less(_: void, a: usize, b: usize) bool {
-                const sa = @intFromEnum(gallery_rank.strength[a]);
-                const sb = @intFromEnum(gallery_rank.strength[b]);
+                const sa = @backingInt(gallery_rank.strength[a]);
+                const sb = @backingInt(gallery_rank.strength[b]);
                 if (sa != sb) return sa > sb;
                 return gallery_rank.has_art[a] and !gallery_rank.has_art[b];
             }
@@ -2374,7 +2375,7 @@ fn renderContentGallery(pending: *?ResultAction) void {
     // Drop categories emptied by the featured/episode dedupe.
     {
         var kept: usize = 0;
-        for (categories[0..category_total]) |category| if (member_count[@intFromEnum(category)] > 0) {
+        for (categories[0..category_total]) |category| if (member_count[@backingInt(category)] > 0) {
             categories[kept] = category;
             kept += 1;
         };
@@ -2383,11 +2384,11 @@ fn renderContentGallery(pending: *?ResultAction) void {
     // The featured work counts as a strong match (and keeps its own section
     // unfolded) even though it is not repeated in that section.
     var any_strong = feature and gallery_rank.strength[selected_index] != .weak;
-    for (categories[0..category_total]) |category| if (best[@intFromEnum(category)] != .weak) {
+    for (categories[0..category_total]) |category| if (best[@backingInt(category)] != .weak) {
         any_strong = true;
     };
     if (feature and gallery_rank.strength[selected_index] != .weak) {
-        const featured_cat = @intFromEnum(selected.category);
+        const featured_cat = @backingInt(selected.category);
         if (best[featured_cat] == .weak) best[featured_cat] = .phrase;
     }
     // Fold loosely matching sections, but only when something matched well.
@@ -2426,7 +2427,7 @@ fn renderContentGallery(pending: *?ResultAction) void {
     }
     var folded: usize = 0;
     for (categories[0..category_total]) |category| {
-        const cat_index = @intFromEnum(category);
+        const cat_index = @backingInt(category);
         if (fold and best[cat_index] == .weak) {
             folded += member_count[cat_index];
             continue;
@@ -2445,7 +2446,7 @@ fn renderContentGallery(pending: *?ResultAction) void {
         if (dvui.clicked(row.data(), .{})) gallery_more_open = !gallery_more_open;
         row.deinit();
         if (gallery_more_open) for (categories[0..category_total]) |category| {
-            const cat_index = @intFromEnum(category);
+            const cat_index = @backingInt(category);
             if (best[cat_index] == .weak) renderGallerySection(category, members[cat_index][0..member_count[cat_index]], width, pending);
         };
     }
@@ -2457,7 +2458,7 @@ fn renderTypeChips(order: []const search_content.Category, hidden: *const [searc
     var counts: [@typeInfo(search_content.Category).@"enum".field_names.len]usize = @splat(0);
     // Items already shown in the featured result are not counted twice.
     for (content_projection.groups[0..content_projection.count], 0..) |*group, index| {
-        if (!hidden[index] and galleryGroupVisibleAnyType(group)) counts[@intFromEnum(group.category)] += 1;
+        if (!hidden[index] and galleryGroupVisibleAnyType(group)) counts[@backingInt(group.category)] += 1;
     }
     var present: usize = 0;
     for (counts) |n| if (n > 0) {
@@ -2475,23 +2476,23 @@ fn renderTypeChips(order: []const search_content.Category, hidden: *const [searc
     var seen: [@typeInfo(search_content.Category).@"enum".field_names.len]bool = @splat(false);
     var listed: [@typeInfo(search_content.Category).@"enum".field_names.len]search_content.Category = undefined;
     var listed_count: usize = 0;
-    for (order) |category| if (!seen[@intFromEnum(category)]) {
-        seen[@intFromEnum(category)] = true;
+    for (order) |category| if (!seen[@backingInt(category)]) {
+        seen[@backingInt(category)] = true;
         listed[listed_count] = category;
         listed_count += 1;
     };
-    for (std.enums.values(search_content.Category)) |category| if (!seen[@intFromEnum(category)] and counts[@intFromEnum(category)] > 0) {
-        seen[@intFromEnum(category)] = true;
+    for (std.enums.values(search_content.Category)) |category| if (!seen[@backingInt(category)] and counts[@backingInt(category)] > 0) {
+        seen[@backingInt(category)] = true;
         listed[listed_count] = category;
         listed_count += 1;
     };
     for (listed[0..listed_count]) |category| {
         if (category == .releases) continue;
-        const n = counts[@intFromEnum(category)];
+        const n = counts[@backingInt(category)];
         if (n == 0) continue;
         const filter = galleryCategoryFilter(category);
         const active = view_filters.content != .all and view_filters.content == filter;
-        if (typeChip(galleryCategoryLabel(category), n, active, 94410 + @as(usize, @intFromEnum(category)))) {
+        if (typeChip(galleryCategoryLabel(category), n, active, 94410 + @as(usize, @backingInt(category)))) {
             view_filters.content = if (active) .all else filter;
             view_dirty = true;
             result_scroll.viewport.y = 0;
@@ -2524,7 +2525,7 @@ fn renderGallerySection(category: search_content.Category, members: []const usiz
     const rows = view_cache.rows.?[0..view_cache.loaded];
     const category_count = members.len;
     if (category_count == 0) return;
-    var heading = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = 94600 + @as(usize, @intFromEnum(category)), .expand = .horizontal, .padding = .{ .x = 0, .y = 16, .w = 0, .h = 8 } });
+    var heading = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = 94600 + @as(usize, @backingInt(category)), .expand = .horizontal, .padding = .{ .x = 0, .y = 16, .w = 0, .h = 8 } });
     _ = dvui.label(@src(), "{s}", .{galleryCategoryLabel(category)}, .{ .font = dvui.themeGet().font_heading, .color_text = .{ .color = theme.colors.text_primary }, .gravity_y = 0.5 });
     var tally: [32]u8 = undefined;
     const tally_text = std.fmt.bufPrint(&tally, "{d}", .{category_count}) catch "";
@@ -2532,14 +2533,14 @@ fn renderGallerySection(category: search_content.Category, members: []const usiz
     var spacer = dvui.box(@src(), .{}, .{ .expand = .horizontal });
     spacer.deinit();
     const rail_mode = category != .releases and category_count > 2 and view_filters.content == .all;
-    const info = &rail_scroll[@intFromEnum(category)];
+    const info = &rail_scroll[@backingInt(category)];
     const rail_max = info.scrollMax(.horizontal);
     if (rail_mode and rail_max > 1) {
         const step = @max(120, info.viewport.w * 0.85);
         if (components.iconButtonEx(@src(), icons.tvg.lucide.@"chevron-left", "Scroll left", false, info.viewport.x > 0.5)) info.scrollToOffset(.horizontal, @max(0, info.viewport.x - step));
         if (components.iconButtonEx(@src(), icons.tvg.lucide.@"chevron-right", "Scroll right", false, info.viewport.x < rail_max - 0.5)) info.scrollToOffset(.horizontal, @min(rail_max, info.viewport.x + step));
     }
-    if (category_count > 2 and category != .releases and view_filters.content == .all and components.actionButton(@src(), "See all", .secondary, 94650 + @as(usize, @intFromEnum(category)))) {
+    if (category_count > 2 and category != .releases and view_filters.content == .all and components.actionButton(@src(), "See all", .secondary, 94650 + @as(usize, @backingInt(category)))) {
         view_filters.content = galleryCategoryFilter(category);
         view_dirty = true;
         result_scroll.viewport.y = 0;
@@ -2559,7 +2560,7 @@ fn renderGallerySection(category: search_content.Category, members: []const usiz
     } else {
         const art = gallery_layout.cardSize(galleryShape(category), width);
         if (view_filters.content != .all) {
-            var grid = dvui.flexbox(@src(), .{ .justify_content = .start }, .{ .id_extra = 94950 + @as(usize, @intFromEnum(category)), .expand = .horizontal });
+            var grid = dvui.flexbox(@src(), .{ .justify_content = .start }, .{ .id_extra = 94950 + @as(usize, @backingInt(category)), .expand = .horizontal });
             const cell_w = @floor(media_card.pure.columns(grid.data().contentRect().w, art.w, GALLERY_CARD_MARGIN, 1, search_content.MAX_ROWS).card_w);
             for (members) |index| {
                 const group = &content_projection.groups[index];
@@ -2571,15 +2572,15 @@ fn renderGallerySection(category: search_content.Category, members: []const usiz
             // The rail is exactly one media-card row tall: cover + measured
             // footer + margins, so Details is never clipped.
             const rail_height = media_card.pure.rowPitch(art.h, media_card.footerHeight(gallery_layout.cardFooter(gallery_layout.isPhone(width))), GALLERY_CARD_MARGIN);
-            const hovered = rail_rect[@intFromEnum(category)].contains(dvui.currentWindow().mouse_pt);
-            var rail = dvui.scrollArea(@src(), .{ .scroll_info = &rail_scroll[@intFromEnum(category)], .horizontal_bar = if (hovered) .auto_overlay else .hide }, .{ .id_extra = 94800 + @as(usize, @intFromEnum(category)), .expand = .horizontal, .min_size_content = .{ .w = 1, .h = rail_height }, .max_size_content = .{ .w = std.math.floatMax(f32), .h = rail_height }, .background = false, .color_fill = .{ .color = theme.transparent } });
-            var strip = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = 94900 + @as(usize, @intFromEnum(category)) });
+            const hovered = rail_rect[@backingInt(category)].contains(dvui.currentWindow().mouse_pt);
+            var rail = dvui.scrollArea(@src(), .{ .scroll_info = &rail_scroll[@backingInt(category)], .horizontal_bar = if (hovered) .auto_overlay else .hide }, .{ .id_extra = 94800 + @as(usize, @backingInt(category)), .expand = .horizontal, .min_size_content = .{ .w = 1, .h = rail_height }, .max_size_content = .{ .w = std.math.floatMax(f32), .h = rail_height }, .background = false, .color_fill = .{ .color = theme.transparent } });
+            var strip = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = 94900 + @as(usize, @backingInt(category)) });
             for (members) |index| {
                 const group = &content_projection.groups[index];
                 renderGalleryCard(group, if (rows[group.representative].source == .audiobooks) gallery_layout.cardSize(.square, width) else art);
             }
             strip.deinit();
-            rail_rect[@intFromEnum(category)] = rail.data().borderRectScale().r;
+            rail_rect[@backingInt(category)] = rail.data().borderRectScale().r;
             rail.deinit();
         }
     }

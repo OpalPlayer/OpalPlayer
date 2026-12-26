@@ -576,18 +576,12 @@ fn downloadThread(engine: *SubtitleEngine) void {
             return;
         };
         defer alloc.free(srt_bytes);
-        @import("../core/io_global.zig").cwdWriteFile(.{ .sub_path = srt_path, .data = srt_bytes }) catch {
+        writeSubtitle(srt_path, srt_bytes) catch {
             engine.state = .failed;
             return;
         };
     } else {
-        // Already uncompressed, write directly
-        const file = @import("../core/io_global.zig").cwdCreateFile(srt_path, .{ .truncate = true }) catch {
-            engine.state = .failed;
-            return;
-        };
-        defer file.close(@import("../core/io_global.zig").io());
-        @import("../core/io_global.zig").writeAll(file, data) catch {
+        writeSubtitle(srt_path, data) catch {
             engine.state = .failed;
             return;
         };
@@ -731,11 +725,22 @@ pub fn loadIntoMpv(engine: *SubtitleEngine, mpv_ctx: *c.mpv.mpv_handle) void {
     if (engine.state != .ready) return;
 
     const path = engine.srt_path[0..engine.srt_path_len];
-    _ = c.mpvSubAdd(mpv_ctx, path);
+    if (!c.mpvSubAdd(mpv_ctx, path)) {
+        state.showToast("Could not load this subtitle");
+        return;
+    }
     _ = c.mpv.mpv_command_string(mpv_ctx, "set sub-visibility yes");
     state.app.subtitles_enabled = true;
     state.markConfigDirty();
     engine.loaded_idx = @intCast(@min(engine.selected_idx, std.math.maxInt(i32)));
     state.showToast("Subtitle loaded");
     logs.pushLog("info", "subs", "Subtitle loaded into player", false);
+}
+
+fn writeSubtitle(path: []const u8, data: []const u8) !void {
+    const io = @import("../core/io_global.zig");
+    var srt = std.Io.Writer.Allocating.init(@import("../core/alloc.zig").allocator);
+    defer srt.deinit();
+    const converted = try @import("microdvd_pure.zig").convert(data, &srt.writer);
+    try io.cwdWriteFile(.{ .sub_path = path, .data = if (converted) srt.written() else data });
 }

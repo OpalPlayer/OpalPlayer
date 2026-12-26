@@ -146,6 +146,17 @@ def prepare_torrent():
 
 
 def project_dependencies():
+    # FFmpeg's public headers include each other as libav*/header.h.
+    include = ROOT / ('zig-out/ios-simulator' if SIMULATOR else 'zig-out/ios') / 'include'
+    include.mkdir(parents=True, exist_ok=True)
+    for lib in ('Libavformat', 'Libavcodec', 'Libavutil'):
+        headers = CACHE / 'frameworks' / (lib + '-GPL') / (lib + '.framework') / 'Headers'
+        link = include / lib.lower()
+        if link.is_symlink() and link.resolve() != headers.resolve():
+            link.unlink()
+        if not link.exists():
+            link.symlink_to(headers, target_is_directory=True)
+
     lines = ['targets:', '  Opal:', '    dependencies:']
     frameworks = sorted((CACHE / 'frameworks').glob('*/*.framework'))
     for framework in frameworks:

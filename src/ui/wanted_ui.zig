@@ -98,7 +98,7 @@ pub fn render() void {
             .padding = .{ .x = 14, .y = 6, .w = 14, .h = 6 },
         });
         defer hint.deinit();
-        if (components.actionButton(@src(), "Wanted: have Opal find and download things for you", .secondary, 91000)) expanded = true;
+        if (components.actionButton(@src(), if (@import("media_card.zig").phone()) "Add to Wanted" else "Wanted: have Opal find and download things for you", .secondary, 91000)) expanded = true;
         return;
     }
 

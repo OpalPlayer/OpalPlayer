@@ -55,9 +55,9 @@ var chat_last_sig: u64 = 0;
 var chat_sidebar_open: bool = true; // Claude-style history rail (auto-hidden when narrow)
 
 pub fn render() void {
-    if (comptime @import("../core/platform_pure.zig").mobile) {
+    if (comptime @import("builtin").abi.isAndroid()) {
         // Shared Home shelves, catalog model, poster widgets and navigation.
-        // Desktop-only AI workers and library producers are not started on iOS.
+        // Android retains its compact launch view.
         var scroll = dvui.scrollArea(@src(), .{}, .{ .expand = .both, .background = false });
         defer scroll.deinit();
         var col = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .padding = dvui.Rect.all(8) });
@@ -116,7 +116,7 @@ pub fn render() void {
     kickTrendingFetch();
 
     // "Picked for you": a daily operator job, only with both operator switches on.
-    @import("../services/operator_picks.zig").onHomeOpened();
+    if (comptime !@import("../core/platform_pure.zig").mobile) @import("../services/operator_picks.zig").onHomeOpened();
 
     // TV calendar ("Coming up") — one refresh per session, after the DB init
     // worker has run so tv_continue is readable.
@@ -135,7 +135,8 @@ pub fn render() void {
     // Compact Home: shelves sized so Continue, This week and Trending share
     // the first screen instead of one rail filling it.
     const height_cap: f32 = if (live_h < 680) 86 else if (live_h < 840) 96 else if (live_h < 1080) 110 else 150;
-    const card_w = @max(92.0, @min(width_card, height_cap));
+    // Size full covers against the actual safe area, including landscape cutouts.
+    const card_w = if (media_card.phone()) @import("home_pure.zig").phonePosterWidth(col.data().contentRect().w - theme.spacing.xs * 2, media_card.pure.MARGIN) else @max(92.0, @min(width_card, height_cap));
 
     // One cross-media resume shelf. Video, series, anime, podcasts, books,
     // comics and novels all use the unified library read model, so Home never
@@ -190,11 +191,7 @@ pub fn render() void {
     if (watchlist.items.len > 0) {
         posterStrip("Watchlist", icons.tvg.lucide.bookmark, watchlist, .Watchlist, 2, card_w);
     }
-    if (favorites.items.len > 0) {
-        posterStrip("Favorites", icons.tvg.lucide.star, favorites, .Favorites, 3, card_w);
-    }
-    // Cross-vertical favorites (IPTV/music/…) from the unified library_items.
-    const has_library = renderLibraryRail(card_w);
+    const has_library = savedShelves(favorites, card_w);
 
     // Only count visible shelves. Browse can leave unrelated results in TMDB.
     if (!has_continue and !has_calendar and !has_trending and !has_upcoming and
@@ -247,7 +244,10 @@ pub fn renderComingUpRail(card_w: f32) bool {
         const hdr = railHeader("Coming up", icons.tvg.lucide.@"calendar-clock", 47990);
         defer hdr.deinit();
         if (degraded) {
-            _ = dvui.label(@src(), "{s}", .{if (calendar.count == 0)
+            const phone = media_card.phone();
+            _ = dvui.label(@src(), "{s}", .{if (phone)
+                (if (calendar.count == 0) "Unavailable" else "Partial")
+            else if (calendar.count == 0)
                 "unavailable right now"
             else if (calendar.partial)
                 "some shows didn't update"
@@ -262,13 +262,13 @@ pub fn renderComingUpRail(card_w: f32) bool {
                 var sp = dvui.box(@src(), .{}, .{ .expand = .horizontal });
                 sp.deinit();
             }
-            if (!calendar.loading and components.actionButton(@src(), "Retry", .secondary, 52103))
+            if (!calendar.loading and (if (phone) components.iconButtonTouch(@src(), icons.tvg.lucide.@"refresh-cw", "Retry", 44, 18) else components.actionButton(@src(), "Retry", .secondary, 52103)))
                 @import("../services/tv_library.zig").resync();
         }
     }
     if (calendar.count == 0) return true;
 
-    const footer: media_card.Footer = .{ .title_lines = 1, .meta_lines = 1 };
+    const footer: media_card.Footer = .{ .title_lines = 1, .meta_lines = if (media_card.phone()) 0 else 1 };
     const strip_h = poster_h + media_card.footerHeight(footer) + 2 * media_card.pure.MARGIN;
     var user_scroll: dvui.Point = .{};
     var strip = dvui.scrollArea(@src(), .{
@@ -295,39 +295,52 @@ pub fn renderComingUpRail(card_w: f32) bool {
     const n = @min(calendar.count, STRIP_MAX);
     for (0..n) |i| {
         const e = &upcoming[i];
-        const it = cal.posterFor(e);
 
         var card = media_card.begin(@src(), .{ .id = i + 47000, .width = card_w, .aspect = .poster, .footer = footer });
         defer card.end();
 
-        // Poster fetched through the shared poster daemon.
-        _ = poster.uploadIfReady(&it.poster_pixels, it.poster_w, it.poster_h, &it.poster_tex);
-        if (it.poster_tex == null) {
-            // Failure-latch (mirrors the TMDB grid): the old code gated on
-            // !poster_failed but never SET it, so a dead poster re-spawned a
-            // fetch every frame. Run the full attempted->failed transition.
-            if (it.poster_fetching) {
-                it.poster_attempted = true;
-            } else if (it.poster_attempted and it.poster_pixels == null and it.poster_tex == null) {
-                it.poster_failed = true;
-            } else if (!it.poster_failed and it.poster_pixels == null and it.poster_path_len > 0) {
-                const path = it.poster_path[0..it.poster_path_len];
-                var url_buf: [512]u8 = undefined;
-                const url = if (std.mem.startsWith(u8, path, "https://") or std.mem.startsWith(u8, path, "http://"))
-                    path
+        // Hidden covers still occupy their slots without scheduling image work.
+        if (!media_card.phone() or card.cover.stack.data().visible()) {
+            const it = cal.posterFor(e);
+            // Poster fetched through the shared poster daemon.
+            _ = poster.uploadIfReady(&it.poster_pixels, it.poster_w, it.poster_h, &it.poster_tex);
+            if (it.poster_tex == null) {
+                // Failure-latch (mirrors the TMDB grid): the old code gated on
+                // !poster_failed but never SET it, so a dead poster re-spawned a
+                // fetch every frame. Run the full attempted->failed transition.
+                if (it.poster_fetching) {
+                    it.poster_attempted = true;
+                } else if (it.poster_attempted and it.poster_pixels == null and it.poster_tex == null) {
+                    it.poster_failed = true;
+                } else if (!it.poster_failed and it.poster_pixels == null and it.poster_path_len > 0) {
+                    const path = it.poster_path[0..it.poster_path_len];
+                    var url_buf: [512]u8 = undefined;
+                    const url = if (std.mem.startsWith(u8, path, "https://") or std.mem.startsWith(u8, path, "http://"))
+                        path
+                    else
+                        std.fmt.bufPrint(&url_buf, "https://image.tmdb.org/t/p/w342{s}", .{path}) catch "";
+                    if (url.len > 0)
+                        poster.fetchAsync(url, &it.poster_pixels, &it.poster_w, &it.poster_h, &it.poster_fetching);
+                    if (it.poster_fetching) it.poster_attempted = true;
+                }
+            }
+            media_card.art(it.poster_tex, .{ .loading = !it.poster_failed and it.poster_path_len > 0, .placeholder = icons.tvg.lucide.tv });
+            if (e.available) {
+                media_card.badge(.top_right, "Out now", .glass);
+            } else if (media_card.phone()) {
+                var when_buf: [24]u8 = undefined;
+                const when = if (e.next_season > 0)
+                    @import("../services/tv_calendar_pure.zig").countdownLabelLocal(now_s, e.next_air_epoch, @import("../services/epg.zig").localOffsetAt(now_s), &when_buf)
                 else
-                    std.fmt.bufPrint(&url_buf, "https://image.tmdb.org/t/p/w342{s}", .{path}) catch "";
-                if (url.len > 0)
-                    poster.fetchAsync(url, &it.poster_pixels, &it.poster_w, &it.poster_h, &it.poster_fetching);
-                if (it.poster_fetching) it.poster_attempted = true;
+                    std.fmt.bufPrint(&when_buf, "S{d:0>2}E{d:0>2}", .{ @as(u32, @intCast(@max(0, e.last_season))), @as(u32, @intCast(@max(0, e.last_episode))) }) catch "Unwatched";
+                media_card.badge(.top_right, when, .glass);
             }
         }
-        media_card.art(it.poster_tex, .{ .loading = !it.poster_failed and it.poster_path_len > 0, .placeholder = icons.tvg.lucide.tv });
-        if (e.available) media_card.badge(.top_right, "Out now", .glass);
         const open = card.endCover();
 
         var nm_buf: [96]u8 = undefined;
-        const open_title = media_card.title(text_mod.safeUtf8Buf(e.name[0..@min(e.name_len, 60)], &nm_buf), 1);
+        const show_name = text_mod.safeUtf8Buf(e.name[0..@min(e.name_len, 60)], &nm_buf);
+        const open_title = if (media_card.phone()) media_card.shelfTitle(show_name, 1) else media_card.title(show_name, 1);
         if (open or open_title) {
             @import("../services/tmdb.zig").openTvDetailById(e.tmdb_id, e.name[0..e.name_len], e.poster_path[0..e.poster_path_len]);
         }
@@ -336,6 +349,7 @@ pub fn renderComingUpRail(card_w: f32) bool {
         var line_buf: [128]u8 = undefined;
         var cd_buf: [24]u8 = undefined;
         const pure = @import("../services/tv_calendar_pure.zig");
+        if (media_card.phone()) continue;
         const line: []const u8 = if (e.available)
             (std.fmt.bufPrint(&line_buf, "S{d:0>2}E{d:0>2} · {d} seeds", .{ @as(u32, @intCast(@max(0, e.last_season))), @as(u32, @intCast(@max(0, e.last_episode))), e.seeds }) catch "available")
         else if (e.next_season > 0)
@@ -1113,9 +1127,24 @@ fn continueShelf(items: []const library_pure.LibraryItem, card_w: f32) bool {
     return renderLibraryItemsRail(items, "Continue", icons.tvg.lucide.play, 7600, card_w, continue_slots[0..]);
 }
 
-fn renderLibraryRail(card_w: f32) bool {
+fn savedShelves(favorites: *std.ArrayListUnmanaged(state.TmdbItem), card_w: f32) bool {
     var items: [24]library_pure.LibraryItem = undefined;
     const n = library_store.loadFavorites(items[0..]);
+    if (media_card.phone()) {
+        const width = dvui.parentGet().data().contentRect().w;
+        if (@import("home_pure.zig").pairedShelfWidth(width, favorites.items.len, n, theme.spacing.xs + media_card.pure.MARGIN)) |cover_w| {
+            // Preserve the two distinct destinations and the Favorites arrow.
+            var pair = dvui.box(@src(), .{ .dir = .horizontal, .equal_space = true }, .{ .expand = .horizontal });
+            defer pair.deinit();
+            var left = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal });
+            posterStrip("Favorites", icons.tvg.lucide.star, favorites, .Favorites, 3, cover_w);
+            left.deinit();
+            var right = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal });
+            defer right.deinit();
+            return renderLibraryItemsRail(items[0..n], "Library", icons.tvg.lucide.@"library-big", 7700, cover_w, lib_slots[0..]);
+        }
+    }
+    if (favorites.items.len > 0) posterStrip("Favorites", icons.tvg.lucide.star, favorites, .Favorites, 3, card_w);
     return renderLibraryItemsRail(items[0..n], "Your Library", icons.tvg.lucide.@"library-big", 7700, card_w, lib_slots[0..]);
 }
 
@@ -1163,7 +1192,7 @@ fn renderLibraryItemsRail(items: []const library_pure.LibraryItem, heading: []co
     // Two title lines, plus (Continue only) a caption row with the pin/remove
     // controls. The rail is exactly one card tall — reserving the TMDB shelf
     // footprint here left a large dead band under Continue.
-    const footer: media_card.Footer = .{ .title_lines = 2, .action_row = manage_continue };
+    const footer: media_card.Footer = .{ .title_lines = if (media_card.phone() and !manage_continue) 1 else 2, .action_row = manage_continue };
     const card_chrome = media_card.footerHeight(footer);
     const rail_h = poster_h + card_chrome + 2 * media_card.pure.MARGIN;
     const scrollbar_slot: usize = if (base_id == 7600) 6 else 7;
@@ -1201,10 +1230,11 @@ fn renderLibraryItemsRail(items: []const library_pure.LibraryItem, heading: []co
 
         const slot = &slots[i];
         const purl = item.poster[0..@min(item.poster_len, item.poster.len)];
-        const has_art = slot.prepare(purl, manage_continue and state.app.continue_private);
+        const visible = !media_card.phone() or card.cover.stack.data().visible();
+        const has_art = visible and slot.prepare(purl, manage_continue and state.app.continue_private);
         const glyph = if (manage_continue) kindIcon(kind) else heading_icon;
         const artwork = if (!has_art) null else if (revealed) slot.tex else slot.blur_tex;
-        media_card.art(artwork, .{ .loading = purl.len > 0 and slot.active, .placeholder = glyph });
+        if (visible) media_card.art(artwork, .{ .loading = purl.len > 0 and slot.active, .placeholder = glyph });
         if (manage_continue and revealed) {
             const label = item.next_label[0..@min(item.next_label_len, item.next_label.len)];
             const episode = (kind == .watch or kind == .movie) and @import("home_pure.zig").episodeCaption(label);
@@ -1240,7 +1270,7 @@ fn renderLibraryItemsRail(items: []const library_pure.LibraryItem, heading: []co
         else if (next_label.len > 0)
             next_label
         else if (library_pure.remainingMinutes(kind, item.resume_secs, item.duration_secs)) |minutes|
-            std.fmt.bufPrint(&remaining_buf, "{d}m left", .{minutes}) catch ""
+            if (media_card.phone()) std.fmt.bufPrint(&remaining_buf, "{d}m", .{minutes}) catch "" else std.fmt.bufPrint(&remaining_buf, "{d}m left", .{minutes}) catch ""
         else
             "";
         media_card.rowText(caption, card_w - (if (show_pin) @as(f32, 56) else 32), .secondary);
@@ -1352,19 +1382,21 @@ fn railHeader(title: []const u8, icon: []const u8, id: usize) *dvui.BoxWidget {
     const hdr = dvui.box(@src(), .{ .dir = .horizontal }, .{
         .id_extra = id,
         .expand = .horizontal,
-        .padding = .{ .x = theme.spacing.xs, .y = theme.spacing.md, .w = theme.spacing.xs, .h = theme.spacing.xs },
+        .min_size_content = .{ .h = if (media_card.phone()) 44 else 0 },
+        .padding = .{ .x = theme.spacing.xs, .y = if (media_card.phone()) 2 else theme.spacing.md, .w = theme.spacing.xs, .h = theme.spacing.xs },
     });
-    dvui.icon(@src(), title, icon, .{}, .{
+    if (!media_card.phone()) dvui.icon(@src(), title, icon, .{}, .{
         .id_extra = id,
         .color_text = @import("color_compat.zig").wrap(theme.colors.text_tertiary),
         .min_size_content = theme.iconSize(.sm),
         .gravity_y = 0.5,
         .margin = .{ .x = 0, .y = 0, .w = theme.spacing.sm, .h = 0 },
     });
-    _ = dvui.label(@src(), "{s}", .{title}, .{
+    const heading = if (media_card.phone() and std.mem.eql(u8, title, "Trending tonight")) "Trending" else title;
+    _ = dvui.label(@src(), "{s}", .{heading}, .{
         .id_extra = id,
         .color_text = @import("color_compat.zig").wrap(theme.colors.text_primary),
-        .font = dvui.themeGet().font_heading.withSize(theme.font_size.title).withWeight(.bold),
+        .font = dvui.themeGet().font_heading.withSize(if (media_card.phone()) 18 else theme.font_size.title).withWeight(.bold),
         .gravity_y = 0.5,
     });
     return hdr;
@@ -1377,6 +1409,14 @@ fn sectionHeader(title: []const u8, icon: []const u8, view: state.TmdbView, id: 
     {
         var sp = dvui.box(@src(), .{}, .{ .id_extra = id + 6000, .expand = .horizontal });
         sp.deinit();
+    }
+    if (media_card.phone()) {
+        if (components.iconButtonTouch(@src(), icons.tvg.lucide.@"chevron-right", "See all", 44, 18)) {
+            state.app.tmdb.view = view;
+            state.app.browse_source = .TMDB;
+            state.app.router.navigate(.browse);
+        }
+        return;
     }
     // "See all" — jumps to Browse > Movies & TV with this list selected.
     var sa = dvui.box(@src(), .{ .dir = .horizontal }, .{

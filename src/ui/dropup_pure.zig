@@ -140,3 +140,44 @@ test "outside press (touch or mouse) dismisses; inside or empty panel does not" 
     try std.testing.expect(!dismissesOnPress(true, false, panel, 10, 10));
     try std.testing.expect(!dismissesOnPress(true, true, .{ .x = 0, .y = 0, .w = 0, .h = 0 }, 10, 10));
 }
+
+/// Phone popovers stay above the transport even when their trigger is a
+/// row in a previous popover. Size the outer frame, including its border.
+pub fn phonePanel(win: Rect, left: f32, right: f32, top: f32, bar_y: f32, requested: Size) Rect {
+    const x0 = win.x + left + GAP;
+    const x1 = win.x + win.w - right - GAP;
+    const y0 = win.y + top + GAP;
+    const y1 = @min(win.y + win.h, bar_y) - GAP;
+    const w = @max(1, @min(requested.w, x1 - x0));
+    const h = @max(1, @min(requested.h, y1 - y0));
+    return .{ .x = @max(x0, x1 - w), .y = @max(y0, y1 - h), .w = w, .h = h };
+}
+
+test "phone panels clear the notch and transport in both orientations" {
+    for ([_]Size{ .{ .w = 320, .h = 568 }, .{ .w = 402, .h = 874 }, .{ .w = 874, .h = 402 }, .{ .w = 568, .h = 320 } }) |size| {
+        const side: f32 = if (size.w > size.h) 50 else 0;
+        const top: f32 = if (side == 0) 60 else 0;
+        const bar = size.h - 48;
+        for ([_]Size{ .{ .w = 352, .h = 320 }, .{ .w = 600, .h = 460 }, .{ .w = 460, .h = 342 } }) |want| {
+            const p = phonePanel(.{ .w = size.w, .h = size.h }, side, side, top, bar, want);
+            try std.testing.expect(p.x >= side + GAP and p.x + p.w <= size.w - side - GAP);
+            try std.testing.expect(p.y >= top + GAP and p.y + p.h <= bar - GAP);
+            try std.testing.expect(p.w >= 300 and p.h >= 240);
+        }
+    }
+}
+
+/// A trigger toggles on release. Closing on press as well would reopen it.
+pub fn outsideTrigger(trigger: ?Rect, x: f32, y: f32) bool {
+    const r = trigger orelse return true;
+    return r.w <= 0 or r.h <= 0 or !contains(r, x, y);
+}
+
+test "touching the open trigger leaves closure to its release handler" {
+    const panel: Rect = .{ .x = 8, .y = 16, .w = 310, .h = 244 };
+    const trigger: Rect = .{ .x = 264, .y = 280, .w = 44, .h = 44 };
+    try std.testing.expect(dismissesOnPress(true, true, panel, 286, 302));
+    try std.testing.expect(!outsideTrigger(trigger, 286, 302));
+    try std.testing.expect(outsideTrigger(trigger, 242, 302));
+    try std.testing.expect(outsideTrigger(null, 286, 302));
+}

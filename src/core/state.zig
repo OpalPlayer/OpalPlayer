@@ -408,6 +408,7 @@ pub const AppState = struct {
     hovered_cell_idx: ?usize = null,
     // Show the complete frame by default. Cropping is an explicit choice.
     video_fill_mode: VideoFillMode = .fit,
+    landscape_fill_mode: VideoFillMode = .cover,
     cheatsheet_open: bool = false,
     /// Command palette overlay (Ctrl/Cmd+K). Ephemeral — deliberately not
     /// persisted; reopening the app into a modal search box would be hostile.
@@ -1497,6 +1498,15 @@ pub const MAX_COMIC_PAGES = 400;
 
 /// The single global application state instance.
 pub var app: AppState = .{};
+
+/// UI thread only. Rotating the phone never overwrites the other orientation.
+pub fn videoFrameMode() *VideoFillMode {
+    if (comptime @import("builtin").os.tag == .ios) {
+        const r = dvui.windowRect();
+        if (r.w > r.h and r.h < 600) return &app.landscape_fill_mode;
+    }
+    return &app.video_fill_mode;
+}
 
 /// Atomic accessors for the torrent session pointer (see AppState.torrent_ses).
 /// The detached init worker publishes the session with setTorrentSession();

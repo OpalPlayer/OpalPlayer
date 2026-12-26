@@ -109,6 +109,9 @@ def test_phone_tab_bar():
             and "phone_nav.usePhoneNav(true, r.w, r.h)" in shell,
         "rail dropped on phones": "if (phone or (!base_layout.expanded and !rail_auto.visible))" in shell,
         "tab bar routed through pure": "phone_nav.barVisible(" in shell and "phone_nav.activeTab(" in shell and "phone_nav.hubAfterTap(" in shell,
+        "icon-only tabs retain accessibility labels": ".label = .{ .text = label }" in shell.split("fn phoneTabButton(")[1].split("fn activatePhoneTab(")[0]
+            and "dvui.labelNoFmt" not in shell.split("fn phoneTabButton(")[1].split("fn activatePhoneTab(")[0],
+        "phone swipes tested in both orientations": all(name in walk for name in ('"tabs_hide"', '"tabs_reveal"', '"tabs_landscape_hide"', '"tabs_edge"')),
         "bar reuses rail auto-hide state": ".scroll_visible = rail_auto.visible" in shell and "phone_nav.revealsBar(" in shell,
         # Notched phones: brand + profile/More flank the Dynamic Island, so the
         # query row below is the query alone (no sidebar toggle on phones).
@@ -171,6 +174,27 @@ def test_ios_torrent_pipeline():
     return ("fail", "; ".join(problems)) if problems else ("pass", "iOS torrent pipeline guards in place")
 
 
+@test("iOS player shares desktop surfaces and handles locked playback", "Platforms")
+def test_ios_player_parity():
+    project = _src("mobile/ios/project.yml")
+    frame = _src("src/ui/ios_frame.zig")
+    bridge = _src("src/macos/media_remote.m")
+    player = _src("src/player/player.zig")
+    checks = {
+        "lyrics layout": "renderPlayerContent()" in frame and "renderLyricsPanel(" in _src("src/ui/shell.zig"),
+        "player dialogs": all(call in frame for call in ("renderRecapCard()", "renderModal()", "renderCheatSheet()")),
+        "external keyboard": "processGlobalInputs()" in frame,
+        "media framework": "MediaPlayer.framework" in project and "media_remote.m" in project,
+        "remote delivery": "opal_ios_remote_command" in bridge and "handleRemoteEvent()" in _src("src/ios.zig"),
+        "audio disconnect": "AVAudioSessionRouteChangeReasonOldDeviceUnavailable" in bridge,
+        "native speech": "NaturalLanguage.framework" in project and "AVSpeechSynthesizer" in _src("mobile/ios/bridge.m"),
+        "hidden video": "video_hidden.store" in frame and "MPV_RENDER_PARAM_SKIP_RENDERING" in player,
+        "render limits": "video_height_limit" in _src("src/ui/grid.zig"),
+    }
+    missing = [name for name, ok in checks.items() if not ok]
+    return ("fail", ", ".join(missing)) if missing else ("pass", "iOS player integration points wired")
+
+
 @test("iOS host reuses the desktop startup, service ticks, shell and browser", "Platforms")
 def test_ios_shared_host():
     frame = _src("src/ui/ios_frame.zig")
@@ -188,6 +212,22 @@ def test_ios_shared_host():
             problems.append("main.zig no longer shares " + needle)
     if "pub fn tickEarly" not in services or "pub fn tickPlayers" not in services:
         problems.append("app_services tick functions missing")
+    for needle in ('main.zig").offerResume(', 'ui_restore.zig").tick(', 'handoff.zig").tick()',
+                   'recorder.zig").tick()', 'main.zig").flushPendingWrites()'):
+        if needle not in frame:
+            problems.append("iOS startup or frame missing " + needle)
+    home = _src("src/ui/home.zig").split("pub fn render() void {", 1)[1].lstrip()
+    if home.startswith('if (comptime @import("../core/platform_pure.zig").mobile)'):
+        problems.append("iOS exits Home before the shared calendar and Continue shelves")
+    if '"Device sync"' not in _src("src/ui/settings.zig"):
+        problems.append("missing Device sync settings entry")
+    footer = _src("src/ui/footer.zig")
+    for action in ("cast.scanDevices()", "cast.castActive(", '"AirPlay audio"', '"Go live"'):
+        if action not in footer:
+            problems.append("missing player action " + action)
+    for source in ("cast.m", "recording.c"):
+        if "- " + source not in project:
+            problems.append("iOS project missing " + source)
     # REGRESSION: iOS once stubbed out Find sources / TV episodes / catalog fetch.
     if "os.tag == .ios" in tmdb:
         problems.append("tmdb modules still carry iOS-only stubs")

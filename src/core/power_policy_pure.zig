@@ -32,6 +32,7 @@ pub const Inputs = struct {
     playing_video: bool = false,
     /// Measured publish rate; 0 = not known yet.
     video_fps: f32 = 0,
+    uhd: bool = false,
     on_battery: bool = false,
     /// Real touch/pointer input within INTERACTION_WINDOW_MS.
     interacting: bool = false,
@@ -55,6 +56,8 @@ pub const Policy = struct {
     /// Floor for components.animatedRefresh and the skeleton shimmer timer (µs).
     min_anim_interval_us: i32 = 16_667,
     channel_previews: bool = true,
+    /// Bound software conversion and texture uploads, leaving the source intact.
+    video_height_limit: u32 = 1080,
 
     pub fn reduceMotion(self: Policy) bool {
         return self.animation == .minimal;
@@ -70,7 +73,7 @@ pub const UNKNOWN_VIDEO_FPS: u8 = 30;
 
 fn uiCeiling(in: Inputs) u8 {
     return switch (in.thermal) {
-        .nominal, .fair => MOBILE_MAX_FPS,
+        .nominal, .fair => if (in.low_power_mode) 30 else MOBILE_MAX_FPS,
         .serious => 30,
         .critical => 20,
     };
@@ -80,9 +83,9 @@ fn uiCeiling(in: Inputs) u8 {
 /// toasts animate at this rate; a static screen costs one no-op tick).
 fn idleRate(in: Inputs) u8 {
     return switch (in.thermal) {
-        .nominal, .fair => if (in.low_power_mode) 20 else 30,
-        .serious => 20,
-        .critical => 15,
+        .nominal, .fair => if (in.low_power_mode) 15 else 20,
+        .serious => 15,
+        .critical => 10,
     };
 }
 
@@ -130,6 +133,13 @@ pub fn evaluate(in: Inputs) Policy {
     const anim = animationLevel(in);
     return .{
         .frames = frameRange(in),
+        .video_height_limit = if (!in.mobile) 1080 else switch (in.thermal) {
+            .critical => 360,
+            .serious => if (in.uhd) 432 else 540,
+            // Quarter-size conversion for 2160p at the first thermal warning.
+            .fair => if (in.uhd) 540 else 720,
+            .nominal => if (in.low_power_mode) 720 else 1080,
+        },
         .animation = anim,
         .min_anim_interval_us = switch (anim) {
             .full => if (in.mobile) 33_333 else 16_667,
@@ -242,13 +252,13 @@ test "regression: 60 fps video under serious thermal pressure is capped to 30" {
     try std.testing.expect(crit.frames.max <= 30 and crit.frames.min == 24);
 }
 
-test "touch runs at 60, idle animation drops to 30, thermal degrades further" {
+test "touch runs at 60, idle animation drops to 20, thermal degrades further" {
     try std.testing.expectEqual(@as(u8, 60), evaluate(.{ .mobile = true, .interacting = true }).frames.preferred);
-    try std.testing.expectEqual(FrameRange{ .min = 30, .max = 30, .preferred = 30 }, evaluate(.{ .mobile = true }).frames);
-    try std.testing.expectEqual(@as(u8, 20), evaluate(.{ .mobile = true, .low_power_mode = true }).frames.preferred);
+    try std.testing.expectEqual(FrameRange{ .min = 20, .max = 20, .preferred = 20 }, evaluate(.{ .mobile = true }).frames);
+    try std.testing.expectEqual(@as(u8, 15), evaluate(.{ .mobile = true, .low_power_mode = true }).frames.preferred);
     try std.testing.expectEqual(@as(u8, 30), evaluate(.{ .mobile = true, .thermal = .serious, .interacting = true }).frames.max);
     try std.testing.expectEqual(@as(u8, 20), evaluate(.{ .mobile = true, .thermal = .critical, .interacting = true }).frames.max);
-    try std.testing.expectEqual(@as(u8, 15), evaluate(.{ .mobile = true, .thermal = .critical }).frames.preferred);
+    try std.testing.expectEqual(@as(u8, 10), evaluate(.{ .mobile = true, .thermal = .critical }).frames.preferred);
 }
 
 test "animation level and refresh floor follow power state" {
@@ -315,4 +325,43 @@ test "videoRate rounds broadcast rates and clamps" {
     try std.testing.expectEqual(@as(u8, 30), videoRate(59.94, 30));
     try std.testing.expectEqual(@as(u8, 10), videoRate(2, 60));
     try std.testing.expectEqual(@as(u8, 30), videoRate(std.math.nan(f32), 60));
+}
+
+test "mobile software rendering falls back in stages and recovers" {
+    for ([_]Thermal{ .nominal, .fair, .serious, .critical, .nominal }, [_]u32{ 1080, 720, 540, 360, 1080 }) |th, height| {
+        try std.testing.expectEqual(height, evaluate(.{ .mobile = true, .thermal = th }).video_height_limit);
+        try std.testing.expectEqual(@as(u32, 1080), evaluate(.{ .thermal = th }).video_height_limit);
+    }
+    const saving = evaluate(.{ .mobile = true, .low_power_mode = true, .interacting = true });
+    try std.testing.expectEqual(@as(u32, 720), saving.video_height_limit);
+    try std.testing.expectEqual(@as(u8, 30), saving.frames.max);
+}
+
+pub fn recheckMs(now: i64, input: i64, video: i64) ?i32 {
+    var wait: ?i64 = null;
+    if (interacting(now, input)) wait = INTERACTION_WINDOW_MS - (now - input);
+    if (playingVideo(now, video, false)) {
+        const remaining = PLAYING_FRAME_WINDOW_MS - (now - video);
+        wait = @min(wait orelse remaining, remaining);
+    }
+    return @intCast(wait orelse return null);
+}
+
+test "static iOS screens recheck each expired boost once" {
+    try std.testing.expectEqual(@as(?i32, 400), recheckMs(1000, 800, 900));
+    try std.testing.expectEqual(@as(?i32, 600), recheckMs(1400, 800, 900));
+    try std.testing.expect(recheckMs(2000, 800, 900) == null);
+    try std.testing.expect(recheckMs(2000, 0, 0) == null);
+}
+
+test "warm UHD playback scales earlier without reducing film cadence" {
+    var input: Inputs = .{ .mobile = true, .uhd = true, .playing_video = true, .video_fps = 23.976 };
+    try std.testing.expectEqual(@as(u32, 1080), evaluate(input).video_height_limit);
+    input.thermal = .fair;
+    try std.testing.expectEqual(@as(u32, 540), evaluate(input).video_height_limit);
+    try std.testing.expectEqual(@as(u8, 24), evaluate(input).frames.preferred);
+    input.thermal = .serious;
+    try std.testing.expect(evaluate(input).video_height_limit < 540);
+    input.thermal = .critical;
+    try std.testing.expectEqual(@as(u32, 360), evaluate(input).video_height_limit);
 }

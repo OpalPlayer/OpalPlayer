@@ -28,7 +28,7 @@ pub fn render() void {
             .padding = .{ .x = 14, .y = 6, .w = 14, .h = 6 },
         });
         defer hint.deinit();
-        if (components.actionButton(@src(), "Offline: save files from your Opal server to this device", .secondary, 92000)) {
+        if (components.actionButton(@src(), if (@import("media_card.zig").phone()) "Save for offline" else "Offline: save files from your Opal server to this device", .secondary, 92000)) {
             expanded = true;
             if (offline.hasServer()) offline.browse("");
         }

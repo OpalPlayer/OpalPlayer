@@ -824,3 +824,23 @@ test "local comic archives route to the reader, not mpv" {
     try std.testing.expect(!isLocalComicArchive("https://x/y.cbz"));
     try std.testing.expect(!isLocalComicArchive("/bad\x00.cbz"));
 }
+
+/// The page counter and close control must survive four-digit page counts
+/// and compact portrait widths. Move reading mode into More when needed.
+pub fn phoneToolbar(width: f32, info_width: f32, chapters: bool) struct { hide_mode: bool, title: f32 } {
+    const buttons: f32 = if (chapters) 6 else 5;
+    const spare = width - buttons * 44 - 16 - info_width;
+    const remaining = if (spare < 0) spare + 44 else spare;
+    return .{ .hide_mode = spare < 0, .title = if (remaining >= 72) remaining else 0 };
+}
+
+test "touch toolbar reserves all controls before the comic title" {
+    for ([_]f32{ 320, 375, 390, 430, 568, 844 }) |width| {
+        for ([_]bool{ true, false }) |chapters| {
+            const bar = phoneToolbar(width, 76, chapters);
+            const slots: f32 = if (chapters) 6 else 5;
+            try std.testing.expect(bar.title + (slots - @as(f32, @floatFromInt(@intFromBool(bar.hide_mode)))) * 44 + 16 + 76 <= width);
+            try std.testing.expect(bar.title == 0 or bar.title >= 72);
+        }
+    }
+}

@@ -15,6 +15,10 @@ var mutex: Mutex = .{};
 
 pub const Buffer = []dvui.Color.PMA;
 
+fn bufferAllocator(default: std.mem.Allocator) std.mem.Allocator {
+    return if (@import("builtin").os.tag == .ios) std.heap.page_allocator else default;
+}
+
 pub fn acquire(allocator: std.mem.Allocator, len: usize) !Buffer {
     mutex.lock();
     for (&slots) |*slot| {
@@ -27,7 +31,8 @@ pub fn acquire(allocator: std.mem.Allocator, len: usize) !Buffer {
         }
     }
     mutex.unlock();
-    return allocator.alloc(dvui.Color.PMA, len);
+    // Metal no-copy buffers require an isolated, page-aligned VM allocation.
+    return bufferAllocator(allocator).alloc(dvui.Color.PMA, len);
 }
 
 pub fn release(allocator: std.mem.Allocator, buf: Buffer) void {
@@ -41,7 +46,7 @@ pub fn release(allocator: std.mem.Allocator, buf: Buffer) void {
         }
     }
     mutex.unlock();
-    allocator.free(buf);
+    bufferAllocator(allocator).free(buf);
 }
 
 pub fn deinit(allocator: std.mem.Allocator) void {
@@ -49,7 +54,7 @@ pub fn deinit(allocator: std.mem.Allocator) void {
     const retained = slots;
     slots = .{ null, null };
     mutex.unlock();
-    for (retained) |slot| if (slot) |buf| allocator.free(buf);
+    for (retained) |slot| if (slot) |buf| bufferAllocator(allocator).free(buf);
 }
 
 test "pool reuses a released buffer and stays bounded" {
