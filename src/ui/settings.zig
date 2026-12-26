@@ -181,7 +181,7 @@ pub const nav_tabs = [_]NavTab{
     .{ .tab = .Network, .label = "Network", .icon = icons.tvg.lucide.wifi },
     .{ .tab = .Storage, .label = "Storage", .icon = icons.tvg.lucide.@"hard-drive" },
     .{ .tab = .Tools, .label = "Tools", .icon = icons.tvg.lucide.wrench },
-    .{ .tab = .WebUi, .label = "Web UI", .icon = icons.tvg.lucide.globe },
+    .{ .tab = .WebUi, .label = if (@import("builtin").os.tag == .ios) "Device sync" else "Web UI", .icon = icons.tvg.lucide.globe },
     .{ .tab = .Scripts, .label = "AI & Scripts", .icon = icons.tvg.lucide.sparkles },
     .{ .tab = .AI, .label = "AI & Voice", .icon = icons.tvg.lucide.@"message-square-text" },
     .{ .tab = .LangLearn, .label = "Language", .icon = icons.tvg.lucide.languages },
@@ -190,8 +190,9 @@ pub const nav_tabs = [_]NavTab{
     .{ .tab = .About, .label = "About", .icon = icons.tvg.lucide.info },
 };
 
-/// Desktop-only sections (no Web UI server, scripts or file associations on mobile).
+/// Desktop-only sections. iOS exposes sync and foreground web access.
 pub fn hiddenOnMobile(tab: state.SettingsTab) bool {
+    if (tab == .WebUi and @import("builtin").os.tag == .ios) return false;
     return tab == .WebUi or tab == .Scripts or tab == .FileAssoc or tab == .Tools;
 }
 
@@ -543,8 +544,8 @@ pub fn beginFrame() void {
 /// elsewhere `xdg-open`). Public so other UI modules (e.g. the top-nav Donate
 /// button in header.zig) reuse this one launcher instead of re-rolling it.
 pub fn openExternal(url: []const u8) void {
-    if (comptime @import("builtin").abi.isAndroid()) {
-        // ACTION_VIEW via SDL; http(s) only, NUL-terminated copy.
+    if (comptime @import("../core/platform_pure.zig").mobile) {
+        // System browser via SDL; http(s) only, NUL-terminated copy.
         const link = @import("../mobile/android_pure.zig").externalUrl(url) orelse return;
         var z: [2100]u8 = undefined;
         @memcpy(z[0..link.len], link);

@@ -17,6 +17,7 @@ const ipure = @import("../services/iptv_pure.zig");
 var target: ?ipure.IptvChannel = null;
 var start_choice: usize = 0;
 var length_choice: usize = 1;
+var desktop_recording = false;
 var repeat_choice: usize = 0;
 var message: [160]u8 = undefined;
 var message_len: usize = 0;
@@ -29,6 +30,7 @@ const REPEATS = [_]recorder.Repeat{ .none, .daily, .weekly };
 const REPEAT_LABELS = [_][]const u8{ "Once", "Daily", "Weekly" };
 
 pub fn openFor(ch: *const ipure.IptvChannel) void {
+    desktop_recording = false;
     target = ch.*;
     message_len = 0;
 }
@@ -43,6 +45,13 @@ fn scheduleFor(ch: *const ipure.IptvChannel, start_s: i64, duration_s: u32) void
     const url = ch.url[0..@min(ch.url_len, ch.url.len)];
     const ua = ch.user_agent[0..@min(ch.user_agent_len, ch.user_agent.len)];
     const ref = ch.referrer[0..@min(ch.referrer_len, ch.referrer.len)];
+    if (desktop_recording) {
+        if (@import("../services/offline.zig").scheduleOnDesktop(url, start_s, duration_s, REPEATS[repeat_choice])) {
+            target = null;
+            @import("../core/state.zig").showToast("Requesting desktop recording…");
+        } else setMessage("Check Device sync or wait for the previous request.");
+        return;
+    }
     if (recorder.schedule(name, url, ua, ref, start_s, duration_s, REPEATS[repeat_choice])) |_| {
         target = null;
     } else |err| setMessage(switch (err) {
@@ -75,7 +84,14 @@ fn renderPanel(ch: *const ipure.IptvChannel) void {
     const name = ch.name[0..@min(ch.name_len, ch.name.len)];
     components.sectionHeader(std.fmt.bufPrint(&title_buf, "Record {s}", .{name}) catch "Record");
 
-    if (!recorder.ffmpegAvailable()) {
+    if (comptime @import("builtin").os.tag == .ios) {
+        if (@import("../services/offline.zig").recordingServer()) |peer| {
+            components.toggleRow(@src(), "Record on paired desktop", peer, &desktop_recording);
+        } else desktop_recording = false;
+        if (desktop_recording) {
+            components.bodyText(@src(), "Sends this channel URL to the paired server. Keep desktop Opal running with the same channel in its catalog. Manage the recording there.", theme.colors.text_secondary);
+        } else components.bodyText(@src(), "Keep Opal open for the recording. iOS can suspend it when locked or in the background.", theme.colors.text_secondary);
+    } else if (!recorder.ffmpegAvailable()) {
         components.bodyText(@src(), "Recording needs ffmpeg. Install it (macOS: brew install ffmpeg; Linux: your package manager), then come back.", theme.colors.danger);
     }
 
@@ -105,7 +121,7 @@ fn renderPanel(ch: *const ipure.IptvChannel) void {
 
     var dir_buf: [600]u8 = undefined;
     var where: [700]u8 = undefined;
-    components.bodyText(@src(), std.fmt.bufPrint(&where, "Saved to {s}", .{recorder.recordingsDir(&dir_buf)}) catch "", theme.colors.text_tertiary);
+    if (!desktop_recording) components.bodyText(@src(), std.fmt.bufPrint(&where, "Saved to {s}", .{recorder.recordingsDir(&dir_buf)}) catch "", theme.colors.text_tertiary);
     if (message_len > 0) components.bodyText(@src(), message[0..message_len], theme.colors.danger);
 
     var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .margin = .{ .x = 0, .y = theme.spacing.sm, .w = 0, .h = 0 } });

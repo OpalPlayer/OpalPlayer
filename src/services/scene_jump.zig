@@ -65,6 +65,7 @@ fn reply(assistant_idx: usize, msg: []const u8) void {
     const n = @min(msg.len, chat.MAX_MSG_LEN);
     @memcpy(chat.messages[assistant_idx].text[0..n], msg[0..n]);
     chat.messages[assistant_idx].text_len = n;
+    if (@import("builtin").os.tag == .ios) state.wakeUi();
     if (voice.voice_mode and n > 0) voice.speakResponse(msg[0..n]);
 }
 

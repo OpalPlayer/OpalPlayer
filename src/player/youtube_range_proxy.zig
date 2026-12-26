@@ -325,6 +325,29 @@ fn fetchChunk(selected: *const pure.Stream, streams: *const pure.Streams, audio:
     return null;
 }
 
+// Some progressive responses omit contentLength. Probe the media URL once
+// on the proxy thread, never on the UI thread, and reuse the size for seeks.
+fn probeSize(selected: *const pure.Stream) ?u64 {
+    if (comptime @import("builtin").os.tag != .ios) return null;
+    var one: [1]u8 = undefined;
+    var headers: [8192]u8 = undefined;
+    const response = @import("../core/http_apple.zig").request(selected.slice(), &one, &headers, .{
+        .headers = &.{.{ .name = "Range", .value = "bytes=0-0" }},
+        .user_agent = pure.VR_USER_AGENT,
+        .timeout_secs = 8,
+    });
+    if (!response.ok() or response.status != 206 or response.body.len != 1) return null;
+    var lines = std.mem.tokenizeAny(u8, response.headers, "\r\n");
+    while (lines.next()) |line| {
+        if (!std.ascii.startsWithIgnoreCase(line, "content-range:")) continue;
+        const range = std.mem.trim(u8, line["content-range:".len..], " \t");
+        if (!std.ascii.startsWithIgnoreCase(range, "bytes 0-0/")) continue;
+        const size = std.fmt.parseInt(u64, range["bytes 0-0/".len..], 10) catch return null;
+        if (size > 0) return size;
+    }
+    return null;
+}
+
 fn handleConnection(args: ConnArgs) !void {
     mutex.lock();
     const live = slots[args.slot].in_use and slots[args.slot].id == args.id;
@@ -350,18 +373,31 @@ fn handleConnection(args: ConnArgs) !void {
     for (supplied, 0..) |ch, i| mismatch |= ch ^ token[i];
     if (mismatch != 0) return status(args.conn, "403 Forbidden", 0);
     const selected = choose(path, &streams) orelse return status(args.conn, "404 Not Found", 0);
-    if (selected.content_length == 0) return status(args.conn, "502 Bad Gateway", 0);
-
-    const total = selected.content_length;
+    const total = if (selected.content_length != 0) selected.content_length else blk: {
+        const length = probeSize(selected) orelse return status(args.conn, "502 Bad Gateway", 0);
+        mutex.lock();
+        defer mutex.unlock();
+        const slot = &slots[args.slot];
+        if (!slot.in_use or slot.id != args.id) return;
+        const active = choose(path, &slot.streams) orelse return;
+        @constCast(active).content_length = length;
+        break :blk length;
+    };
     const parsed = parseRange(request, total);
     const requested = switch (parsed) {
         .absent => ByteRange{ .start = 0, .end = total - 1 },
         .invalid => return status(args.conn, "416 Range Not Satisfiable", total),
         .range => |r| r,
     };
+    // Avoid a full megabyte of read-ahead for the first unaligned read
+    // after a seek. Return to normal-sized chunks on the next boundary.
+    const window = if (@import("builtin").os.tag == .ios and requested.start % UPSTREAM_CHUNK != 0)
+        @min(256 * 1024, UPSTREAM_CHUNK - requested.start % UPSTREAM_CHUNK)
+    else
+        UPSTREAM_CHUNK;
     const served = ByteRange{
         .start = requested.start,
-        .end = @min(requested.end, requested.start +| (UPSTREAM_CHUNK - 1)),
+        .end = @min(requested.end, requested.start +| (window - 1)),
     };
     const mime = if (selected.height == 0) (if (selected.codec_rank == 1) "audio/webm" else "audio/mp4") else if (selected.codec_rank == 1) "video/webm" else "video/mp4";
     if (is_head) {

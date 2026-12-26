@@ -39,7 +39,18 @@ def capture(argv):
     return run(argv, capture_output=True, text=True).stdout
 
 
-def playback_smoke(command, stop_command, timeout=30):
+SEEK_STEPS = 'live_forward live_back live_pause live_paused_seek live_play'
+LIVE_STEPS = {
+    'radio': 'live_radio live_station',
+    'podcasts': 'live_podcasts live_feed live_episode',
+    'iptv': 'live_channels live_channel',
+    'youtube': f'live_youtube live_movie {SEEK_STEPS} live_home live_resume',
+    'anime': f'live_anime live_season live_animation {SEEK_STEPS}',
+    'series': f'live_series {SEEK_STEPS}',
+}
+
+
+def playback_smoke(command, stop_command, timeout=30, *, phone_check=False, music_check=False, content_check=False, live_check=None):
     """Require an advancing shared-player clock AND a displayed video frame.
 
     A hung main thread cannot fire its timer. Bound that case from the host
@@ -53,7 +64,43 @@ def playback_smoke(command, stop_command, timeout=30):
             while time.monotonic() < deadline:
                 chunk = reader.read()
                 transcript += chunk
-                if 'OPAL_IOS_SHARED_PLAYER_OK ' in transcript:
+                if 'Failed rendering OSD' in transcript:
+                    raise RuntimeError('mpv could not render the subtitle or on-screen display')
+                if 'after expanded child' in transcript and 'rectFor() got child' in transcript:
+                    raise RuntimeError('DVUI layout error: a child was allocated no space after an expanding widget')
+                if (phone_check or music_check or content_check or live_check) and 'OPAL_UITEST_DONE failures=' in transcript:
+                    steps = re.findall(r'OPAL_UITEST (\w+) (pass|fail)\b', transcript)
+                    for step, status in steps:
+                        print(step, status, flush=True)
+                    for line in transcript.splitlines():
+                        if 'OPAL_POWER thermal=' in line:
+                            print(line[line.index('OPAL_POWER thermal='):], flush=True)
+                    required = {'home', 'week_open', 'week_close', 'tabs_hide', 'tabs_reveal',
+                                'tab_library', 'browse_hub', 'browse_tile',
+                                'more_hub', 'settings', 'downloads', 'queue', 'search', 'landscape',
+                                'tabs_landscape_hide', 'tabs_edge', 'browse_landscape', 'player_file',
+                                'frame_toggle', 'frame_restore', 'options_landscape', 'portrait',
+                                'audio_tracks', 'subtitle_tracks', 'subtitle_close',
+                                'power_start', 'power_hidden', 'power_return', 'resume_home', 'seek_start', 'seek_forward', 'seek_back',
+                                'seek_pause', 'seek_paused', 'seek_play'}
+                    if music_check:
+                        required = {'music_search', 'music_play', 'music_art', 'music_pause', 'music_seek',
+                                    'music_resume', 'music_lyrics', 'music_wide', 'music_portrait', 'music_next',
+                                    'music_previous', 'music_advance', 'music_shuffle', 'music_repeat',
+                                    'youtube_music_search', 'youtube_music_play'}
+                    if content_check:
+                        required = set(('home tab_library browse_hub browse_tile search movies tv_catalog tv_detail tv_reopen '
+                                        'tv_wide portrait YouTube Anime Drama Iptv Music Radio Podcasts Comics '
+                                        'Novels RSS Web history downloads queue').split())
+                    if live_check:
+                        required = set(LIVE_STEPS[live_check].split())
+                    if not required.issubset({name for name, status in steps if status == 'pass'}) or 'OPAL_UITEST_DONE failures=0' not in transcript:
+                        raise RuntimeError('Phone layout or playback check failed')
+                    return
+                if not (phone_check or music_check or content_check or live_check) and 'OPAL_IOS_SHARED_PLAYER_OK ' in transcript:
+                    for line in transcript.splitlines():
+                        if 'OPAL_POWER thermal=' in line:
+                            print(line[line.index('OPAL_POWER thermal='):], flush=True)
                     print(next(line for line in transcript.splitlines() if 'OPAL_IOS_SHARED_PLAYER_OK ' in line), flush=True)
                     return
                 if 'OPAL_IOS_SHARED_PLAYER_FAILED ' in transcript or process.poll() is not None:
@@ -183,6 +230,17 @@ def assets():
     shutil.copy2(ROOT / 'assets/opal_logo.png', icon / 'Opal.png')
     (icon / 'Contents.json').write_text(json.dumps({'images': [{'filename': 'Opal.png', 'idiom': 'universal', 'platform': 'ios', 'size': '1024x1024'}], 'info': {'author': 'xcode', 'version': 1}}))
     shutil.copy2(ROOT / 'assets/opal_logo.png', directory / 'OpalBrand.png')
+    # Mirror exactly the web companion's public asset allowlist.
+    web = directory / 'web'
+    if web.exists():
+        shutil.rmtree(web)
+    table = (ROOT / 'src/services/remote_static.zig').read_text()
+    for bundled, source in re.findall(r'\.bundled = "([^"]+)", \.dev = "([^"]+)"', table):
+        dest = web / bundled
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / source, dest)
+    if not (web / 'index.html').is_file():
+        raise RuntimeError('Web companion assets missing')
     # Source catalog: the connector endpoints Install/starter-pack writes
     # (plugin_repo.readLocalManifest reads <resource root>/plugins-manifest.json).
     shutil.copy2(ROOT / 'data/plugins-manifest.json', directory / 'plugins-manifest.json')
@@ -296,9 +354,27 @@ def main():
     parser.add_argument('--simulator', action='store_true', help='Use the installed arm64 iOS Simulator; never connects to the phone')
     parser.add_argument('--install', action='store_true')
     parser.add_argument('--launch', action='store_true')
+    parser.add_argument('--live-check', choices=LIVE_STEPS, help='Play actual content on the paired phone. Uses data and may update history, queue or transfers.')
+    parser.add_argument('--live-index', type=int, default=0, help='Zero-based catalog result for --live-check')
+    parser.add_argument('--live-query', help='Search query for a YouTube or podcast playback check')
+    parser.add_argument('--content-check', action='store_true', help='Open live catalog and detail pages on a paired phone without starting playback')
+    parser.add_argument('--music-check', action='store_true', help='Play live JioSaavn and YouTube Music results on a paired phone')
+    parser.add_argument('--phone-check', action='store_true', help='Check Home, navigation, rotation, Fit/Fill, track menus and hidden playback with the bundled sample on a paired phone')
     parser.add_argument('--smoke', action='store_true', help='Verify shared-player playback within 30 seconds, then stop the test app')
     parser.add_argument('--ipa', metavar='PATH', help='Write an unsigned, profile-free IPA of the device build (for release; sideload tools sign it)')
     args = parser.parse_args()
+    if args.live_check and (args.content_check or args.ipa or args.simulator or args.smoke or args.phone_check or args.music_check):
+        parser.error('--live-check runs independently on a physical phone')
+    if args.live_index < 0 or (args.live_index and not args.live_check):
+        parser.error('--live-index needs a nonnegative index and --live-check')
+    if args.live_query and args.live_check not in ('youtube', 'podcasts'):
+        parser.error('--live-query requires --live-check youtube or podcasts')
+    if args.content_check and (args.ipa or args.simulator or args.smoke or args.phone_check or args.music_check):
+        parser.error('--content-check runs independently on a physical phone')
+    if args.music_check and (args.ipa or args.simulator or args.smoke or args.phone_check):
+        parser.error('--music-check runs independently on a physical phone')
+    if args.phone_check and (args.ipa or args.simulator or args.smoke):
+        parser.error('--phone-check needs a physical phone and runs separately from --smoke or --ipa')
     if not args.skip_build:
         build(args.simulator)
     if args.ipa:
@@ -324,21 +400,30 @@ def main():
             else:
                 run(command)
         return
-    if args.install or args.launch or args.smoke:
+    check = args.phone_check or args.music_check or args.content_check or args.live_check
+    if args.install or args.launch or args.smoke or check:
         device, udid = physical_device(args.device)
         if args.install:
             install(device, udid)
-        if args.launch or args.smoke:
+        if args.launch or args.smoke or check:
             command = ['xcrun', 'devicectl', 'device', 'process', 'launch', '--device', device, '--terminate-existing']
-            if args.smoke:
-                command += ['--console']
-            command += [BUNDLE]
-            if args.smoke:
-                command += ['--', '--smoke-test']
-            if args.smoke:
-                playback_smoke(command, lambda: stop_physical_app(device))
+            if args.smoke or check:
+                mode = '--phone-check' if args.phone_check else '--smoke-test'
+                if args.music_check:
+                    mode = '--music-check'
+                if args.live_check:
+                    env = {'OPAL_LIVE_CHECK': args.live_check, 'OPAL_LIVE_INDEX': str(args.live_index)}
+                    if args.live_query:
+                        env['OPAL_LIVE_QUERY'] = args.live_query
+                    command += ['-e', json.dumps(env)]
+                if args.content_check or args.live_check:
+                    mode = '--content-check'
+                command += ['--console', BUNDLE, '--', mode]
+                playback_smoke(command, lambda: stop_physical_app(device),
+                               timeout=220 if check else 30, phone_check=args.phone_check,
+                               music_check=args.music_check, content_check=args.content_check, live_check=args.live_check)
             else:
-                run(command)
+                run([*command, BUNDLE])
 
 
 if __name__ == '__main__':

@@ -986,3 +986,21 @@ test "queue persistence round trip; interrupted transfers resume as queued" {
     const evil = "{\"items\":[{\"id\":\"srv:../x\",\"url\":\"u\",\"file\":\"f\"},{\"id\":\"srv:a\",\"url\":\"u\",\"file\":\"../f\"}]}";
     try testing.expectEqual(@as(usize, 0), try decodeQueue(testing.allocator, evil, &out, &quota, &dev, &dev_len));
 }
+
+/// Form body for the paired desktop's catalog-based DVR endpoint.
+pub fn recordingForm(buf: []u8, channel: []const u8, start: i64, duration: u32, repeat: []const u8) ?[]const u8 {
+    if (channel.len == 0 or channel.len >= 1024) return null;
+    var w = std.Io.Writer.fixed(buf);
+    w.writeAll("url=") catch return null;
+    writeQueryValue(&w, channel) catch return null;
+    w.print("&start={d}&duration={d}&repeat=", .{ start, duration }) catch return null;
+    writeQueryValue(&w, repeat) catch return null;
+    return buf[0..w.end];
+}
+
+test "schedule preserves a catalog URL with query parameters and never truncates" {
+    var buf: [200]u8 = undefined;
+    const link = "https://tv.test/a?x=1&y=+";
+    try testing.expectEqualStrings("url=https%3A//tv.test/a%3Fx%3D1%26y%3D%2B&start=123&duration=300&repeat=daily", recordingForm(&buf, link, 123, 300, "daily").?);
+    try testing.expect(recordingForm(buf[0..20], link, 123, 300, "daily") == null);
+}

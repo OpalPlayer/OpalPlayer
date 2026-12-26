@@ -141,3 +141,33 @@ test "hasResumableLink rejects the empty link that made cards unclickable" {
     try std.testing.expect(hasResumableLink("magnet:?xt=urn:btih:abc"));
     try std.testing.expect(hasResumableLink("/a/b.mkv"));
 }
+
+test "phone Home fits full posters inside portrait and landscape safe areas" {
+    for ([_]f32{ 282, 350, 368, 392, 512, 720, 768 }) |width| {
+        const pitch = phonePosterWidth(width, 4) + 8;
+        const count = @round(width / pitch);
+        try std.testing.expect(count >= 3 and pitch >= 90 and pitch <= 148);
+        try std.testing.expect(count * pitch <= width and width - count * pitch < count);
+    }
+}
+
+pub fn phonePosterWidth(inner: f32, margin: f32) f32 {
+    const columns = @max(3, @round(inner / (if (inner > 500) @as(f32, 106) else 120)));
+    return @max(1, @floor(inner / columns) - margin * 2);
+}
+
+/// A pair of single-item shelves can share one row. Reserve each shelf's
+/// own scroll padding and its poster's margin, just as in a full-width row.
+pub fn pairedShelfWidth(width: f32, favorites: usize, library: usize, inset: f32) ?f32 {
+    if (favorites != 1 or library != 1 or !std.math.isFinite(width) or width < 330 or width > 520) return null;
+    return @floor(width / 2) - 2 * inset;
+}
+
+test "two single saved posters share the width without clipping or taking over landscape" {
+    try std.testing.expect(pairedShelfWidth(320, 1, 1, 8) == null);
+    try std.testing.expect(pairedShelfWidth(720, 1, 1, 8) == null);
+    try std.testing.expect(pairedShelfWidth(375, 1, 0, 8) == null);
+    try std.testing.expect(pairedShelfWidth(375, 2, 1, 8) == null);
+    try std.testing.expect(pairedShelfWidth(375, 1, 2, 8) == null);
+    try std.testing.expectEqual(@as(f32, 171), pairedShelfWidth(375, 1, 1, 8).?);
+}

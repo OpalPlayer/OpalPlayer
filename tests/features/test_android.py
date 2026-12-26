@@ -454,8 +454,8 @@ def test_android_sw_format():
     # On device: "osd: Failed rendering OSD." every frame with sw_format=bgra;
     # 0 failures with bgr0, colours correct.
     g = _src("src/ui/grid.zig"); p = _src("src/core/platform_pure.zig")
-    ok = "mobileSwFormat(@import(\"builtin\").abi.isAndroid())" in g and 'return if (android) "bgr0" else "bgra";' in p
-    return ("pass", "Android uses bgr0; iOS keeps bgra") if ok else ("fail", "Android sw format not routed through mobileSwFormat")
+    ok = 'platform_pure.zig").mobile_sw_format' in g and 'mobile_sw_format: [*:0]const u8 = "bgr0";' in p
+    return ("pass", "Android and iOS use opaque bgr0") if ok else ("fail", "Mobile mpv subtitle format changed")
 
 
 @test("Android player locks landscape for landscape video", "Android")

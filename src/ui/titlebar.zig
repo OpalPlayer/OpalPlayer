@@ -190,6 +190,7 @@ pub fn publishHitRegions() void {
 /// row's height and sit flush with the window's right edge, like native ones.
 /// macOS draws nothing here: its traffic lights stay native (left).
 pub fn renderInlineControls(overlay: bool) void {
+    if (comptime @import("../core/platform_pure.zig").mobile) return;
     if (!inlineControls()) return;
     const win = sdl_window;
     var group = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .vertical, .gravity_x = 1.0 });

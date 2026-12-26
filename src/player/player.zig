@@ -54,6 +54,7 @@ const MpvPlaybackSink = struct {
     ctx: *c.mpv.mpv_handle,
     last_result: c_int = 0,
     async_load: bool = false,
+    music_queue: bool = false,
 
     fn stringNode(value: [*:0]const u8) c.mpv.mpv_node {
         return .{
@@ -93,14 +94,14 @@ const MpvPlaybackSink = struct {
         // through mpv_command_node. This avoids comma/string escaping and,
         // crucially, stores HTTP identity on the playlist entry instead of
         // changing the options of media that is already playing.
-        var option_values: [9 + playback_load.untrusted_file_options.len + playback_load.live_file_options.len]c.mpv.mpv_node = undefined;
+        var option_values: [12 + playback_load.untrusted_file_options.len + playback_load.live_file_options.len]c.mpv.mpv_node = undefined;
         option_values[0..4].* = .{
             stringNode(user_agent_z.ptr),
             stringNode(header_fields_z.ptr),
             stringNode(options.cache_pause_initial.ptr),
             stringNode(options.network_timeout.ptr),
         };
-        var option_keys: [9 + playback_load.untrusted_file_options.len + playback_load.live_file_options.len][*c]u8 = undefined;
+        var option_keys: [12 + playback_load.untrusted_file_options.len + playback_load.live_file_options.len][*c]u8 = undefined;
         option_keys[0..4].* = .{
             @constCast("user-agent"),
             @constCast("http-header-fields"),
@@ -108,6 +109,18 @@ const MpvPlaybackSink = struct {
             @constCast("network-timeout"),
         };
         var option_count: usize = 4;
+        if (comptime @import("builtin").os.tag == .ios) {
+            // Only the blocking torrent proxy opts into initial buffering.
+            // Give high bitrate streams enough headroom to cross piece waits.
+            if (std.mem.eql(u8, options.cache_pause_initial, "yes")) {
+                option_keys[option_count] = @constCast("cache-pause-wait");
+                option_values[option_count] = stringNode("3");
+                option_count += 1;
+                option_keys[option_count] = @constCast("demuxer-max-bytes");
+                option_values[option_count] = stringNode("128MiB");
+                option_count += 1;
+            }
+        }
         if (options.audio_file.len > 0) {
             option_values[option_count] = stringNode(audio_file_z.ptr);
             option_keys[option_count] = @constCast("audio-file");
@@ -122,11 +135,32 @@ const MpvPlaybackSink = struct {
             option_values[option_count] = stringNode("no");
             option_keys[option_count] = @constCast("vid");
             option_count += 1;
+        }
+        // The video default parks on the last frame. Music needs a real
+        // end-of-file event so its own queue can advance while locked.
+        if (self.music_queue) {
+            option_values[option_count] = stringNode("no");
+            option_keys[option_count] = @constCast("keep-open");
+            option_count += 1;
+        } else if (options.audio_only and @import("builtin").os.tag != .ios) {
             option_values[option_count] = stringNode("bestaudio/best");
             option_keys[option_count] = @constCast("ytdl-format");
             option_count += 1;
         }
-        if (options.direct_episode) {
+        if (@import("builtin").os.tag == .ios and std.mem.eql(u8, options.user_agent, @import("../services/youtube_player_pure.zig").APPLE_USER_AGENT) and
+            std.mem.endsWith(u8, url, ".m3u8"))
+        {
+            // Each YouTube HLS segment ends normally. The global streamed
+            // reconnect option reopens completed segments and stalls seeks.
+            option_keys[option_count] = @constCast("stream-lavf-o");
+            option_values[option_count] = stringNode("reconnect=0,reconnect_streamed=0,reconnect_on_network_error=1,reconnect_delay_max=2");
+            option_count += 1;
+            // These playlists rotate CDN connections across segments.
+            // Reusing the previous one can produce a 400 and a second GET.
+            option_keys[option_count] = @constCast("demuxer-lavf-o");
+            option_values[option_count] = stringNode("http_persistent=0");
+            option_count += 1;
+        } else if (options.direct_episode) {
             // An RSS enclosure already identifies the media. Retry temporary HTTP
             // failures, then surface a missing file without invoking yt-dlp.
             option_keys[option_count] = @constCast("stream-lavf-o");
@@ -139,6 +173,8 @@ const MpvPlaybackSink = struct {
             option_count += 1;
         };
         if (options.untrusted or options.direct_episode) for (playback_load.untrusted_file_options) |kv| {
+            // The iOS libmpv build omits the ytdl hook entirely.
+            if (@import("builtin").os.tag == .ios and std.mem.eql(u8, kv[0], "ytdl")) continue;
             option_values[option_count] = stringNode(kv[1].ptr);
             option_keys[option_count] = @constCast(kv[0].ptr);
             option_count += 1;
@@ -427,6 +463,9 @@ pub const MediaPlayer = struct {
     render_stop: std.atomic.Value(bool),
     /// Set by mpv's update callback (any thread) to wake the worker.
     render_wake: std.Io.Event,
+    // The UI marks each visible video surface, including the preview card.
+    video_drawn: bool = false,
+    video_hidden: std.atomic.Value(bool) = .init(false),
     frame_mutex: @import("../core/sync.zig").Mutex,
     /// Monotonic publication time of the latest video frame. mpv queues a
     /// `time-pos` client event for the same frame that triggers the render
@@ -450,6 +489,8 @@ pub const MediaPlayer = struct {
     /// even if the format choice changes after the worker started.
     frame_fmt: dvui.enums.TexturePixelFormat,
     /// Render size requested by the UI (native size capped to the buffer).
+    // Published by the UI as one atomic group to the software render worker.
+    metal_grade: std.atomic.Value(u32),
     want_w: std.atomic.Value(u32),
     want_h: std.atomic.Value(u32),
     current_torrent_id: i32,
@@ -918,7 +959,10 @@ pub const MediaPlayer = struct {
         )) return;
         self.hwdec_fallback_notified = true;
         logs.pushLog("warn", "player", "Hardware decoding unavailable for this video; using software decoding", false);
-        state.showToast("GPU decode unavailable — using software for this video");
+        state.showToast(if (comptime @import("builtin").os.tag == .ios)
+            "Hardware decoding stopped. Using CPU."
+        else
+            "GPU decode unavailable — using software for this video");
     }
 
     fn initPrepared(allocator: std.mem.Allocator, start_renderer: bool) !*MediaPlayer {
@@ -1087,6 +1131,8 @@ pub const MediaPlayer = struct {
         self.render_thread = null;
         self.render_stop = std.atomic.Value(bool).init(false);
         self.render_wake = .unset;
+        self.video_drawn = false;
+        self.video_hidden = .init(false);
         self.frame_mutex = .{};
         self.last_frame_publish_ms = std.atomic.Value(i64).init(0);
         self.published_frames = std.atomic.Value(u32).init(0);
@@ -1095,6 +1141,7 @@ pub const MediaPlayer = struct {
         self.frame_w = 0;
         self.frame_h = 0;
         self.frame_fmt = swTextureFormat();
+        self.metal_grade = .init(0);
         self.want_w = std.atomic.Value(u32).init(0);
         self.want_h = std.atomic.Value(u32).init(0);
         if (state.app.is_headless or !start_renderer) {
@@ -1128,6 +1175,13 @@ pub const MediaPlayer = struct {
         };
         const hw_val = @import("hwdec_feedback_pure.zig").optionValue(state.app.hwdec_enabled, @import("builtin").abi.isAndroid(), true);
         _ = c.mpv.mpv_set_option_string(self.mpv_ctx, "hwdec", hw_val);
+        if (comptime @import("builtin").os.tag == .ios) {
+            // A bad HEVC reference can make VideoToolbox reject dependent
+            // pictures until the next keyframe. Three failures (mpv default)
+            // permanently switched the rest of a 4K movie to CPU decoding.
+            // Allow up to two seconds at 24 fps, retaining a bounded fallback.
+            _ = c.mpv.mpv_set_option_string(self.mpv_ctx, "hwdec-software-fallback", "48");
+        }
         // Headless: use the null video output so libmpv never opens a display
         // surface. Audio + property events + seek all still work for control.
         _ = c.mpv.mpv_set_option_string(self.mpv_ctx, "vo", if (state.app.is_headless) "null" else "libmpv");
@@ -1164,11 +1218,14 @@ pub const MediaPlayer = struct {
         // Let mpv cache network/slow sources but bypass its demuxer cache for
         // ordinary local files. Forcing cache=yes made cold disk opens retain
         // data they can seek directly.
+        const ios = @import("builtin").os.tag == .ios;
+        // The streaming proxy already holds a read-ahead window. Bound the
+        // additional compressed-packet cache, especially for UHD remuxes.
         _ = c.mpv.mpv_set_option_string(self.mpv_ctx, "cache", "auto");
-        _ = c.mpv.mpv_set_option_string(self.mpv_ctx, "cache-secs", "120");
-        _ = c.mpv.mpv_set_option_string(self.mpv_ctx, "demuxer-max-bytes", "300MiB");
-        _ = c.mpv.mpv_set_option_string(self.mpv_ctx, "demuxer-readahead-secs", "60");
-        _ = c.mpv.mpv_set_option_string(self.mpv_ctx, "demuxer-max-back-bytes", "100MiB");
+        _ = c.mpv.mpv_set_option_string(self.mpv_ctx, "cache-secs", if (ios) "30" else "120");
+        _ = c.mpv.mpv_set_option_string(self.mpv_ctx, "demuxer-max-bytes", if (ios) "80MiB" else "300MiB");
+        _ = c.mpv.mpv_set_option_string(self.mpv_ctx, "demuxer-readahead-secs", if (ios) "10" else "60");
+        _ = c.mpv.mpv_set_option_string(self.mpv_ctx, "demuxer-max-back-bytes", if (ios) "16MiB" else "100MiB");
         _ = c.mpv.mpv_set_option_string(self.mpv_ctx, "force-seekable", "no");
         _ = c.mpv.mpv_set_option_string(self.mpv_ctx, "hr-seek", "yes");
         var initial_playback: MpvPlaybackSink = .{ .ctx = self.mpv_ctx };
@@ -1211,13 +1268,7 @@ pub const MediaPlayer = struct {
         _ = c.mpv.mpv_set_option_string(self.mpv_ctx, "cache-pause", "yes");
         // Typed loads override this to yes only for the blocking torrent proxy.
         _ = c.mpv.mpv_set_option_string(self.mpv_ctx, "cache-pause-initial", "no");
-        // 1s (mpv's own default), not 3. cache-pause-initial means mpv opens in
-        // the buffering state and will not start until this many seconds of
-        // media are demuxed — pulled through a proxy that blocks per piece. At 3
-        // that was a fixed multi-second wait bolted onto every torrent start,
-        // on top of the gate's own 4 MB and the demuxer's index seek. cache-pause
-        // still re-buffers if the swarm can't keep up, so the cost of starting
-        // earlier is a possible early re-buffer, not a stutter.
+        // iOS torrent entries override this locally in loadFile.
         _ = c.mpv.mpv_set_option_string(self.mpv_ctx, "cache-pause-wait", "1");
         // Network timeouts — retry aggressively instead of giving up
         // Ordinary web reads get a finite recovery deadline.
@@ -1595,6 +1646,8 @@ pub const MediaPlayer = struct {
     /// and never spins. Only this thread calls mpv_render_* after init.
     fn renderWorker(self: *MediaPlayer) void {
         const io = @import("../core/io_global.zig").io();
+        var skipped = false;
+        var previous_grade: u32 = 0;
         while (true) {
             self.render_wake.waitUncancelable(io);
             self.render_wake.reset();
@@ -1602,7 +1655,29 @@ pub const MediaPlayer = struct {
             const gl = self.mpv_gl orelse return;
 
             const flags = c.mpv.mpv_render_context_update(gl);
-            if ((flags & c.mpv.MPV_RENDER_UPDATE_FRAME) == 0) continue;
+            const pending = (flags & c.mpv.MPV_RENDER_UPDATE_FRAME) != 0;
+            if (comptime @import("builtin").os.tag == .ios) {
+                if (self.video_hidden.load(.acquire)) {
+                    if (!pending) continue;
+                    // Consume the frame at mpv's normal presentation time,
+                    // without scaling, swapping buffers or waking the UI.
+                    var skip: c_int = 1;
+                    var skip_params = [_]c.mpv.mpv_render_param{
+                        .{ .type = c.mpv.MPV_RENDER_PARAM_SKIP_RENDERING, .data = @ptrCast(&skip) },
+                        .{ .type = c.mpv.MPV_RENDER_PARAM_INVALID, .data = null },
+                    };
+                    if (c.mpv.mpv_render_context_render(gl, &skip_params) >= 0) {
+                        skipped = true;
+                        continue;
+                    }
+                }
+            }
+            // A paused seek while hidden needs a redraw on return even if
+            // mpv has no new frame queued.
+            const grade = if (comptime @import("builtin").os.tag == .ios) self.metal_grade.load(.acquire) else 0;
+            if (!pending and !skipped and previous_grade == grade) continue;
+            previous_grade = grade;
+            skipped = false;
 
             var w = self.want_w.load(.acquire);
             var h = self.want_h.load(.acquire);
@@ -1631,6 +1706,12 @@ pub const MediaPlayer = struct {
                 _ = perf.render_max_ns.fetchMax(dt, .monotonic);
             }
             if (rc < 0) continue;
+
+            // Only the worker owns these pixels until publication. Never
+            // block the UI or hold frame_mutex while waiting for Metal.
+            if (comptime @import("builtin").os.tag == .ios) {
+                if (grade != 0) opal_ios_grade(self.back_pixels.ptr, w * h, grade, fmt[0] == 'b');
+            }
 
             // Publish: the just-rendered buffer becomes the front buffer.
             self.frame_mutex.lock();
@@ -1914,7 +1995,9 @@ pub const MediaPlayer = struct {
 
         // Stamp the actual handoff, not the earlier bookkeeping phase.
         openLoadIssued();
-        self.commitPlayback(request);
+        if (@import("builtin").os.tag == .ios and @import("../services/music_jiosaavn_pure.zig").isPlayableUrl(path_span)) {
+            @import("../services/music_ios.zig").start(path_span, self);
+        } else self.commitPlayback(request);
         if (previous_position) |snapshot| persistPositionSnapshot(snapshot, true);
         @import("../services/server_progress.zig").started(self.history_identity[0..self.history_identity_len]);
 
@@ -1949,7 +2032,10 @@ pub const MediaPlayer = struct {
         if (c.mpv.torrent_is_memory_only(state.torrentSession(), self.current_torrent_id) != 0) {
             _ = c.mpv.mpv_set_option_string(self.mpv_ctx, "cache-on-disk", "no");
         }
-        var sink: MpvPlaybackSink = .{ .ctx = self.mpv_ctx };
+        var sink: MpvPlaybackSink = .{
+            .ctx = self.mpv_ctx,
+            .music_queue = @import("builtin").os.tag == .ios and @import("../services/music_queue_ios.zig").matches(self),
+        };
         var prepared = request;
         if (request.mode == .replace) {
             prepared.audio_only = self.audio_only_intent;
@@ -1991,7 +2077,7 @@ pub const MediaPlayer = struct {
     /// selectable and the switch re-resolves, so the control never goes blank.
     pub fn youtubeQualitySelectable(self: *const MediaPlayer, idx: usize) bool {
         if (idx > 3) return false;
-        if (self.youtube_proxy_handle.valid()) return self.youtubeQualityAvailable(idx);
+        if (self.youtube_proxy_handle.valid() or self.youtube_streams.hls) return self.youtubeQualityAvailable(idx);
         return self.isYoutubeSource();
     }
 
@@ -1999,7 +2085,7 @@ pub const MediaPlayer = struct {
         const proxy = @import("youtube_range_proxy.zig");
         if (self.youtube_proxy_handle.valid()) proxy.stop(self.youtube_proxy_handle);
         self.youtube_streams = streams;
-        self.youtube_proxy_handle = proxy.start(streams) orelse {
+        self.youtube_proxy_handle = if (streams.hls) proxy.invalid_handle else proxy.start(streams) orelse {
             self.commitYoutubeFallback();
             return;
         };
@@ -2009,7 +2095,7 @@ pub const MediaPlayer = struct {
     }
 
     fn playYoutubeQuality(self: *MediaPlayer, requested_idx: usize, preserve_position: bool) void {
-        if (!self.youtube_proxy_handle.valid()) return;
+        if (!self.youtube_streams.hls and !self.youtube_proxy_handle.valid()) return;
         const proxy = @import("youtube_range_proxy.zig");
         if (preserve_position) {
             const snap = self.playbackSnapshot();
@@ -2020,6 +2106,19 @@ pub const MediaPlayer = struct {
         self.youtube_fast_active = false;
         self.youtube_quality_fallback_pending = false;
         openLoadIssued();
+
+        if (self.youtube_streams.hls) {
+            const streams = &self.youtube_streams;
+            const video = if (requested_idx < 3) streams.videoFor(requested_idx) orelse streams.videoFor(2) else null;
+            self.youtube_active_height = if (video) |v| v.height else 0;
+            self.commitPlayback(.{
+                .url = if (video) |v| v.slice() else streams.audio.slice(),
+                .audio_file = if (video != null) streams.audio.slice() else "",
+                .media_title = streams.titleSlice(),
+                .user_agent = @import("../services/youtube_player_pure.zig").APPLE_USER_AGENT,
+            });
+            return;
+        }
 
         var media_buf: [256]u8 = undefined;
         if (requested_idx >= 3) {
@@ -2067,7 +2166,7 @@ pub const MediaPlayer = struct {
         // song opened as audio must be able to return to HD video.
         self.audio_only_intent = state.app.ytdl_format_idx == 3;
         _ = c.mpv.mpv_set_property_string(self.mpv_ctx, "vid", if (self.audio_only_intent) "no" else "auto");
-        if (self.youtube_proxy_handle.valid()) {
+        if (self.youtube_proxy_handle.valid() or self.youtube_streams.hls) {
             self.playYoutubeQuality(state.app.ytdl_format_idx, true);
             return;
         }
@@ -2391,6 +2490,9 @@ pub const MediaPlayer = struct {
 
     /// Check for and apply saved resume position (called after first frame renders)
     pub fn tryResumePosition(self: *MediaPlayer) void {
+        // The grid can present a clearing frame during async resolution.
+        // Only the new file may consume a pending resume position.
+        if (self.youtube_default_retry_pending) return;
         if (self.resume_seeked or self.current_url_len == 0 or self.current_url_len > self.current_url.len) return;
         // A connected provider supplied this position in the typed load
         // request. It neither depends on the local DB finishing its cold load
@@ -2405,6 +2507,12 @@ pub const MediaPlayer = struct {
                 self.provider_resume_position = null;
                 self.resume_seeked = true;
             }
+            return;
+        }
+        // A fresh music selection starts at the beginning. Explicit seeks
+        // (including source recovery above) and session restores still win.
+        if (@import("builtin").os.tag == .ios and self.restore_session_position == null and @import("../services/music_queue_ios.zig").matches(self)) {
+            self.resume_seeked = true;
             return;
         }
         // A media-first launch can beat the background DB/config load. Keep the
@@ -2674,6 +2782,7 @@ pub const MediaPlayer = struct {
     }
 
     pub fn applyYtdlFormat(self: *MediaPlayer) void {
+        if (comptime @import("builtin").os.tag == .ios) return;
         const ytdlp = @import("../services/ytdlp.zig");
         // The format string deprioritizes AV1 (av01): many GPUs — Apple Silicon
         // before M3, and older PCs — can't hardware-decode it, and mpv then shows
@@ -2704,6 +2813,7 @@ pub const MediaPlayer = struct {
     }
 
     fn applyYtdlRawOptions(self: *MediaPlayer, fast: bool, runtime: bool) void {
+        if (comptime @import("builtin").os.tag == .ios) return;
         // ytdl-raw-options is a top-level mpv option (NOT script-opts!).
         // Never silently borrow browser logins or inherit unrelated yt-dlp config.
         // TLS verification stays enabled; a browser profile's existence is not consent.
@@ -3021,6 +3131,9 @@ pub fn applyPicturePreset(p: anytype) void {
     applyVideoGrade(p);
 }
 
+extern fn opal_ios_grade_available() bool;
+extern fn opal_ios_grade(pixels: *anyopaque, count: u32, grade: u32, bgra: bool) void;
+
 /// Sets the single labelled `@opal-eq` ffmpeg lutyuv filter (iOS has no `eq`) from picture preset +
 /// manual sliders (combined, clamped). mpv's brightness/contrast/saturation/
 /// gamma properties do nothing under the SW render API, so the grade is a `vf`.
@@ -3044,6 +3157,15 @@ pub fn applyVideoGrade(p: anytype) void {
         .saturation = state.app.vf_saturation,
         .gamma = state.app.vf_gamma,
     });
+    if (comptime @import("builtin").os.tag == .ios) {
+        const packed_grade = av_pure.packGrade(v);
+        if (p.metal_grade.load(.acquire) != 0 or (packed_grade != 0 and opal_ios_grade_available())) {
+            if (p.metal_grade.swap(packed_grade, .acq_rel) != packed_grade) {
+                p.render_wake.set(@import("../core/io_global.zig").io());
+            }
+            return;
+        }
+    }
     var spec_buf: [512]u8 = undefined;
     const spec = av_pure.gradeFilterSpec(&spec_buf, v);
 
@@ -3482,7 +3604,7 @@ pub fn updateTorrentBackgroundTasks() void {
                 p.youtube_login_challenge = false;
                 p.youtube_quality_fallback_pending = false;
                 p.load_error_len = 0;
-                if (p.restore_session_position != null or p.provider_resume_position != null or state.app.playing_episode.armed) {
+                if (p.youtube_streams.hls or p.restore_session_position != null or p.provider_resume_position != null or state.app.playing_episode.armed) {
                     p.resume_seeked = false;
                     p.tryResumePosition();
                 }
@@ -3533,7 +3655,7 @@ pub fn updateTorrentBackgroundTasks() void {
                     if (provider_started) _ = c.mpv.mpv_set_property_string(p.mpv_ctx, "pause", "no");
                 }
                 p.applyBrowserTransport();
-                if (!has_sub and state.app.auto_download_subs and p.current_torrent_id < 0) {
+                if (has_video and !p.audio_only_intent and !has_sub and state.app.auto_download_subs and p.current_torrent_id < 0) {
                     // Non-torrent playback: fire the keyless subtitle engine
                     // (rest.opensubtitles.org → Gestdown) off the media title or
                     // filename. Torrents already trigger it on metadata-ready.
@@ -3629,6 +3751,10 @@ pub fn updateTorrentBackgroundTasks() void {
                     p.setLoadError(message);
                 }
                 if (ended.reason != c.mpv.MPV_END_FILE_REASON_EOF) continue;
+                if (@import("builtin").os.tag == .ios and isActivePlayer(p) and @import("../services/music_queue_ios.zig").matches(p)) {
+                    @import("../services/music_queue_ios.zig").step(1, true);
+                    continue;
+                }
                 if (@import("../services/audiobookshelf.zig").handlePlayerEof(p)) continue;
                 if (state.app.playing_episode.matches(p.current_url[0..p.current_url_len])) {
                     // A streaming torrent can hit a temporary EOF before its
@@ -4247,9 +4373,14 @@ pub fn updateTorrentBackgroundTasks() void {
                 const player_ptr = p;
                 const torrent_id = p.current_torrent_id;
                 const file_idx = p.selected_file_idx;
-                state.players_mutex.unlock();
-                _ = c.mpv.torrent_ensure_streaming_buffer(state.torrentSession(), torrent_id, file_idx, percent_pos);
-                state.players_mutex.lock();
+                // A proxy read knows the actual byte position. A time-based
+                // estimate can be tens of MB away on variable bitrate files
+                // and displace a seek that is still waiting for its first piece.
+                if (!p.proxy_handle.isValid()) {
+                    state.players_mutex.unlock();
+                    _ = c.mpv.torrent_ensure_streaming_buffer(state.torrentSession(), torrent_id, file_idx, percent_pos);
+                    state.players_mutex.lock();
+                }
                 const p_live = for (state.app.players.items) |q| {
                     if (q == player_ptr and q.current_torrent_id == torrent_id) break q;
                 } else null;
@@ -4293,9 +4424,10 @@ pub fn updateTorrentBackgroundTasks() void {
                     }
                 }
             }
-        } else {
-            // Non-torrent content: resume + periodic position save
-            // Try resume on first playback (after a frame renders)
+        } else if (!p.is_loading and !p.youtube_default_retry_pending) {
+            // A replacement can spend several frames resolving a stream
+            // before START_FILE clears the old clock. Never consume resume
+            // or save that clock under the incoming video's identity.
             if (!p.resume_seeked) {
                 const dur = p.cached_duration;
                 if (dur > 5) {

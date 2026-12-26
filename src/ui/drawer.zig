@@ -439,7 +439,7 @@ pub fn renderTabContent(tab: state.DrawerTab) void {
             switch (search.renderSearchContent(connections.hasContentLibrary, @import("movie_search.zig"))) {
                 .results => if (!state.app.page_shell_enabled) connections.closeInlineEditor(),
                 .connect_library => if (state.app.page_shell_enabled) {
-                    components.emptyState(icons.tvg.lucide.search, "Search Opal", "Enter a title, artist, or show in the search field above.");
+                    if (@import("builtin").os.tag == .ios and @import("shell.zig").phoneNavActive()) @import("shell.zig").renderSearchCategories() else components.emptyState(icons.tvg.lucide.search, "Search Opal", "Enter a title, artist, or show in the search field above.");
                 } else if (@import("../services/profiles.zig").runningIsKid()) {
                     connections.closeInlineEditor();
                     components.emptyState(icons.tvg.lucide.library, "No libraries connected", "Search for a title, or ask a grown-up to connect a library.");
@@ -647,13 +647,21 @@ fn tabBadgeColor(tab: state.DrawerTab) dvui.Color {
 // ══════════════════════════════════════════════════════════
 
 fn renderHistoryContent() void {
+    const phone = @import("builtin").os.tag == .ios and @import("media_card.zig").phone();
     // Masthead — sectionHeader title on the left, count + text-only Clear on
     // the right. No header fill: separated by whitespace and fill-tier.
     if (watch_history.count > 0) {
         var hdr = page_controls.begin(@src());
         defer hdr.deinit();
 
-        dvui.label(@src(), "{d} watched", .{watch_history.count}, .{ .color_text = @import("color_compat.zig").wrap(theme.colors.text_secondary), .gravity_y = 0.5 });
+        if (phone) {
+            dvui.labelNoFmt(@src(), i18n.t(.nav_history), .{}, .{
+                .font = dvui.themeGet().font_heading.withWeight(.bold).withSize(21),
+                .color_text = .{ .color = theme.colors.text_primary },
+                .gravity_y = 0.5,
+            });
+            @import("media_card.zig").spacer();
+        } else dvui.label(@src(), "{d} watched", .{watch_history.count}, .{ .color_text = @import("color_compat.zig").wrap(theme.colors.text_secondary), .gravity_y = 0.5 });
 
         if (watch_history.count > 0) {
             // Destructive: two-step arm — one stray click used to wipe the
@@ -685,9 +693,9 @@ fn renderHistoryContent() void {
     }
 
     // Scrollable list
-    var scroll = dvui.scrollArea(@src(), .{}, .{
+    var scroll = dvui.scrollArea(@src(), .{ .vertical_bar = if (phone) .auto_overlay else .auto }, .{
         .expand = .both,
-        .background = true,
+        .background = !phone,
         .color_fill = @import("color_compat.zig").wrap(theme.colors.bg_surface),
     });
     defer scroll.deinit();
@@ -709,9 +717,9 @@ fn renderHistoryContent() void {
             .expand = .horizontal,
             .background = true,
             .color_fill = @import("color_compat.zig").wrap(theme.colors.bg_surface),
-            .border = dvui.Rect.all(1),
+            .border = dvui.Rect.all(if (phone) 0 else 1),
             .color_border = @import("color_compat.zig").wrap(theme.colors.border_subtle),
-            .corners = dvui.CornerRect.all(8),
+            .corners = dvui.CornerRect.all(if (phone) 14 else 8),
             .margin = .{ .x = 6, .y = 3, .w = 6, .h = 3 },
             .padding = .{ .x = theme.spacing.md, .y = theme.spacing.sm, .w = theme.spacing.md, .h = theme.spacing.sm },
         });
@@ -724,7 +732,14 @@ fn renderHistoryContent() void {
         // Progress — quiet metadata, not a resting status hue.
         var pct_buf: [8]u8 = undefined;
         const pct_str = @import("opal-fmt").bufPrintZ(&pct_buf, "{d}%", .{pct}) catch "?";
-        _ = dvui.label(@src(), "{s}", .{pct_str}, .{
+        if (phone) {
+            dvui.icon(@src(), if (pct >= 95) "Watched" else "Resume", if (pct >= 95) icons.tvg.lucide.@"circle-check" else icons.tvg.lucide.play, .{}, .{
+                .min_size_content = .{ .w = 19, .h = 19 },
+                .gravity_y = 0.5,
+                .padding = .{ .w = 12 },
+                .color_text = .{ .color = if (pct >= 95) theme.colors.text_secondary else theme.colors.accent },
+            });
+        } else _ = dvui.label(@src(), "{s}", .{pct_str}, .{
             .id_extra = i + 5000,
             .color_text = @import("color_compat.zig").wrap(theme.colors.text_tertiary),
             .min_size_content = .{ .w = 32, .h = 0 },
@@ -736,20 +751,56 @@ fn renderHistoryContent() void {
         if (std.mem.lastIndexOfAny(u8, name, "/\\")) |slash| {
             if (slash + 1 < name.len) display_name = name[slash + 1 ..];
         }
-        const title_width = @max(32, scroll.data().contentRect().w - 140);
-        var title_buf: [1024]u8 = undefined;
-        const title = components.elideMiddle(@import("../core/text.zig").safeUtf8(display_name), dvui.themeGet().font_body, title_width, &title_buf);
-        dvui.labelNoFmt(@src(), title, .{}, .{
-            .id_extra = i + 6000,
-            .color_text = @import("color_compat.zig").wrap(theme.colors.text_primary),
-            .expand = .horizontal,
-            .max_size_content = dvui.Options.MaxSize.width(title_width),
-            .gravity_y = 0.5,
-        });
+        if (phone) {
+            const width = @max(1, scroll.data().contentRect().w - 132);
+            var info = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .gravity_y = 0.5, .max_size_content = dvui.Options.MaxSize.width(width) });
+            defer info.deinit();
+            var cleaned: [1024]u8 = undefined;
+            const path = display_name[0 .. std.mem.indexOfAny(u8, display_name, "?#") orelse display_name.len];
+            const text = @import("../core/text.zig").safeUtf8(@import("../core/display_name_pure.zig").clean(&cleaned, path));
+            const font = theme.mediaTitleFont(text, dvui.themeGet().font_body.withWeight(.bold).withSize(14));
+            var buf: [1024]u8 = undefined;
+            dvui.labelNoFmt(@src(), components.twoLineTitle(if (text.len > 0) text else "Untitled", font, width, &buf), .{}, .{
+                .font = font,
+                .color_text = .{ .color = theme.colors.text_primary },
+                .padding = .{},
+                .max_size_content = dvui.Options.MaxSize.width(width),
+            });
+            var progress = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .margin = .{ .y = 3 } });
+            defer progress.deinit();
+            var track = dvui.box(@src(), .{ .dir = .horizontal }, .{
+                .expand = .horizontal,
+                .min_size_content = .{ .h = 4 },
+                .gravity_y = 0.5,
+                .corners = dvui.CornerRect.all(2),
+                .background = true,
+                .color_fill = .{ .color = theme.colors.bg_pressed },
+            });
+            var fill = dvui.box(@src(), .{}, .{
+                .min_size_content = .{ .w = @max(0, track.data().contentRect().w) * @as(f32, @floatFromInt(pct)) / 100, .h = 4 },
+                .background = true,
+                .color_fill = .{ .color = theme.colors.accent },
+                .corners = dvui.CornerRect.all(2),
+            });
+            fill.deinit();
+            track.deinit();
+            dvui.labelNoFmt(@src(), pct_str, .{}, .{ .font = dvui.themeGet().font_body.withSize(11), .padding = .{ .x = 8 }, .color_text = .{ .color = theme.colors.text_secondary } });
+        } else {
+            const title_width = @max(32, scroll.data().contentRect().w - 140);
+            var title_buf: [1024]u8 = undefined;
+            const title = components.elideMiddle(@import("../core/text.zig").safeUtf8(display_name), dvui.themeGet().font_body, title_width, &title_buf);
+            dvui.labelNoFmt(@src(), title, .{}, .{
+                .id_extra = i + 6000,
+                .color_text = @import("color_compat.zig").wrap(theme.colors.text_primary),
+                .expand = .horizontal,
+                .max_size_content = dvui.Options.MaxSize.width(title_width),
+                .gravity_y = 0.5,
+            });
+        }
 
         // Remove button (processes its click before the row's, and marks it
         // handled — so removing an entry never also resumes it).
-        if (dvui.buttonIcon(@src(), "", icons.tvg.lucide.x, .{}, .{}, .{
+        if (if (phone) components.iconButtonTouch(@src(), icons.tvg.lucide.x, "Remove from history", 44, 17) else dvui.buttonIcon(@src(), "", icons.tvg.lucide.x, .{}, .{}, .{
             .id_extra = i + 7000,
             .color_fill = @import("color_compat.zig").wrap(TRANSPARENT),
             .color_fill_hover = @import("color_compat.zig").wrap(theme.colors.bg_hover),

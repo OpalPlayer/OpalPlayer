@@ -1314,7 +1314,7 @@ pub fn regenerateFrom(assistant_idx: usize) void {
 pub fn trySendMessage() void {
     // Detect paths, auto-download the default model when missing, and start
     // the server when it's on disk — first message self-installs the brain.
-    server.ensureReady();
+    if (comptime @import("builtin").os.tag != .ios) server.ensureReady();
     sendMessage();
 }
 

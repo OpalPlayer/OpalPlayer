@@ -1098,6 +1098,33 @@ pub fn step(stmt: ?*Stmt) c_int {
     return c.sqlite3_step(stmt);
 }
 
+pub const WriteLane = enum { interactive, background };
+
+/// A reader can still hold a previous WAL snapshot when a different connection
+/// commits. SQLite skips the busy timeout for this case. Retry only independent
+/// background statements, with bindings intact and no connection lock held.
+pub fn stepStandaloneWrite(connection: *Sqlite3, stmt: *Stmt, lane: WriteLane) c_int {
+    const delays_ms = [_]u64{ 8, 24, 64, 160 };
+    const started = io_global.monotonicMilliTimestamp();
+    var attempt: usize = 0;
+    while (true) : (attempt += 1) {
+        {
+            const mutex = c.sqlite3_db_mutex(connection);
+            c.sqlite3_mutex_enter(mutex);
+            defer c.sqlite3_mutex_leave(mutex);
+            const rc = step(stmt);
+            if (rc == c.SQLITE_DONE) return rc;
+            const extended = c.sqlite3_extended_errcode(connection);
+            const reason = if (extended != c.SQLITE_OK) extended else rc;
+            if (lane == .interactive or (reason & 0xff) != c.SQLITE_BUSY or
+                attempt >= delays_ms.len or c.sqlite3_get_autocommit(connection) == 0 or
+                io_global.monotonicMilliTimestamp() - started >= 300) return reason;
+            _ = c.sqlite3_reset(stmt);
+        }
+        io_global.sleep(delays_ms[attempt] * std.time.ns_per_ms);
+    }
+}
+
 pub fn bindInt(stmt: ?*Stmt, col: c_int, val: i32) void {
     _ = c.sqlite3_bind_int(stmt, col, val);
 }
@@ -1977,6 +2004,7 @@ const tv_pure = @import("../services/tv_pure.zig");
 /// Upsert a show's metadata. Does NOT touch `tracked` — see tvSetTracked. A
 /// metadata refresh must never silently re-track a show the user untracked.
 pub fn tvUpsertShow(
+    lane: WriteLane,
     tmdb_id: i32,
     name: []const u8,
     poster_path: []const u8,
@@ -1985,8 +2013,8 @@ pub fn tvUpsertShow(
     next: tv_pure.Ep,
     next_air_epoch: i64,
     next_name: []const u8,
-) void {
-    _ = db_handle orelse return;
+) bool {
+    const connection = db_handle orelse return false;
 
     const sql =
         \\INSERT INTO tv_shows(tmdb_id, name, poster_path, status,
@@ -2006,7 +2034,7 @@ pub fn tvUpsertShow(
     ;
     const stmt = prepare(sql) orelse {
         logs.pushLog("error", "tv", "tvUpsertShow: prepare failed", true);
-        return;
+        return false;
     };
     defer finalize(stmt);
 
@@ -2024,7 +2052,12 @@ pub fn tvUpsertShow(
     bindInt64(stmt, 11, now);
     bindInt64(stmt, 12, now);
 
-    if (step(stmt) != c.SQLITE_DONE) logs.pushLog("error", "tv", "tvUpsertShow: step failed", true);
+    const reason = stepStandaloneWrite(connection, stmt, lane);
+    if (reason == c.SQLITE_DONE) return true;
+    var buf: [160]u8 = undefined;
+    const message = std.fmt.bufPrint(&buf, "tvUpsertShow: step failed (SQLite {d}: {s})", .{ reason, std.mem.span(c.sqlite3_errstr(reason)) }) catch "tvUpsertShow: step failed";
+    logs.pushLog("error", "tv", message, true);
+    return false;
 }
 
 /// Auto-track: called when an episode is actually watched. Creates the show row

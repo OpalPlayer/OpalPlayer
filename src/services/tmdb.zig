@@ -799,7 +799,12 @@ const CARD_VMARGIN: f32 = media_card.pure.MARGIN;
 
 /// POSTER_FOOTER on desktop/tablet; phones get the compact two-line title +
 /// year footer (cover tap opens, long-press holds Details and the lists).
+fn quietShelf() bool {
+    return state.app.router.current == .home and media_card.phone();
+}
+
 fn posterFooter() media_card.Footer {
+    if (quietShelf()) return .{ .title_lines = 1 };
     return media_card.cardFooter(POSTER_FOOTER);
 }
 
@@ -1179,9 +1184,11 @@ pub fn renderPosterCard(item: *state.TmdbItem, idx: usize, card_w: f32, poster_h
         // Hover reveals richer metadata (overview / rating / year) over a dimmed
         // scrim; otherwise the artwork carries compact badges. A missing vote is
         // not a 0% review, so unrated titles get no score badge.
-        if (card.cover.hovered()) renderHoverMeta(item, idx) else {
-            if (item.rating > 0) media_card.ratingBadge(.top_left, item.rating);
-            if (is_tv) media_card.badge(.top_right, "TV", .accent);
+        if (!quietShelf()) {
+            if (card.cover.hovered()) renderHoverMeta(item, idx) else {
+                if (item.rating > 0) media_card.ratingBadge(.top_left, item.rating);
+                if (is_tv) media_card.badge(.top_right, "TV", .accent);
+            }
         }
     }
     if (card.endCover()) openOrSearch(item);
@@ -1197,7 +1204,7 @@ pub fn renderPosterCard(item: *state.TmdbItem, idx: usize, card_w: f32, poster_h
     // Phones: year on one quiet line; source/episode and list actions move to a
     // long-press menu (a 44pt action row would not fit a 3-up poster).
     if (!footer.action_row) {
-        media_card.meta(item.year[0..@min(item.year_len, item.year.len)], idx + 12000, .secondary);
+        if (footer.meta_lines != 0) media_card.meta(item.year[0..@min(item.year_len, item.year.len)], idx + 12000, .secondary);
         renderPosterContextMenu(item, idx, card.outer.data().borderRectScale().r);
         return;
     }
@@ -1798,7 +1805,9 @@ fn applySeasons(body: []const u8, tmdb_id: i32, my_gen: u32, use_cinemeta: bool)
     state.app.tmdb.tv_season_retry_at_ms = 0;
 
     if (use_cinemeta) parseCinemetaSeasons(body) else parseSeasons(body);
-    std.mem.sort(state.TvSeason, state.app.tmdb.tv_seasons[0..state.app.tmdb.tv_season_count], {}, struct {
+    // Cached episodes can load inside the season callback on the iOS main stack.
+    // Avoid block sort's 512-record scratch array for these large records.
+    std.mem.sortUnstable(state.TvSeason, state.app.tmdb.tv_seasons[0..state.app.tmdb.tv_season_count], {}, struct {
         fn less(_: void, a: state.TvSeason, b: state.TvSeason) bool {
             return a.season_number < b.season_number;
         }
@@ -1825,7 +1834,7 @@ fn applySeasons(body: []const u8, tmdb_id: i32, my_gen: u32, use_cinemeta: bool)
                 if (season > aired.season or (season == aired.season and episode > aired.episode)) aired = .{ .season = season, .episode = episode };
             }
         }
-        db.tvUpsertShow(tmdb_id, state.app.tmdb.tv_name[0..state.app.tmdb.tv_name_len], state.app.tmdb.tv_poster_path[0..state.app.tmdb.tv_poster_path_len], "", aired, .{}, 0, "");
+        _ = db.tvUpsertShow(.interactive, tmdb_id, state.app.tmdb.tv_name[0..state.app.tmdb.tv_name_len], state.app.tmdb.tv_poster_path[0..state.app.tmdb.tv_poster_path_len], "", aired, .{}, 0, "");
         @import("tv_library.zig").markDirty();
     }
 
@@ -1840,7 +1849,8 @@ fn applySeasons(body: []const u8, tmdb_id: i32, my_gen: u32, use_cinemeta: bool)
         const cal_pure = @import("tv_calendar_pure.zig");
         const last = cal_pure.parseEpisodeToAir(body, "\"last_episode_to_air\":");
         const next = cal_pure.parseEpisodeToAir(body, "\"next_episode_to_air\":");
-        db.tvUpsertShow(
+        _ = db.tvUpsertShow(
+            .interactive,
             tmdb_id,
             state.app.tmdb.tv_name[0..@min(state.app.tmdb.tv_name_len, state.app.tmdb.tv_name.len)],
             state.app.tmdb.tv_poster_path[0..@min(state.app.tmdb.tv_poster_path_len, state.app.tmdb.tv_poster_path.len)],
@@ -2173,7 +2183,9 @@ fn applyEpisodes(body: []const u8, tmdb_id: i32, season_number: i32, my_gen: u32
     state.app.tmdb.tv_episode_retry_at_ms = 0;
 
     if (use_cinemeta) parseCinemetaEpisodes(body, season_number) else parseEpisodes(body);
-    std.mem.sort(state.TvEpisode, state.app.tmdb.tv_episodes[0..state.app.tmdb.tv_episode_count], {}, struct {
+    // Cached episodes can load inside the season callback on the iOS main stack.
+    // Avoid block sort's 512-record scratch array for these large records.
+    std.mem.sortUnstable(state.TvEpisode, state.app.tmdb.tv_episodes[0..state.app.tmdb.tv_episode_count], {}, struct {
         fn less(_: void, a: state.TvEpisode, b: state.TvEpisode) bool {
             return a.episode_number < b.episode_number;
         }
@@ -2405,6 +2417,7 @@ pub fn renderStatusChips() void {
 
     const tp = @import("tv_pure.zig");
 
+    const phone = media_card.phone();
     const cur = detailUiSnapshot().status;
 
     var menu = dvui.menu(@src(), .horizontal, .{});
@@ -2412,13 +2425,13 @@ pub fn renderStatusChips() void {
     var current_buf: [32]u8 = undefined;
     const current_label = if (cur == .none)
         "Add to library"
-    else
-        (std.fmt.bufPrint(&current_buf, "Status: {s}", .{tp.userStatusName(cur)}) catch "Library status");
+    else if (phone) tp.userStatusName(cur) else (std.fmt.bufPrint(&current_buf, "Status: {s}", .{tp.userStatusName(cur)}) catch "Library status");
     if (dvui.menuItemLabel(@src(), current_label, .{ .submenu = true }, .{
         .background = true,
         .color_fill = .{ .color = if (cur == .none) theme.colors.bg_elevated else theme.colors.accent },
         .color_text = .{ .color = if (cur == .none) theme.colors.text_secondary else theme.colors.text_on_accent },
         .corners = theme.dims.rad_sm,
+        .min_size_content = .{ .h = if (phone) 34 else 0 },
         .padding = .{ .x = 10, .y = 5, .w = 10, .h = 5 },
         .gravity_y = 0.5,
     })) |anchor| {
@@ -2441,6 +2454,7 @@ pub fn renderStatusChips() void {
                 .color_fill = .{ .color = if (active) theme.colors.accent else theme.colors.bg_surface },
                 .color_text = .{ .color = if (active) theme.colors.text_on_accent else theme.colors.text_secondary },
                 .corners = theme.dims.rad_sm,
+                .min_size_content = .{ .h = if (phone) 32 else 0 },
                 .padding = .{ .x = 12, .y = 6, .w = 12, .h = 6 },
             }) != null) {
                 choices.close();
@@ -2450,6 +2464,7 @@ pub fn renderStatusChips() void {
         if (cur != .none and dvui.menuItemLabel(@src(), "Remove from library", .{}, .{
             .id_extra = 7720,
             .color_text = .{ .color = theme.colors.danger },
+            .min_size_content = .{ .h = if (phone) 32 else 0 },
             .padding = .{ .x = 12, .y = 6, .w = 12, .h = 6 },
         }) != null) {
             choices.close();
@@ -3075,8 +3090,7 @@ fn renderTvDetail() void {
     const tint_url = tvPosterUrl(&tint_url_buf);
     _ = @import("../ui/anime_images.zig").get(tint_url);
     const show_tint = @import("../ui/anime_images.zig").tint(tint_url);
-    // Full-bleed fixed shell. Only the episode catalogue below scrolls, so the
-    // show identity, season switcher and primary actions remain available.
+    const phone = media_card.phone();
     var page = dvui.box(@src(), .{ .dir = .vertical }, .{
         .expand = .both,
         .background = true,
@@ -3084,24 +3098,31 @@ fn renderTvDetail() void {
     });
     defer page.deinit();
 
+    // In landscape the header can be taller than the entire phone viewport.
+    const full_scroll: ?*dvui.ScrollAreaWidget = if (phone) tvDetailScroll() else null;
+    defer if (full_scroll) |area| area.deinit();
+    const column: ?*dvui.BoxWidget = if (phone) dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal }) else null;
+    defer if (column) |col| col.deinit();
+
     // ── Header: Back + show name ──
     {
         // Hero, not a toolbar: no bar fill or rule — the ambient glow is the
         // surface, the poster and title carry the hierarchy.
         var hdr = dvui.box(@src(), .{ .dir = .vertical }, .{
             .expand = .horizontal,
-            .padding = .{ .x = theme.spacing.lg, .y = theme.spacing.lg, .w = theme.spacing.xl, .h = theme.spacing.sm },
+            .padding = if (phone) dvui.Rect.all(theme.spacing.xs) else .{ .x = theme.spacing.lg, .y = theme.spacing.lg, .w = theme.spacing.xl, .h = theme.spacing.sm },
         });
         defer hdr.deinit();
 
         // Navigation, identity and tracking belong to one compact hierarchy.
         var title_line = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
-        var go_back = false;
-
-        go_back = shared_components.iconButton(@src(), icons.tvg.lucide.@"chevron-left", "Back to shows", false);
+        const go_back = if (phone)
+            shared_components.iconButtonTouch(@src(), icons.tvg.lucide.@"chevron-left", "Back to shows", 44, 20)
+        else
+            shared_components.iconButton(@src(), icons.tvg.lucide.@"chevron-left", "Back to shows", false);
         {
             const url = tint_url;
-            const poster_size: dvui.Size = if (layout.stacked) .{ .w = 60, .h = 90 } else .{ .w = 88, .h = 132 };
+            const poster_size: dvui.Size = if (phone) .{ .w = 80, .h = 120 } else if (layout.stacked) .{ .w = 60, .h = 90 } else .{ .w = 88, .h = 132 };
             var cover = dvui.box(@src(), .{}, .{
                 .min_size_content = poster_size,
                 .max_size_content = .{ .w = poster_size.w, .h = poster_size.h },
@@ -3129,7 +3150,7 @@ fn renderTvDetail() void {
         var tvn_buf: [128]u8 = undefined;
         // The name expands, so it eats the slack and pushes the status chips to
         // the right edge of the header.
-        const heading_font = dvui.themeGet().font_heading.withSize(if (layout.stacked) theme.font_size.display else theme.font_size.hero);
+        const heading_font = dvui.themeGet().font_heading.withSize(if (phone) 21 else if (layout.stacked) theme.font_size.display else theme.font_size.hero);
         var show_title = dvui.textLayout(@src(), .{ .break_lines = false }, .{
             .background = false,
             .color_text = .{ .color = theme.colors.text_primary },
@@ -3149,17 +3170,18 @@ fn renderTvDetail() void {
                 .padding = .{ .x = 0, .y = theme.spacing.xs, .w = 0, .h = 0 },
             });
         }
+        if (phone) renderStatusChips();
         identity.deinit();
 
         // On desktop the title's expanding text pushes this compact segment to
         // the right. Narrow views put the same segment directly underneath.
-        if (!layout.stacked) {
+        if (!phone and !layout.stacked) {
             var status_row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_y = 0.5 });
             renderStatusChips();
             status_row.deinit();
         }
         title_line.deinit();
-        if (layout.stacked) {
+        if (!phone and layout.stacked) {
             var status_row = dvui.flexbox(@src(), .{ .justify_content = .start }, .{
                 .expand = .horizontal,
                 .padding = .{ .x = 4, .y = 6, .w = 0, .h = 0 },
@@ -3212,6 +3234,7 @@ fn renderTvDetail() void {
             .color_fill = .{ .color = theme.colors.bg_elevated },
             .color_text = .{ .color = theme.colors.text_primary },
             .corners = theme.dims.rad_sm,
+            .min_size_content = .{ .h = if (phone) 32 else 0 },
             .padding = .{ .x = 12, .y = 6, .w = 12, .h = 6 },
             .margin = .{ .x = 14, .y = 0, .w = 0, .h = 0 },
         })) fetchSeasons(t.tv_id);
@@ -3223,7 +3246,7 @@ fn renderTvDetail() void {
         .padding = .{ .x = theme.spacing.xs, .y = theme.spacing.xs, .w = theme.spacing.md, .h = theme.spacing.md },
     });
     {
-        var season_toolbar = dvui.box(@src(), .{ .dir = if (layout.stacked) .vertical else .horizontal }, .{
+        var season_toolbar = dvui.box(@src(), .{ .dir = if (!phone and layout.stacked) .vertical else .horizontal }, .{
             .expand = .none,
             .padding = .{ .x = 12, .y = 4, .w = 12, .h = 4 },
         });
@@ -3237,6 +3260,7 @@ fn renderTvDetail() void {
         if (dvui.menuItemLabel(@src(), season_label, .{ .submenu = true }, .{
             .color_fill = .{ .color = theme.colors.bg_elevated },
             .color_text = .{ .color = theme.colors.text_primary },
+            .min_size_content = .{ .h = if (phone) 32 else 0 },
             .padding = .{ .x = 12, .y = 6, .w = 12, .h = 6 },
             .corners = theme.dims.rad_sm,
         })) |anchor| {
@@ -3288,8 +3312,8 @@ fn renderTvDetail() void {
             });
             defer sinfo.deinit();
 
-            // Season name / episode count from the season struct
-            if (t.tv_sel_season < t.tv_season_count) {
+            // Phone progress already includes the season total.
+            if ((!phone or t.tv_episode_count == 0) and t.tv_sel_season < t.tv_season_count) {
                 const s = t.tv_seasons[t.tv_sel_season];
                 var si_buf: [64]u8 = undefined;
                 const year = if (s.air_date_len >= 4) s.air_date[0..4] else "";
@@ -3328,7 +3352,8 @@ fn renderTvDetail() void {
     // offering a Resume that would go hunting for an episode that doesn't exist.
     if (t.tv_episode_count > 0) {
         const nxt = tvNextUp();
-        var prow = dvui.box(@src(), .{ .dir = if (layout.stacked) .vertical else .horizontal }, .{
+        const stack_actions = if (phone) layout.width < 350 else layout.stacked;
+        var prow = dvui.box(@src(), .{ .dir = if (stack_actions) .vertical else .horizontal }, .{
             .expand = if (layout.stacked) .horizontal else .none,
             .padding = .{ .x = 12, .y = 4, .w = 12, .h = 4 },
             .background = false,
@@ -3346,14 +3371,15 @@ fn renderTvDetail() void {
             var resume_label_buf: [48]u8 = undefined;
             var episode_label_buf: [16]u8 = undefined;
             const resume_label = std.fmt.bufPrint(&resume_label_buf, "Continue · {s}", .{@import("tv_pure.zig").episodeLabel(next_ep, &episode_label_buf)}) catch "Continue";
-            const act = @import("tv_pure.zig").playAction(play_busy, resume_label);
+            const act = @import("tv_pure.zig").playAction(play_busy, if (phone) @import("tv_pure.zig").episodeLabel(next_ep, &episode_label_buf) else resume_label);
             var res = dvui.box(@src(), .{ .dir = .horizontal }, .{
                 .background = true,
                 .color_fill = .{ .color = if (play_busy) theme.colors.bg_elevated else theme.colors.accent },
                 .corners = theme.dims.rad_md,
                 .box_shadow = if (play_busy) null else theme.elevation.sm(),
                 .padding = .{ .x = theme.spacing.lg, .y = theme.spacing.sm, .w = theme.spacing.lg + 2, .h = theme.spacing.sm },
-                .margin = .{ .x = 0, .y = 0, .w = if (layout.stacked) 0 else 12, .h = if (layout.stacked) 6 else 0 },
+                .min_size_content = .{ .h = if (phone) 44 - 2 * theme.spacing.sm else 0 },
+                .margin = .{ .x = 0, .y = 0, .w = if (stack_actions) 0 else 12, .h = if (stack_actions) 6 else 0 },
                 .gravity_y = if (layout.stacked) 0 else 0.5,
             });
             defer res.deinit();
@@ -3400,7 +3426,9 @@ fn renderTvDetail() void {
         // structurally cannot say, because once you are caught up it goes null
         // and the finale you just watched disappears from the header entirely.
         const detail_snapshot = detailUiSnapshot();
-        if (detail_snapshot.library.last_aired) |latest_ep| {
+        // A premiere may be both the next and most recent episode.
+        const latest = if (phone and nxt != null and std.meta.eql(nxt, detail_snapshot.library.last_aired)) null else detail_snapshot.library.last_aired;
+        if (latest) |latest_ep| {
             const latest_watched = detail_snapshot.library.last_aired_watched;
             var lat = dvui.box(@src(), .{ .dir = .horizontal }, .{
                 .background = true,
@@ -3410,7 +3438,8 @@ fn renderTvDetail() void {
                 .color_fill = .{ .color = theme.colors.bg_elevated },
                 .corners = theme.dims.rad_md,
                 .padding = .{ .x = theme.spacing.lg, .y = theme.spacing.sm, .w = theme.spacing.lg + 2, .h = theme.spacing.sm },
-                .margin = .{ .x = 0, .y = 0, .w = if (layout.stacked) 0 else 12, .h = if (layout.stacked) 6 else 0 },
+                .min_size_content = .{ .h = if (phone) 44 - 2 * theme.spacing.sm else 0 },
+                .margin = .{ .x = 0, .y = 0, .w = if (stack_actions) 0 else 12, .h = if (stack_actions) 6 else 0 },
                 .gravity_y = if (layout.stacked) 0 else 0.5,
             });
             defer lat.deinit();
@@ -3437,7 +3466,7 @@ fn renderTvDetail() void {
             var lat_buf: [48]u8 = undefined;
             const lat_act = @import("tv_pure.zig").playAction(
                 play_busy,
-                @import("tv_pure.zig").recentEpisodeLabel(latest_ep, latest_watched, &lat_buf),
+                if (phone) "Latest" else @import("tv_pure.zig").recentEpisodeLabel(latest_ep, latest_watched, &lat_buf),
             );
             _ = dvui.label(@src(), "{s}", .{lat_act.label}, .{
                 // Watched fades; unwatched stays primary so the new drop is what
@@ -3503,19 +3532,8 @@ fn renderTvDetail() void {
     }
 
     // ── Episode list ──
-    // This is the page's only scrolling region. Uniform row geometry lets us
-    // render just the visible rows instead of rebuilding a whole long season
-    // every frame.
-    if (@import("../core/ui_restore_scroll.zig").hook(.tv_episodes, tv_episode_si.scrollMax(.vertical), tv_episode_si.viewport.y)) |y| tv_episode_si.scrollToOffset(.vertical, y);
-    var episode_scroll = dvui.scrollArea(@src(), .{
-        .scroll_info = &tv_episode_si,
-        .horizontal = .none,
-        .vertical_bar = .auto_overlay,
-    }, .{
-        .expand = .both,
-        .background = false,
-    });
-    defer episode_scroll.deinit();
+    const episode_scroll: ?*dvui.ScrollAreaWidget = if (phone) null else tvDetailScroll();
+    defer if (episode_scroll) |area| area.deinit();
 
     var episode_catalog = dvui.box(@src(), .{ .dir = .vertical }, .{
         .expand = .horizontal,
@@ -3574,7 +3592,8 @@ fn renderTvDetail() void {
     // The exact border + gutter extent is also used by virtual spacers.
     const episode_row_h = episode_card_h + 2 + episode_gap;
     const total_rows = (t.tv_episode_count + layout.columns - 1) / layout.columns;
-    const visible = tmdb_pure.visibleRows(total_rows, episode_row_h, tv_episode_si.viewport.y, tv_episode_si.viewport.h, 2);
+    const header_h = if (phone) episode_catalog.data().rect.y else 0;
+    const visible = tmdb_pure.visibleRows(total_rows, episode_row_h, @max(0, tv_episode_si.viewport.y - header_h), tv_episode_si.viewport.h, 2);
 
     if (visible.first > 0) {
         var top_spacer = dvui.box(@src(), .{}, .{
@@ -3970,4 +3989,16 @@ test "Native TV episodes keep artwork above readable information" {
             renderTvDetail();
         }
     }.draw);
+}
+
+fn tvDetailScroll() *dvui.ScrollAreaWidget {
+    if (@import("../core/ui_restore_scroll.zig").hook(.tv_episodes, tv_episode_si.scrollMax(.vertical), tv_episode_si.viewport.y)) |y| tv_episode_si.scrollToOffset(.vertical, y);
+    return dvui.scrollArea(@src(), .{
+        .scroll_info = &tv_episode_si,
+        .horizontal = .none,
+        .vertical_bar = .auto_overlay,
+    }, .{
+        .expand = .both,
+        .background = false,
+    });
 }

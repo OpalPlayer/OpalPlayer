@@ -434,6 +434,7 @@ fn listWorker(job: ListJob) void {
 // ══════════════════════════════════════════════════════════
 
 pub fn tick() void {
+    publishDvrResult();
     if (!state.app.config_loaded.load(.acquire)) return;
     if (!loaded) load();
     const now = io.milliTimestamp();
@@ -671,7 +672,7 @@ fn transfer(job: *const Job, msg: *[pure.ERR_LEN]u8) TransferOut {
     while (hit.next()) |h| {
         if (std.ascii.eqlIgnoreCase(h.name, "Content-Range")) content_range = h.value;
     }
-    const status: u16 = @intFromEnum(response.head.status);
+    const status: u16 = @backingInt(response.head.status);
     const plan = pure.planResponse(status, have, content_range, response.head.content_length);
     var total: ?u64 = null;
     switch (plan) {
@@ -823,4 +824,57 @@ fn syncWorker(job: *SyncJob) void {
         mutex.unlock();
     }
     if (synced > 0) save_due.store(true, .release);
+}
+
+// User-initiated only. Never retry an ambiguous POST and risk duplicating a job.
+const DvrStatus = enum(u8) { idle, sending, scheduled, failed };
+var dvr_status = std.atomic.Value(DvrStatus).init(.idle);
+const DvrRequest = struct { peer: Peer, body: [3300]u8 = undefined, len: usize = 0 };
+
+pub fn recordingServer() ?[]const u8 {
+    const ls = &state.app.lsync;
+    for (ls.peers[0..ls.peer_count]) |*peer| {
+        if (peer.tokenText().len == 0) continue;
+        const base = pure.normalizeBase(peer.urlText()) orelse continue;
+        if (base.len <= 256) return base;
+    }
+    return null;
+}
+
+pub fn scheduleOnDesktop(channel: []const u8, start: i64, duration: u32, repeat: @import("recorder_pure.zig").Repeat) bool {
+    var request: DvrRequest = .{ .peer = pairedServer() orelse return false };
+    request.len = (pure.recordingForm(&request.body, channel, start, duration, @tagName(repeat)) orelse return false).len;
+    if (dvr_status.cmpxchgStrong(.idle, .sending, .acq_rel, .acquire) != null) return false;
+    const thread = workers.spawnLegacy(scheduleWorker, .{request}) catch {
+        dvr_status.store(.idle, .release);
+        return false;
+    };
+    workers.release(thread);
+    return true;
+}
+
+fn scheduleWorker(request: DvrRequest) void {
+    var outcome: DvrStatus = .failed;
+    defer {
+        dvr_status.store(outcome, .release);
+        state.wakeUi();
+    }
+    var url_buf: [360]u8 = undefined;
+    const url = std.fmt.bufPrint(&url_buf, "{s}/api/livetv/recordings/schedule", .{request.peer.urlText()}) catch return;
+    var auth_buf: [300]u8 = undefined;
+    const auth = std.fmt.bufPrint(&auth_buf, "Authorization: Bearer {s}", .{request.peer.tokenText()}) catch return;
+    var response: [1024]u8 = undefined;
+    const body = http.fetch(url, &response, .{ .method = .POST, .payload = request.body[0..request.len], .content_type = "application/x-www-form-urlencoded", .auth_header = auth, .accept = "application/json", .timeout_secs = 12, .max_response = response.len }) orelse return;
+    const reply = std.json.parseFromSlice(struct { ok: bool, id: u32 }, alloc, body, .{ .ignore_unknown_fields = true }) catch return;
+    defer reply.deinit();
+    if (reply.value.ok) outcome = .scheduled;
+}
+
+fn publishDvrResult() void {
+    switch (dvr_status.load(.acquire)) {
+        .idle, .sending => return,
+        .scheduled => state.showToast("Recording scheduled on desktop"),
+        .failed => state.showToastTyped("No confirmation. Check desktop recordings and channel list.", .warning),
+    }
+    dvr_status.store(.idle, .release);
 }

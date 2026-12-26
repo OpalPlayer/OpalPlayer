@@ -1,14 +1,14 @@
-//! macOS Now Playing + hardware media keys — Zig side of
+//! Apple Now Playing + hardware media keys — Zig side of
 //! src/macos/media_remote.m (MPNowPlayingInfoCenter / MPRemoteCommandCenter).
 //!
 //! The ObjC command handlers never call into Zig: they enqueue {cmd, arg}
-//! records into a mutex-protected ring inside the .m file, and frameTick()
-//! drains that ring on the UI thread once per frame. All module state below
+//! records into a mutex-protected ring inside the .m file, and the UI
+//! thread drains it on macOS frames or iOS main-queue delivery. All module state below
 //! is therefore UI-thread-only (frameTick from appFrame, clear from
 //! appDeinit — same thread), so no atomics are needed HERE; the cross-thread
 //! boundary is the pthread mutex in media_remote.m.
 //!
-//! Compiles to a no-op on non-macOS: every pub fn starts with a comptime-
+//! Compiles to a no-op on non-Apple: every pub fn starts with a comptime-
 //! known os check, so the externs are never referenced in emitted code.
 
 const std = @import("std");
@@ -18,12 +18,13 @@ const c = @import("../core/c.zig");
 const logs = @import("../core/logs.zig");
 const pure = @import("media_remote_pure.zig");
 
-/// macOS AND not headless. The server build stops compiling media_remote.m
+/// macOS or iOS AND not headless. The server build stops compiling media_remote.m
 /// (build.zig Phase S1) so it links no Cocoa/Foundation — and a headless server
 /// has no Now Playing card to publish and no media keys to receive. Comptime, so
 /// the externs below are never referenced in the emitted server binary.
-const enabled = builtin.os.tag == .macos and !@import("build_options").headless;
+const enabled = (builtin.os.tag == .macos or builtin.os.tag == .ios) and !@import("build_options").headless;
 
+extern fn opal_music_metadata(u64, bool, bool, [*]const u8, usize) void;
 extern fn opal_media_remote_init() void;
 extern fn opal_media_remote_poll(arg_out: *f64) c_int;
 extern fn opal_nowplaying_update(
@@ -37,16 +38,36 @@ extern fn opal_nowplaying_clear() void;
 
 var inited: bool = false; // remote-command handlers registered
 var np_active: bool = false; // a Now Playing card is currently published
-var frame_ctr: u32 = 0;
+var last_push_ms: i64 = 0;
+var last_player: usize = 0;
+var last_serial: u64 = 0;
+var last_speed: f64 = 0;
+var last_position: f64 = 0;
 var last_paused: bool = true;
 
 /// Per-frame tick from appFrame(): drain pending hardware media-key commands
 /// onto the active player, then refresh the system Now Playing card
-/// (immediately on play/pause flips, ~1s cadence otherwise).
+/// (immediately on play/pause flips, periodically while playing).
 pub fn frameTick() void {
     if (!enabled) return;
+    if (builtin.os.tag != .ios) pollCommands();
+    updateNowPlaying(false);
+}
+
+/// Main-queue delivery also works while iOS has suspended the display link.
+/// The frame-owned mirrors may be stale until the next foreground frame.
+pub fn handleRemoteEvent() void {
+    if (!enabled) return;
+    if (!np_active) {
+        var unused: f64 = 0;
+        for (0..16) |_| {
+            if (opal_media_remote_poll(&unused) == 0) break;
+        }
+        return;
+    }
     pollCommands();
-    updateNowPlaying();
+    updateNowPlaying(true);
+    state.wakeUi();
 }
 
 /// App shutdown (appDeinit) / explicit teardown: drop the Now Playing card.
@@ -75,11 +96,16 @@ fn pollCommands() void {
         if (state.app.active_player_idx >= state.app.players.items.len) continue;
         const p = state.app.players.items[state.app.active_player_idx];
 
+        if (p.provider != .mpv or p.current_url_len == 0) continue;
         switch (cmd) {
             .none => unreachable,
             .play => _ = c.mpv.mpv_set_property_string(p.mpv_ctx, "pause", "no"),
             .pause => _ = c.mpv.mpv_set_property_string(p.mpv_ctx, "pause", "yes"),
             .toggle => p.togglePause(),
+            .next, .previous => if (comptime builtin.os.tag == .ios) {
+                const queue = @import("../services/music_queue_ios.zig");
+                if (queue.matches(p)) queue.step(if (cmd == .next) 1 else -1, false);
+            },
             .seek_absolute => {
                 var dur: f64 = 0;
                 _ = c.mpv.mpv_get_property(p.mpv_ctx, "duration", c.mpv.MPV_FORMAT_DOUBLE, &dur);
@@ -98,30 +124,37 @@ fn pollCommands() void {
     }
 }
 
-fn updateNowPlaying() void {
-    frame_ctr +%= 1;
-
+fn updateNowPlaying(remote: bool) void {
     if (state.app.active_player_idx >= state.app.players.items.len) {
         clearIfActive();
         return;
     }
     const p = state.app.players.items[state.app.active_player_idx];
-    if (p.current_url_len == 0) {
+    if (p.provider != .mpv or p.current_url_len == 0) {
         clearIfActive();
         return;
     }
 
-    // Push cadence: play/pause flips push immediately (cached_paused is the
-    // event-loop mirror of mpv "pause" — free to read); otherwise ~1s keeps
-    // the elapsed time honest across seeks (position uses the mirrored
-    // last_seen_pos — no per-frame mpv IPC on this path).
-    const paused = p.cached_paused;
-    const throttle_hit = frame_ctr % 60 == 0;
-    const pause_flip = np_active and paused != last_paused;
-    if (!throttle_hit and !pause_flip) return;
+    const now = @import("../core/io_global.zig").monotonicMilliTimestamp();
+    var paused = p.cached_paused;
+    var position = p.last_seen_pos;
+    if (remote) {
+        var flag: c_int = @intFromBool(paused);
+        _ = c.mpv.mpv_get_property(p.mpv_ctx, "pause", c.mpv.MPV_FORMAT_FLAG, &flag);
+        paused = flag != 0;
+        _ = c.mpv.mpv_get_property(p.mpv_ctx, "time-pos", c.mpv.MPV_FORMAT_DOUBLE, &position);
+    }
+    const rate = pure.playbackRate(paused) * p.cached_speed;
+    if (!remote and np_active and last_player == @intFromPtr(p) and last_serial == p.load_serial and
+        paused == last_paused and rate == last_speed and
+        !pure.refreshDue(now - last_push_ms, position, last_position, rate)) return;
 
     var title_buf: [257]u8 = undefined;
-    const tlen = p.getMediaTitle(title_buf[0..256]);
+    const tlen = if (builtin.os.tag == .ios and p.np_title_len != 0) blk: {
+        const n = @min(256, p.np_title_len);
+        @memcpy(title_buf[0..n], p.np_title[0..n]);
+        break :blk n;
+    } else p.getMediaTitle(title_buf[0..256]);
     if (tlen == 0) return; // nothing named yet — don't publish an empty card
     title_buf[tlen] = 0;
 
@@ -131,8 +164,7 @@ fn updateNowPlaying() void {
     @memcpy(artist_buf[0..alen], p.np_subtitle[0..alen]);
     artist_buf[alen] = 0;
 
-    var dur: f64 = 0;
-    _ = c.mpv.mpv_get_property(p.mpv_ctx, "duration", c.mpv.MPV_FORMAT_DOUBLE, &dur);
+    const dur = if (p.playback_origin == .live) 0 else p.cached_duration;
 
     // Register the media-key handlers only once real playback exists — macOS
     // routes media keys to us from the first playbackState set, and an app
@@ -140,9 +172,18 @@ fn updateNowPlaying() void {
     if (!inited) {
         inited = true;
         opal_media_remote_init();
-        logs.pushLog("info", "macos", "Now Playing + media keys active", false);
+        logs.pushLog("info", "player", "Now Playing + media keys active", false);
     }
-    opal_nowplaying_update(&title_buf, &artist_buf, dur, p.last_seen_pos, pure.playbackRate(paused));
+    if (comptime builtin.os.tag == .ios) {
+        if (!np_active or p.load_serial != last_serial)
+            opal_music_metadata(p.load_serial, @import("../services/music_queue_ios.zig").matches(p), p.playback_origin == .live, &p.np_art_url, p.np_art_url_len);
+    }
+    opal_nowplaying_update(&title_buf, &artist_buf, dur, position, rate);
+    last_push_ms = now;
+    last_position = position;
+    last_speed = rate;
+    last_player = @intFromPtr(p);
+    last_serial = p.load_serial;
     np_active = true;
     last_paused = paused;
 }

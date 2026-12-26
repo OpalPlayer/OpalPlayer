@@ -425,7 +425,10 @@ pub fn ensureTtsServer() void {
 
 // ── Mic Recording with VAD ──
 
+pub extern fn opal_ios_dictate() void;
+
 pub fn toggleMicRecording() void {
+    if (comptime @import("builtin").os.tag == .ios) return opal_ios_dictate();
     if (is_recording.load(.acquire)) {
         is_recording.store(false, .release);
     } else {
@@ -447,6 +450,7 @@ pub fn toggleMicRecording() void {
 // Continuous loop: listen → transcribe → LLM → TTS → listen again
 
 pub fn toggleConversation() void {
+    if (comptime @import("builtin").os.tag == .ios) return opal_ios_dictate();
     if (conversation_active.load(.acquire)) {
         // Stop conversation
         conversation_active.store(false, .release);
@@ -478,7 +482,7 @@ pub fn toggleConversation() void {
         if (!has_streaming and !has_whisper) {
             // Nothing viable → self-install the full conversational stack
             // (sherpa CLIs + silero VAD + Parakeet v3) and tell the user.
-            if (vs.setup_state.load(.acquire) != @intFromEnum(vs.SetupState.running)) {
+            if (vs.setup_state.load(.acquire) != @backingInt(vs.SetupState.running)) {
                 vs.installAsync();
             }
             state_mod.showToast("Setting up voice (one-time ~520 MB download) — try again in a few minutes");
@@ -488,7 +492,7 @@ pub fn toggleConversation() void {
         // First-run background upgrade: a legacy path works today, but the
         // fast conversational stack isn't installed yet — fetch it now so the
         // NEXT conversation gets Parakeet v3 + natural turn-taking.
-        if (!has_parakeet_convo and vs.setup_state.load(.acquire) == @intFromEnum(vs.SetupState.idle)) {
+        if (!has_parakeet_convo and vs.setup_state.load(.acquire) == @backingInt(vs.SetupState.idle)) {
             vs.installAsync();
             state_mod.showToast("Upgrading voice in the background: Parakeet v3 conversational stack (~520 MB)");
         }

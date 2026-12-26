@@ -99,6 +99,7 @@ pub fn savePlaybackPositionBackground(url: []const u8, position: f64, duration: 
 }
 
 fn savePlaybackPositionImpl(url: []const u8, position: f64, duration: f64, publish_activity: bool, catalog_tmdb_id: i32) void {
+    if (@import("../player/watch_history_pure.zig").bundledPreview(url)) return;
     if (state.app.incognito_mode) return;
     if (url.len == 0 or url.len >= 2048 or duration < 5) return;
 
@@ -142,7 +143,8 @@ fn savePlaybackPositionImpl(url: []const u8, position: f64, duration: f64, publi
     db.bindText(stmt, 5, file_key);
     db.bindText(stmt, 6, reopen);
     db.bindInt(stmt, 7, @max(0, catalog_tmdb_id));
-    if (db.step(stmt) == db.c.SQLITE_DONE) wh.mirrorLocalProgress(file_key, name, position, duration, reopen);
+    const rc = db.stepStandaloneWrite(db.get() orelse return, stmt, if (publish_activity) .interactive else .background);
+    if (rc == db.c.SQLITE_DONE) wh.mirrorLocalProgress(file_key, name, position, duration, reopen) else std.log.warn("Could not save playback position (SQLite {d})", .{rc});
 }
 
 /// Get saved playback position for a URL. Returns position in seconds, 0 if

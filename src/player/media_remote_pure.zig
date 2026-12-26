@@ -1,4 +1,4 @@
-//! Pure decision logic for the macOS Now Playing / media-key bridge.
+//! Pure decision logic for the Apple Now Playing / media-key bridge.
 //! media_remote.zig routes every polled remote command through these, so the
 //! tested logic IS the shipped logic. Import-free of app modules so it runs
 //! under `zig build test` standalone.
@@ -14,6 +14,8 @@ pub const Command = enum {
     toggle,
     seek_absolute,
     seek_relative,
+    next,
+    previous,
 };
 
 /// Decode the raw int polled from opal_media_remote_poll(). Unknown or
@@ -26,6 +28,8 @@ pub fn decode(code: i32) Command {
         3 => .toggle,
         4 => .seek_absolute,
         5 => .seek_relative,
+        6 => .next,
+        7 => .previous,
         else => .none,
     };
 }
@@ -58,6 +62,8 @@ test "decode maps known codes and rejects garbage" {
     try std.testing.expectEqual(Command.toggle, decode(3));
     try std.testing.expectEqual(Command.seek_absolute, decode(4));
     try std.testing.expectEqual(Command.seek_relative, decode(5));
+    try std.testing.expectEqual(Command.next, decode(6));
+    try std.testing.expectEqual(Command.previous, decode(7));
     try std.testing.expectEqual(Command.none, decode(0));
     try std.testing.expectEqual(Command.none, decode(-1));
     try std.testing.expectEqual(Command.none, decode(99));
@@ -78,4 +84,21 @@ test "clampSeekTarget bounds negative, past-end, NaN" {
 test "playbackRate mirrors pause flag" {
     try std.testing.expectEqual(@as(f64, 0.0), playbackRate(true));
     try std.testing.expectEqual(@as(f64, 1.0), playbackRate(false));
+}
+
+/// The OS extrapolates elapsed time. Republish for seeks and occasional
+/// metadata changes, with no periodic work while paused.
+pub fn refreshDue(elapsed_ms: i64, position: f64, previous: f64, rate: f64) bool {
+    if (elapsed_ms < 0) return true;
+    if (rate == 0) return position != previous;
+    const expected = previous + rate * @as(f64, @floatFromInt(elapsed_ms)) / 1000;
+    return elapsed_ms >= 5000 or (elapsed_ms >= 500 and @abs(position - expected) > 2);
+}
+
+test "Now Playing follows speed, seeks and paused playback without polling" {
+    try std.testing.expect(!refreshDue(4000, 18, 10, 2));
+    try std.testing.expect(refreshDue(5000, 15, 10, 1));
+    try std.testing.expect(refreshDue(600, 99, 10, 1));
+    try std.testing.expect(!refreshDue(60000, 10, 10, 0));
+    try std.testing.expect(refreshDue(200, 40, 10, 0));
 }

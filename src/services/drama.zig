@@ -64,9 +64,9 @@ var fetch_request: LatestRequest = .{};
 /// Where the rows in results[] came from. Written by applyPending (the pump
 /// thread), read by the UI and the web route, hence atomic.
 const Source = enum(u8) { tvmaze, tmdb };
-var rows_source: std.atomic.Value(u8) = .init(@intFromEnum(Source.tvmaze));
+var rows_source: std.atomic.Value(u8) = .init(@backingInt(Source.tvmaze));
 fn rowsAreTvmaze() bool {
-    return rows_source.load(.acquire) == @intFromEnum(Source.tvmaze);
+    return rows_source.load(.acquire) == @backingInt(Source.tvmaze);
 }
 /// True while results[] holds a title search rather than the on-air feed.
 var rows_are_search: std.atomic.Value(bool) = .init(false);
@@ -418,7 +418,7 @@ var ep_id_len: usize = 0;
 var ep_items: [EP_CAP]tvmaze.Episode = undefined;
 var ep_count: usize = 0;
 const EpState = enum(u8) { idle, loading, ready, failed };
-var ep_state: std.atomic.Value(u8) = .init(@intFromEnum(EpState.idle));
+var ep_state: std.atomic.Value(u8) = .init(@backingInt(EpState.idle));
 var ep_gen: std.atomic.Value(u32) = .init(0);
 
 pub const EpisodeStatus = struct { state: []const u8, count: usize };
@@ -428,7 +428,7 @@ pub fn episodeStatus(show_id: []const u8) EpisodeStatus {
     ep_mutex.lock();
     defer ep_mutex.unlock();
     if (!std.mem.eql(u8, ep_id[0..ep_id_len], show_id)) return .{ .state = "idle", .count = 0 };
-    const st: EpState = @enumFromInt(ep_state.load(.acquire));
+    const st: EpState = @fromBackingInt(@intCast(ep_state.load(.acquire)));
     return .{ .state = @tagName(st), .count = ep_count };
 }
 
@@ -443,7 +443,7 @@ fn failEpisodes(g: u32) void {
     ep_mutex.lock();
     defer ep_mutex.unlock();
     if (ep_gen.load(.acquire) != g) return;
-    ep_state.store(@intFromEnum(EpState.failed), .release);
+    ep_state.store(@backingInt(EpState.failed), .release);
     state.wakeUi();
 }
 
@@ -463,7 +463,7 @@ fn episodeWorker(g: u32, id: [12]u8, id_len: usize) void {
     if (ep_gen.load(.acquire) != g) return;
     @memcpy(ep_items[0..n], eps[0..n]);
     ep_count = n;
-    ep_state.store(@intFromEnum(EpState.ready), .release);
+    ep_state.store(@backingInt(EpState.ready), .release);
     state.wakeUi();
 }
 
@@ -473,7 +473,7 @@ pub fn requestEpisodes(show_id: []const u8) void {
     if (!rowsAreTvmaze() or show_id.len == 0 or show_id.len > ep_id.len) return;
     ep_mutex.lock();
     const same = std.mem.eql(u8, ep_id[0..ep_id_len], show_id);
-    const st: EpState = @enumFromInt(ep_state.load(.acquire));
+    const st: EpState = @fromBackingInt(@intCast(ep_state.load(.acquire)));
     if (same and st != .failed) {
         ep_mutex.unlock();
         return;
@@ -481,7 +481,7 @@ pub fn requestEpisodes(show_id: []const u8) void {
     @memcpy(ep_id[0..show_id.len], show_id);
     ep_id_len = show_id.len;
     ep_count = 0;
-    ep_state.store(@intFromEnum(EpState.loading), .release);
+    ep_state.store(@backingInt(EpState.loading), .release);
     const my_gen = ep_gen.fetchAdd(1, .acq_rel) +% 1;
     ep_mutex.unlock();
 
@@ -559,7 +559,7 @@ fn applyPending() void {
             poster.deinitPoster(&r.poster_pixels, &r.poster_tex);
         }
     }
-    rows_source.store(@intFromEnum(pending_source), .release);
+    rows_source.store(@backingInt(pending_source), .release);
     rows_are_search.store(pending_search, .release);
 
     var written: usize = 0;
@@ -578,7 +578,7 @@ fn applyPending() void {
         @memcpy(r.year[0..src.year_len], src.year[0..src.year_len]);
         r.year_len = src.year_len;
         r.vote = src.vote;
-        r.origin = @intFromEnum(src.origin);
+        r.origin = @backingInt(src.origin);
     }
     state.app.drama.result_count = base + written;
 
@@ -740,7 +740,7 @@ pub fn setNativeFixtureForTest(textures: []const dvui.Texture) void {
     loading_more.store(false, .release);
     more_available.store(n == 0, .release);
     rows_are_search.store(false, .release);
-    rows_source.store(@intFromEnum(Source.tvmaze), .release);
+    rows_source.store(@backingInt(Source.tvmaze), .release);
     const names = [_][]const u8{ "A long drama title — The Extraordinary Romance Beyond the Palace Walls", "사랑의 불시착 — Crash Landing on You" };
     const put = @import("../core/text.zig").setFixedBuf;
     for (textures[0..n], 0..) |art, i| {
@@ -872,13 +872,15 @@ pub fn renderContent() void {
     const rect_w = scroll.data().rect.w;
     const gutter: f32 = 2 * media_card.pure.MARGIN;
     const avail_w: f32 = @max(CARD_W + gutter, (if (rect_w > 1) rect_w else 900) - 2 * theme.spacing.md);
-    const cols: usize = @max(1, @as(usize, @intFromFloat(avail_w / (CARD_W + gutter))));
+    const phone = @import("builtin").os.tag == .ios and media_card.phone();
+    const cols: usize = if (phone) @max(1, @as(usize, @intFromFloat(avail_w / 140))) else @max(1, @as(usize, @intFromFloat(avail_w / (CARD_W + gutter))));
+    const width = if (phone) @floor(avail_w / @as(f32, @floatFromInt(cols)) - gutter) else CARD_W;
     if (count == 0) {
-        media_card.skeletonGrid(@src(), 48000, cols, CARD_W, .poster, CARD_FOOTER, 3);
+        media_card.skeletonGrid(@src(), 48000, cols, width, .poster, CARD_FOOTER, 3);
         return;
     }
     // Fixed row pitch from the shared card (cover + measured footer + margins).
-    const row_h: f32 = media_card.rowPitch(CARD_W, .poster, CARD_FOOTER);
+    const row_h: f32 = media_card.rowPitch(width, .poster, CARD_FOOTER);
     const total_rows = (count + cols - 1) / cols;
     const win = tmdb_pure.visibleRows(total_rows, row_h, scroll.si.viewport.y, scroll.si.viewport.h, 2);
 
@@ -901,7 +903,7 @@ pub fn renderContent() void {
         defer row.deinit();
         var col: usize = 0;
         while (col < cols and base + col < count) : (col += 1) {
-            renderCard(&state.app.drama.results[base + col], base + col);
+            renderCard(&state.app.drama.results[base + col], base + col, width);
         }
     }
 
@@ -942,23 +944,23 @@ const CARD_W: f32 = 150;
 /// Measured by media_card so card, skeleton and row pitch share one number.
 const CARD_FOOTER: media_card.Footer = .{ .title_lines = 2, .meta_lines = 1 };
 
-fn renderCard(item: *state.DramaResult, idx: usize) void {
+fn renderCard(item: *state.DramaResult, idx: usize, width: f32) void {
     if (item.name_len == 0) return;
     var title_buf: [160]u8 = undefined;
     const title = safeUtf8Buf(item.name[0..item.name_len], &title_buf);
 
     // min == max height (inside media_card.begin) → uniform row pitch.
-    var card = media_card.begin(@src(), .{ .id = idx + 1000, .width = CARD_W, .aspect = .poster, .footer = CARD_FOOTER });
+    var card = media_card.begin(@src(), .{ .id = idx + 1000, .width = width, .aspect = .poster, .footer = CARD_FOOTER });
     defer card.end();
 
     // Poster (clickable → detail) with the origin badge.
     _ = poster.uploadIfReady(&item.poster_pixels, item.poster_w, item.poster_h, &item.poster_tex);
-    if (item.poster_tex == null) ensurePoster(item);
+    if (item.poster_tex == null and (!media_card.phone() or card.cover.stack.data().visible())) ensurePoster(item);
     media_card.art(item.poster_tex, .{
         .loading = !item.poster_failed and item.poster_path_len > 0,
         .placeholder = icons.tvg.lucide.clapperboard,
     });
-    const o: drama_pure.Origin = @enumFromInt(@min(item.origin, 5));
+    const o: drama_pure.Origin = @fromBackingInt(@intCast(@min(item.origin, 5)));
     media_card.badge(.top_left, drama_pure.originLabel(o), .accent);
     if (card.endCover()) state.app.drama.selected_idx = idx;
 
@@ -992,7 +994,9 @@ fn renderDetail(idx: usize) void {
         return;
     }
     const item = &state.app.drama.results[idx];
-    const gutter = theme.spacing.xl;
+    const phone = @import("builtin").os.tag == .ios and media_card.phone();
+    const gutter = if (phone) theme.spacing.md else theme.spacing.xl;
+    const landscape = phone and dvui.windowRect().w > dvui.windowRect().h;
 
     var col = dvui.box(@src(), .{ .dir = .vertical }, .{
         .expand = .both,
@@ -1004,7 +1008,8 @@ fn renderDetail(idx: usize) void {
     {
         var nav = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .padding = .{ .x = theme.spacing.md, .y = 0, .w = gutter, .h = 0 } });
         defer nav.deinit();
-        if (components.iconButton(@src(), icons.tvg.lucide.@"arrow-left", "Back", false)) {
+        const back = if (phone) components.iconButtonTouch(@src(), icons.tvg.lucide.@"chevron-left", "Back", 44, 20) else components.iconButton(@src(), icons.tvg.lucide.@"arrow-left", "Back", false);
+        if (back) {
             state.app.drama.selected_idx = null;
             return;
         }
@@ -1014,7 +1019,7 @@ fn renderDetail(idx: usize) void {
     const title = safeUtf8Buf(item.name[0..item.name_len], &title_buf);
     const page_w = dvui.parentGet().data().contentRect().w;
     const compact = page_w > 1 and page_w < 640;
-    const poster_size: dvui.Size = if (compact) .{ .w = 88, .h = 132 } else .{ .w = 132, .h = 198 };
+    const poster_size: dvui.Size = if (phone and !landscape and page_w > 350) .{ .w = 112, .h = 168 } else if (compact or landscape) .{ .w = 88, .h = 132 } else .{ .w = 132, .h = 198 };
 
     // ── Hero: poster + title / meta / synopsis + the one primary action ──
     {
@@ -1048,16 +1053,16 @@ fn renderDetail(idx: usize) void {
             .padding = .{ .x = theme.spacing.xl, .y = theme.spacing.xs, .w = 0, .h = 0 },
         });
         defer info.deinit();
-        components.heroTitle(@src(), title, compact);
+        components.heroTitle(@src(), title, compact or landscape);
         {
-            const o: drama_pure.Origin = @enumFromInt(@min(item.origin, 5));
+            const o: drama_pure.Origin = @fromBackingInt(@intCast(@min(item.origin, 5)));
             var vb: [16]u8 = undefined;
             const vote = if (item.vote > 0) (std.fmt.bufPrint(&vb, "{d:.1}", .{item.vote}) catch "") else "";
             components.metaLine(@src(), &.{ drama_pure.originLabel(o), item.year[0..item.year_len], vote });
         }
 
         // Overview — three relaxed lines; the episode list carries the rest.
-        if (item.overview_len > 0) {
+        if (item.overview_len > 0 and !phone) {
             var ov_buf: [512]u8 = undefined;
             const ov_font = dvui.themeGet().font_body.withLineHeight(theme.line_height.relaxed);
             var overview = dvui.textLayout(@src(), .{}, .{
@@ -1083,6 +1088,17 @@ fn renderDetail(idx: usize) void {
         }
     }
 
+    if (phone and item.overview_len > 0) {
+        var summary: [512]u8 = undefined;
+        const text = safeUtf8Buf(item.overview[0..item.overview_len], &summary);
+        const font = theme.mediaTitleFont(text, dvui.themeGet().font_body.withSize(13).withLineHeight(1.35));
+        // A tall synopsis scrolls without pushing Play or the episode list off screen.
+        var region = dvui.scrollArea(@src(), .{}, .{ .expand = .horizontal, .background = false, .max_size_content = dvui.Options.MaxSize.height(if (landscape) 52 else 118), .margin = .{ .x = gutter, .w = gutter } });
+        defer region.deinit();
+        var prose = dvui.textLayout(@src(), .{}, .{ .expand = .horizontal, .font = font, .background = false, .color_text = .{ .color = theme.colors.text_secondary } });
+        prose.addText(text, .{});
+        prose.deinit();
+    }
     renderEpisodes(item.id[0..item.id_len]);
 }
 

@@ -13,7 +13,8 @@ const wanted = @import("../services/wanted.zig");
 
 pub fn header(film: *const state.TmdbItem, width: f32) void {
     const title = film.title[0..film.title_len];
-    const poster_w: f32 = if (width < 500) 68 else 96;
+    const phone = media_card.phone();
+    const poster_w: f32 = if (phone) std.math.clamp(width * 0.23, 68, 94) else if (width < 500) 68 else 96;
     var url_buf: [320]u8 = undefined;
     const url = @import("../core/loading_pure.zig").posterUrl(film.poster_path[0..film.poster_path_len], &url_buf);
     const tint = anime_images.tint(url);
@@ -21,53 +22,61 @@ pub fn header(film: *const state.TmdbItem, width: f32) void {
         .{ .offset = 0, .color = components.tintOver(tint, theme.colors.bg_surface, 0.32) },
         .{ .offset = 0.85, .color = theme.colors.bg_surface },
     };
-    var hero = dvui.box(@src(), .{ .dir = .horizontal }, .{
-        .expand = .horizontal,
-        .background = true,
-        .color_fill = .{ .gradient = .{ .linear = .{ .stops = &stops, .angle_degrees = 0 } } },
-        .corners = dvui.CornerRect.all(theme.radius.lg),
-        .padding = dvui.Rect.all(theme.spacing.md),
-        .margin = .{ .h = theme.spacing.md },
-    });
-    defer hero.deinit();
+    var synopsis = false;
     {
-        const tex = anime_images.get(url);
-        var art = dvui.box(@src(), .{}, .{
+        var hero = dvui.box(@src(), .{ .dir = .horizontal }, .{
+            .expand = .horizontal,
             .background = true,
-            .color_fill = .{ .color = theme.colors.bg_elevated },
+            .color_fill = .{ .gradient = .{ .linear = .{ .stops = &stops, .angle_degrees = 0 } } },
             .corners = dvui.CornerRect.all(theme.radius.lg),
-            .box_shadow = theme.elevation.md(),
-            .min_size_content = .{ .w = poster_w, .h = poster_w * 1.5 },
-            .max_size_content = .{ .w = poster_w, .h = poster_w * 1.5 },
+            .padding = dvui.Rect.all(theme.spacing.md),
+            .margin = .{ .h = theme.spacing.md },
         });
-        defer art.deinit();
-        if (tex) |t| {
-            _ = dvui.image(@src(), .{ .source = .{ .texture = t } }, .{ .expand = .both, .corners = dvui.CornerRect.all(theme.radius.lg) });
-        } else if (url.len > 0 and !anime_images.failed(url)) {
-            components.coverSkeleton(@src(), 0, theme.radius.lg);
-        } else {
-            media_card.placeholderTinted(icons.tvg.lucide.film, anime_images.tint(url), theme.radius.lg);
+        defer hero.deinit();
+        {
+            const tex = anime_images.get(url);
+            var art = dvui.box(@src(), .{}, .{
+                .background = true,
+                .color_fill = .{ .color = theme.colors.bg_elevated },
+                .corners = dvui.CornerRect.all(theme.radius.lg),
+                .box_shadow = theme.elevation.md(),
+                .min_size_content = .{ .w = poster_w, .h = poster_w * 1.5 },
+                .max_size_content = .{ .w = poster_w, .h = poster_w * 1.5 },
+            });
+            defer art.deinit();
+            if (tex) |t| {
+                _ = dvui.image(@src(), .{ .source = .{ .texture = t } }, .{ .expand = .both, .corners = dvui.CornerRect.all(theme.radius.lg) });
+            } else if (url.len > 0 and !anime_images.failed(url)) {
+                components.coverSkeleton(@src(), 0, theme.radius.lg);
+            } else {
+                media_card.placeholderTinted(icons.tvg.lucide.film, anime_images.tint(url), theme.radius.lg);
+            }
+        }
+        var info = dvui.box(@src(), .{ .dir = .vertical }, .{
+            .expand = .horizontal,
+            .gravity_y = 0.5,
+            .padding = .{ .x = theme.spacing.lg, .y = 0, .w = 0, .h = 0 },
+        });
+        defer info.deinit();
+        if (phone) @import("detail_phone.zig").title(title) else components.heroTitle(@src(), title, true);
+        var rating_buf: [16]u8 = undefined;
+        const rating = if (film.rating > 0) (std.fmt.bufPrint(&rating_buf, "{d:.1}/10", .{film.rating}) catch "") else "";
+        components.metaLine(@src(), &.{ if (phone) "" else "Film", film.year[0..film.year_len], rating });
+        if (!phone and width >= 500 and film.genre_text_len > 0) components.bodyText(@src(), film.genre_text[0..film.genre_text_len], theme.colors.text_tertiary);
+        if (film.overview_len > 0) {
+            const id = dvui.Id.extendId(info.data().id, @src(), @as(u32, @bitCast(film.id)));
+            var expanded = dvui.dataGet(null, id, "synopsis", bool) orelse false;
+            if (components.actionButton(@src(), if (expanded) "Hide synopsis" else "Synopsis", .secondary, 0)) {
+                expanded = !expanded;
+                dvui.dataSet(null, id, "synopsis", expanded);
+            }
+            if (expanded and !phone) components.bodyText(@src(), film.overview[0..film.overview_len], theme.colors.text_secondary);
+            synopsis = phone and expanded;
         }
     }
-    var info = dvui.box(@src(), .{ .dir = .vertical }, .{
-        .expand = .horizontal,
-        .gravity_y = 0.5,
-        .padding = .{ .x = theme.spacing.lg, .y = 0, .w = 0, .h = 0 },
-    });
-    defer info.deinit();
-    components.heroTitle(@src(), title, true);
-    var rating_buf: [16]u8 = undefined;
-    const rating = if (film.rating > 0) (std.fmt.bufPrint(&rating_buf, "{d:.1}/10", .{film.rating}) catch "") else "";
-    components.metaLine(@src(), &.{ "Film", film.year[0..film.year_len], rating });
-    if (width >= 500 and film.genre_text_len > 0) components.bodyText(@src(), film.genre_text[0..film.genre_text_len], theme.colors.text_tertiary);
-    if (film.overview_len > 0) {
-        const id = dvui.Id.extendId(info.data().id, @src(), @as(u32, @bitCast(film.id)));
-        var expanded = dvui.dataGet(null, id, "synopsis", bool) orelse false;
-        if (components.actionButton(@src(), if (expanded) "Hide synopsis" else "Synopsis", .secondary, 0)) {
-            expanded = !expanded;
-            dvui.dataSet(null, id, "synopsis", expanded);
-        }
-        if (expanded) components.bodyText(@src(), film.overview[0..film.overview_len], theme.colors.text_secondary);
+    if (synopsis) {
+        if (film.genre_text_len > 0) components.bodyText(@src(), film.genre_text[0..film.genre_text_len], theme.colors.text_tertiary);
+        components.bodyText(@src(), film.overview[0..film.overview_len], theme.colors.text_secondary);
     }
 }
 
@@ -80,13 +89,20 @@ fn filmYear(film: *const state.TmdbItem) u16 {
 
 pub fn sources(film: *const state.TmdbItem, count: usize, loading: bool, progress: @import("../services/resolver.zig").MovieProgress, filtered: bool, generation: u32) void {
     var buf: [96]u8 = undefined;
-    const heading = if (count > 0)
+    const phone = media_card.phone();
+    const heading = if (phone and count > 0)
+        std.fmt.bufPrint(&buf, "Sources · {d}", .{count}) catch "Sources"
+    else if (count > 0)
         std.fmt.bufPrint(&buf, "{d} matching source{s}", .{ count, if (count == 1) "" else "s" }) catch "Matching sources"
-    else "Sources";
+    else
+        "Sources";
     _ = dvui.label(@src(), "{s}", .{heading}, .{ .font = dvui.themeGet().font_heading, .color_text = .{ .color = theme.colors.text_primary }, .padding = .{ .y = theme.spacing.sm, .h = theme.spacing.sm } });
     if (loading) {
         var line: [96]u8 = undefined;
-        const status = std.fmt.bufPrint(&line, "Searching · {d} of {d} checks complete", .{ progress.checked, progress.total }) catch "Searching sources…";
+        const status = if (phone)
+            std.fmt.bufPrint(&line, "Searching · {d}/{d}", .{ progress.checked, progress.total }) catch "Searching…"
+        else
+            std.fmt.bufPrint(&line, "Searching · {d} of {d} checks complete", .{ progress.checked, progress.total }) catch "Searching sources…";
         const fraction = @as(f32, @floatFromInt(progress.checked)) / @as(f32, @floatFromInt(@max(1, progress.total)));
         components.ProgressBar(@src(), fraction, status, 0);
         return;
@@ -99,7 +115,7 @@ pub fn sources(film: *const state.TmdbItem, count: usize, loading: bool, progres
     components.bodyText(@src(), if (progress.cancelled) "Search stopped." else if (progress.partial) "No matches from the sources that replied." else "No matching sources found.", theme.colors.text_secondary);
     var actions = dvui.flexbox(@src(), .{ .justify_content = .start }, .{ .expand = .horizontal, .padding = .{ .y = theme.spacing.md } });
     defer actions.deinit();
-    if (components.actionButton(@src(), "Search again", .primary, 0)) search.submitMovie(film);
+    if (components.heroButton(@src(), icons.tvg.lucide.@"refresh-cw", "Search again", .primary, 0)) search.submitMovie(film);
     if (count > 0 or @import("../services/profiles.zig").runningIsKid()) return;
     if (wanted_generation != generation) {
         wanted_id = wanted.lookup(.movie, film.title[0..film.title_len], filmYear(film));

@@ -1049,7 +1049,7 @@ pub fn playSong(idx: usize) void {
     parse_mutex.unlock();
     playCopiedSong(song, source);
 }
-fn playCopiedSong(song: pure.MusicSong, source: u8) void {
+pub fn playCopiedSong(song: pure.MusicSong, source: u8) void {
 
     // Snapshot title/artist into locals BEFORE the mpv handoff so nothing handed
     // to the player aliases the live results[] row a re-search could rewrite.
@@ -1105,21 +1105,20 @@ fn playCopiedSong(song: pure.MusicSong, source: u8) void {
     // before: the art field held a TMDB path fragment and the renderer pasted
     // the TMDB image base in front of it, so an absolute cover URL was
     // unusable. loading_pure.posterUrl now takes either form.
-    {
-        var cov_buf: [1024]u8 = undefined;
-        const cover_url = coverUrlForSource(&song, source, &cov_buf);
-        state.stashPendingPlayFull(
-            name_buf[0..nlen],
-            cover_url,
-            "",
-            .album,
-            "",
-            0,
-            artist_buf[0..alen],
-        );
-    }
+    var cov_buf: [1024]u8 = undefined;
+    const cover_url = coverUrlForSource(&song, source, &cov_buf);
+    state.stashPendingPlayFull(
+        name_buf[0..nlen],
+        cover_url,
+        "",
+        .album,
+        "",
+        0,
+        artist_buf[0..alen],
+    );
 
-    @import("browser.zig").playDirect(.{ .url = url, .audio_only = true, .title = name_buf[0..nlen], .subtitle = artist_buf[0..alen] });
+    if (comptime @import("builtin").os.tag == .ios) @import("music_queue_ios.zig").capture(&song, source, url);
+    @import("browser.zig").playDirect(.{ .url = url, .audio_only = true, .art_url = cover_url, .title = name_buf[0..nlen], .subtitle = artist_buf[0..alen] });
     logs.pushLog("info", "music", "Streaming track", false);
 
     // Seed music discovery with what was actually played. Local-only and
@@ -1387,7 +1386,7 @@ pub fn lyricsHave() bool {
 
 pub const LyricsPanelPlacement = enum { side, bottom };
 
-pub fn renderLyricsPanel(placement: LyricsPanelPlacement) void {
+pub noinline fn renderLyricsPanel(placement: LyricsPanelPlacement) void {
     if (!lyricsHave()) return;
 
     var snap: [400]lyrics.LyricLine = undefined;
@@ -1551,6 +1550,80 @@ fn renderCover(i: usize, song: *const pure.MusicSong, source: u8) void {
     media_card.art(visible_texture, .{ .loading = cover_url.len > 0 and !slot.failed, .placeholder = icons.tvg.lucide.music });
 }
 
+// A compact track row leaves the artist a full line even when both
+// attribution and download actions are available. The virtual list uses
+// this exact pitch, including the vertical insets around the artwork.
+const TRACK_ART: f32 = 54;
+const TRACK_H: f32 = TRACK_ART + 12;
+
+fn renderPhoneTrack(i: usize, width: f32, song: *const pure.MusicSong, source: u8) void {
+    const cc = @import("../ui/color_compat.zig");
+    var name_buf: [160]u8 = undefined;
+    const title = safeUtf8Buf(song.title[0..@min(song.title_len, song.title.len)], &name_buf);
+    var artist_buf: [128]u8 = undefined;
+    const artist = safeUtf8Buf(song.artist[0..@min(song.artist_len, song.artist.len)], &artist_buf);
+
+    var row = dvui.box(@src(), .{ .dir = .horizontal }, .{
+        .id_extra = i,
+        .min_size_content = .{ .w = width, .h = TRACK_H },
+        .max_size_content = .{ .w = width, .h = TRACK_H },
+    });
+    defer row.deinit();
+    var play: dvui.ButtonWidget = undefined;
+    play.init(@src(), .{}, .{
+        .label = .{ .text = title },
+        .expand = .horizontal,
+        .padding = .{ .x = 8, .y = 6, .w = 8, .h = 6 },
+        .margin = dvui.Rect.all(0),
+        .border = dvui.Rect.all(0),
+        .color_fill = cc.wrap(theme.transparent),
+        .color_fill_hover = cc.wrap(theme.transparent),
+        .color_fill_press = cc.wrap(theme.colors.bg_pressed),
+        .corners = theme.dims.rad_md,
+    });
+    play.processEvents();
+    play.drawBackground();
+    {
+        var content = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
+        defer content.deinit();
+        var art = dvui.box(@src(), .{}, .{
+            .min_size_content = .{ .w = TRACK_ART, .h = TRACK_ART },
+            .max_size_content = .{ .w = TRACK_ART, .h = TRACK_ART },
+        });
+        if (art.data().visible()) renderCover(i, song, source);
+        art.deinit();
+        var text = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .gravity_y = 0.5, .margin = .{ .x = theme.spacing.md } });
+        defer text.deinit();
+        dvui.labelNoFmt(@src(), title, .{}, .{
+            .expand = .horizontal,
+            .font = theme.mediaTitleFont(title, dvui.themeGet().font_body.withSize(16).withWeight(.bold)),
+            .color_text = cc.wrap(theme.colors.text_primary),
+            .padding = dvui.Rect.all(0),
+        });
+        if (artist.len > 0 and !std.mem.eql(u8, artist, title)) dvui.labelNoFmt(@src(), artist, .{}, .{
+            .expand = .horizontal,
+            .font = dvui.themeGet().font_body.withSize(13),
+            .color_text = cc.wrap(theme.colors.text_secondary),
+            .padding = .{ .y = theme.spacing.xxs },
+        });
+    }
+    play.drawFocus();
+    const clicked = play.clicked();
+    play.deinit();
+    if (clicked) playCopiedSong(song.*, source);
+
+    if (song.attribution_len > 0 or song.download_allowed) {
+        var actions = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_y = 0.5 });
+        defer actions.deinit();
+        if (song.attribution_len > 0 and components.iconButtonTouch(@src(), icons.tvg.lucide.info, "Music credit", 44, 18)) {
+            var credit_buf: [768]u8 = undefined;
+            state.showToast(safeUtf8Buf(song.attribution[0..@min(song.attribution_len, song.attribution.len)], &credit_buf));
+        }
+        if (song.download_allowed and components.iconButtonTouch(@src(), icons.tvg.lucide.download, "Download", 44, 18))
+            downloadCopiedSong(song.*, source);
+    }
+}
+
 fn renderCard(i: usize, card_w: f32, song: *const pure.MusicSong, source: u8) void {
     var name_buf: [160]u8 = undefined;
     const title = safeUtf8Buf(song.title[0..@min(song.title_len, song.title.len)], &name_buf);
@@ -1591,24 +1664,27 @@ fn renderResults() void {
         return;
     }
 
-    var scroll = dvui.scrollArea(@src(), .{}, .{
+    const phone = media_card.phone();
+    var scroll = dvui.scrollArea(@src(), .{ .vertical_bar = if (phone) .auto_overlay else .auto }, .{
         .expand = .both,
-        .background = true,
+        .background = !phone,
         .color_fill = .{ .color = theme.colors.bg_surface },
     });
     defer scroll.deinit();
 
-    const rect_w = scroll.data().rect.w;
+    const rect_w = scroll.data().contentRect().w;
     const avail_w: f32 = @max(240, (if (rect_w > 1) rect_w else 900) - 8);
-    const cols: usize = @max(1, @as(usize, @intFromFloat(avail_w / CARD_TARGET_W)));
+    const cols: usize = if (phone) (if (avail_w >= 640) 2 else 1) else @max(1, @as(usize, @intFromFloat(avail_w / CARD_TARGET_W)));
     const cols_f: f32 = @floatFromInt(cols);
     const card_w: f32 = @max(100, (avail_w - cols_f * 2 * CARD_GAP) / cols_f);
     if (total == 0) {
-        components.coverSkeletonGrid(@src(), 48000, cols, card_w, card_w, media_card.footerHeight(CARD_FOOTER), 3);
+        if (phone) {
+            dvui.spinner(@src(), .{ .gravity_x = 0.5, .margin = dvui.Rect.all(theme.spacing.xl), .min_size_content = theme.iconSize(.lg), .color_text = .{ .color = theme.colors.accent } });
+        } else components.coverSkeletonGrid(@src(), 48000, cols, card_w, card_w, media_card.footerHeight(CARD_FOOTER), 3);
         return;
     }
 
-    const row_h = card_w + media_card.footerHeight(CARD_FOOTER) + 2 * CARD_GAP;
+    const row_h = if (phone) TRACK_H else card_w + media_card.footerHeight(CARD_FOOTER) + 2 * CARD_GAP;
     const total_rows = (total + cols - 1) / cols;
     const win = tmdb_pure.visibleRows(total_rows, row_h, scroll.si.viewport.y, scroll.si.viewport.h, 2);
 
@@ -1635,7 +1711,7 @@ fn renderResults() void {
             const song = state.app.music.results[idx];
             const source = rowSource(&song, state.app.music.source);
             parse_mutex.unlock();
-            renderCard(idx, card_w, &song, source);
+            if (phone) renderPhoneTrack(idx, @floor(avail_w / cols_f), &song, source) else renderCard(idx, card_w, &song, source);
         }
     }
 

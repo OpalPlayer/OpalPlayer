@@ -8,6 +8,7 @@ const state = @import("../core/state.zig");
 const browser = @import("../services/browser.zig");
 const privacy = @import("../services/browser_privacy.zig");
 var query: [2048]u8 = @splat(0);
+var show_measurements = false;
 pub var search_bounds_for_test: dvui.Rect.Physical = .{};
 pub var rendered_for_test = false;
 const integration = @import("../services/browser_integration.zig");
@@ -16,12 +17,13 @@ var recent_icons: [8]CachedIcon = @splat(.{});
 pub var recent_bounds_for_test: [8]dvui.Rect.Physical = @splat(.{});
 
 pub fn recents(rows: []const state.BrowserLink) void {
+    if (@import("media_card.zig").phone() and rows.len == 0) return;
     heading(@src(), "Recents", icons.history);
     if (rows.len == 0) {
         c.bodyText(@src(), if (state.app.incognito_mode) "Recents stay hidden in private browsing." else "Your recently visited pages will appear here.", theme.colors.text_tertiary);
         return;
     }
-    var scroll = dvui.scrollArea(@src(), .{ .horizontal = .auto, .vertical = .none }, .{ .expand = .horizontal, .min_size_content = .{ .h = 124 }, .max_size_content = .{ .w = std.math.floatMax(f32), .h = 124 } });
+    var scroll = dvui.scrollArea(@src(), .{ .horizontal = .auto, .vertical = .none }, .{ .expand = .horizontal, .background = false, .min_size_content = .{ .h = 124 }, .max_size_content = .{ .w = std.math.floatMax(f32), .h = 124 } });
     defer scroll.deinit();
     var rail = dvui.box(@src(), .{ .dir = .horizontal }, .{});
     defer rail.deinit();
@@ -107,22 +109,23 @@ fn links(title: []const u8, icon: []const u8, rows: []const state.BrowserLink, e
 }
 pub fn render() void {
     if (@import("builtin").is_test) rendered_for_test = true;
+    const phone = @import("media_card.zig").phone();
     const available = dvui.parentGet().data().contentRect().w;
-    var scroll = dvui.scrollArea(@src(), .{ .horizontal = .none }, .{ .expand = .both });
+    var scroll = dvui.scrollArea(@src(), .{ .horizontal = .none }, .{ .expand = .both, .background = !phone });
     defer scroll.deinit();
     var page = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .padding = dvui.Rect.all(if (available < 600) 14 else 28) });
     defer page.deinit();
     var top = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .margin = .{ .h = 16 } });
-    heading(@src(), if (state.app.incognito_mode) "Private browsing" else "Your next stop", if (state.app.incognito_mode) icons.@"eye-off" else icons.compass);
-    if (c.iconButton(@src(), icons.@"shield-check", "Privacy and extensions", false)) @import("browser_privacy.zig").openSection(1);
+    heading(@src(), if (state.app.incognito_mode) "Private browsing" else if (phone) "Web" else "Your next stop", if (state.app.incognito_mode) icons.@"eye-off" else icons.compass);
+    if (if (phone) c.iconButtonTouch(@src(), icons.@"shield-check", "Privacy and extensions", 44, 20) else c.iconButton(@src(), icons.@"shield-check", "Privacy and extensions", false)) @import("browser_privacy.zig").openSection(1);
     top.deinit();
     var search = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .background = true, .color_fill = .{ .color = theme.colors.bg_elevated }, .border = dvui.Rect.all(1), .color_border = .{ .color = theme.colors.border_subtle }, .corners = theme.dims.rad_sm, .padding = dvui.Rect.all(10), .margin = .{ .h = 18 } });
     glyph(@src(), icons.search);
-    var entry = dvui.textEntry(@src(), .{ .text = .{ .buffer = &query }, .placeholder = "Search the web or enter an address" }, .{ .expand = .horizontal, .color_fill = .{ .color = theme.colors.bg_elevated }, .color_text = .{ .color = theme.colors.text_primary }, .color_border = .{ .color = theme.colors.border_subtle }, .padding = dvui.Rect.all(4) });
+    var entry = dvui.textEntry(@src(), .{ .text = .{ .buffer = &query }, .placeholder = if (phone) "Search or enter URL" else "Search the web or enter an address" }, .{ .expand = .horizontal, .color_fill = .{ .color = theme.colors.bg_elevated }, .color_text = .{ .color = theme.colors.text_primary }, .color_border = .{ .color = theme.colors.border_subtle }, .padding = dvui.Rect.all(4) });
     const submit = entry.enter_pressed;
     if (@import("builtin").is_test) search_bounds_for_test = entry.data().borderRectScale().r;
     entry.deinit();
-    const go = c.iconButton(@src(), icons.@"arrow-right", "Go", false);
+    const go = if (phone) c.iconButtonTouch(@src(), icons.@"arrow-right", "Go", 44, 18) else c.iconButton(@src(), icons.@"arrow-right", "Go", false);
     search.deinit();
     if (submit or go) {
         var resolved: [2048]u8 = undefined;
@@ -133,22 +136,7 @@ pub fn render() void {
         }
     }
     recents(browser.recentsForStart());
-    const stats = privacy.stats();
-    const columns: usize = if (available >= 1000) 4 else if (available >= 520) 2 else 1;
-    const labels = [_][]const u8{ "Reported data", "Ads blocked", "Trackers blocked", "Tracking cookies removed" };
-    const values = [_]u64{ stats.bytes, stats.ads, stats.trackers, stats.cookies };
-    const glyphs = [_][]const u8{ icons.activity, icons.@"shield-check", icons.@"scan-eye", icons.cookie };
-    var index: usize = 0;
-    while (index < 4) {
-        var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = index, .expand = .horizontal });
-        for (0..@min(columns, 4 - index)) |n| metric(index + n, labels[index + n], values[index + n], glyphs[index + n], index + n == 0);
-        index += columns;
-        row.deinit();
-    }
-    var detail = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .margin = .{ .y = 6, .h = 10 } });
-    c.bodyText(@src(), "Observed this session. Some sites hide transfer sizes; extension blocks are not included.", theme.colors.text_tertiary);
-    if (c.iconButton(@src(), icons.@"rotate-ccw", "Reset session measurements", false)) privacy.resetStats();
-    detail.deinit();
+    if (!phone) measurements(available);
     var routes = dvui.box(@src(), .{ .dir = if (available < 640) .vertical else .horizontal }, .{ .expand = .horizontal, .background = true, .color_fill = .{ .color = theme.colors.bg_surface }, .corners = theme.dims.rad_sm, .padding = dvui.Rect.all(12) });
     glyph(@src(), icons.route);
     c.bodyText(@src(), switch (privacy.prefs.proxy_mode) {
@@ -168,4 +156,33 @@ pub fn render() void {
     var lists = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal });
     links("Bookmarks", icons.bookmark, browser.bookmarksForStart(), "Use the bookmark button on a page to save it here.", 72101);
     lists.deinit();
+    if (phone) {
+        if (dvui.button(@src(), if (show_measurements) "Hide session activity" else "Session activity", .{}, .{
+            .expand = .horizontal,
+            .min_size_content = .{ .h = 44 },
+            .corners = theme.dims.rad_md,
+            .color_fill = .{ .color = theme.colors.bg_surface },
+            .color_text = .{ .color = theme.colors.text_secondary },
+        })) show_measurements = !show_measurements;
+        if (show_measurements) measurements(available);
+    }
+}
+
+fn measurements(available: f32) void {
+    const stats = privacy.stats();
+    const columns: usize = if (available >= 1000) 4 else if (available >= 520) 2 else 1;
+    const labels = [_][]const u8{ "Reported data", "Ads blocked", "Trackers blocked", "Tracking cookies removed" };
+    const values = [_]u64{ stats.bytes, stats.ads, stats.trackers, stats.cookies };
+    const glyphs = [_][]const u8{ icons.activity, icons.@"shield-check", icons.@"scan-eye", icons.cookie };
+    var index: usize = 0;
+    while (index < 4) {
+        var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = index, .expand = .horizontal });
+        for (0..@min(columns, 4 - index)) |n| metric(index + n, labels[index + n], values[index + n], glyphs[index + n], index + n == 0);
+        index += columns;
+        row.deinit();
+    }
+    var detail = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .margin = .{ .y = 6, .h = 10 } });
+    c.bodyText(@src(), "Observed this session. Some sites hide transfer sizes; extension blocks are not included.", theme.colors.text_tertiary);
+    if (c.iconButton(@src(), icons.@"rotate-ccw", "Reset session measurements", false)) privacy.resetStats();
+    detail.deinit();
 }

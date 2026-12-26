@@ -731,7 +731,14 @@ fn playCopiedStation(s: pure.Station) void {
     }
     const sub = sub_buf[0..sw.end];
 
-    @import("browser.zig").loadContentDirectMeta(url_buf[0..ulen], fav_buf[0..flen], name_buf[0..nlen], sub);
+    @import("browser.zig").playDirect(.{
+        .url = url_buf[0..ulen],
+        .art_url = fav_buf[0..flen],
+        .title = name_buf[0..nlen],
+        .subtitle = sub,
+        .origin = .live,
+        .audio_only = true,
+    });
     logs.pushLog("info", "radio", "Streaming internet radio station", false);
 
     // RadioBrowser click-counting politeness — best-effort, ignore the result.
@@ -972,13 +979,23 @@ fn renderCard(i: usize, card_w: f32, s: *const pure.Station) void {
     // min == max height → every card (and thus every row) has a uniform pitch.
     var card = media_card.begin(@src(), .{ .id = i, .width = card_w, .aspect = .square, .footer = CARD_FOOTER });
     defer card.end();
-    renderLogo(i, s);
-    renderHealthDot(i, s);
+    if (!media_card.phone() or card.cover.stack.data().visible()) {
+        renderLogo(i, s);
+        renderHealthDot(i, s);
+    }
     const open_cover = card.endCover();
-    const open_title = media_card.title(name, CARD_FOOTER.title_lines);
+    const open_title = if (media_card.phone()) media_card.shelfTitle(name, CARD_FOOTER.title_lines) else media_card.title(name, CARD_FOOTER.title_lines);
     // Same click target as the old row's Play button.
     const clicked = open_cover or open_title;
     if (clicked) playCopiedStation(s.*);
+
+    // On small covers the country is often the only useful discriminator
+    // between two stations with the same name.
+    if (media_card.phone() and s.country_len > 0) {
+        var country_buf: [120]u8 = undefined;
+        media_card.meta(safeUtf8Buf(s.country[0..@min(s.country_len, s.country.len)], &country_buf), i, .secondary);
+        return;
+    }
 
     // Meta: codec · bitrate · country.
     var meta_buf: [120]u8 = undefined;
@@ -1026,21 +1043,22 @@ fn renderResults() void {
         return;
     }
 
-    var scroll = dvui.scrollArea(@src(), .{}, .{
+    const phone = media_card.phone();
+    var scroll = dvui.scrollArea(@src(), .{ .vertical_bar = if (phone) .auto_overlay else .auto }, .{
         .expand = .both,
-        .background = true,
+        .background = !phone,
         .color_fill = .{ .color = theme.colors.bg_surface },
     });
     defer scroll.deinit();
 
     // Responsive columns from the LIVE page width (one-frame lag; first paint
     // falls back to a sane default) — same shape as the TMDB gallery.
-    const rect_w = scroll.data().rect.w;
+    const rect_w = scroll.data().contentRect().w;
     const avail_w: f32 = @max(240, (if (rect_w > 1) rect_w else 900) - 8);
     // Phones: three station logos per row (browse_layout_pure), not one giant square.
     const grid = media_card.gridColumns(.square, avail_w, CARD_TARGET_W, 1, 12);
     const cols: usize = grid.count;
-    const card_w: f32 = @max(100, grid.card_w);
+    const card_w: f32 = if (phone) grid.card_w else @max(100, grid.card_w);
     if (count == 0) {
         components.coverSkeletonGrid(@src(), 48000, cols, card_w, card_w, media_card.footerHeight(CARD_FOOTER), 3);
         return;

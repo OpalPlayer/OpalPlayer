@@ -31,6 +31,44 @@ var reader: cal.Reader = .{};
 var selected_day: ?usize = null;
 var filter: Filter = .all;
 var expanded = false;
+pub var phone_open = false;
+pub var phone_bounds: dvui.Rect.Physical = .{};
+
+fn phoneDisclosure() void {
+    var row = dvui.box(@src(), .{ .dir = .horizontal }, .{
+        .expand = .horizontal,
+        .min_size_content = .{ .h = 44 },
+        .margin = .{ .x = 4, .w = 4, .y = 8 },
+        .padding = .{ .x = 12, .w = 12 },
+        .background = true,
+        .color_fill = wrap(if (phone_open) theme.colors.bg_selected else theme.colors.bg_surface),
+        .corners = theme.dims.rad_lg,
+        .label = .{ .text = "This week" },
+    });
+    defer row.deinit();
+    phone_bounds = row.data().borderRectScale().r;
+    if (dvui.clicked(row.data(), .{})) {
+        phone_open = !phone_open;
+        dvui.refresh(null, @src(), null);
+    }
+    dvui.icon(@src(), "Calendar", icons.tvg.lucide.@"calendar-days", .{}, .{
+        .color_text = wrap(theme.colors.accent),
+        .min_size_content = .{ .w = 18, .h = 18 },
+        .gravity_y = 0.5,
+    });
+    _ = dvui.label(@src(), "This week", .{}, .{
+        .expand = .horizontal,
+        .gravity_y = 0.5,
+        .margin = .{ .x = 8 },
+        .color_text = wrap(theme.colors.text_primary),
+        .font = fontSized(14, true),
+    });
+    dvui.icon(@src(), "Toggle calendar", if (phone_open) icons.tvg.lucide.@"chevron-up" else icons.tvg.lucide.@"chevron-down", .{}, .{
+        .color_text = wrap(theme.colors.text_secondary),
+        .min_size_content = .{ .w = 16, .h = 16 },
+        .gravity_y = 0.5,
+    });
+}
 
 fn keep(it: *const cal.Item, f: Filter) bool {
     return switch (f) {
@@ -72,9 +110,18 @@ pub const Overflow = struct {
 };
 
 pub fn renderPane(overflow: ?*Overflow) bool {
+    const phone = @import("media_card.zig").phone();
+    if (phone) {
+        phoneDisclosure();
+        if (!phone_open) return true;
+    }
     cal.tick();
     const snap = cal.snapshot(&reader);
     if (!snap.loaded) {
+        if (phone and !snap.failed) {
+            statusLine("Loading releases…", false);
+            return true;
+        }
         // Nothing yet: say why only on failure; a first load is quiet (the
         // rest of Home is already filling the screen).
         if (snap.failed and !snap.loading) {
@@ -120,23 +167,24 @@ pub fn renderPane(overflow: ?*Overflow) bool {
 }
 
 fn header(snap: cal.Snapshot, list: ?[]const cal.Item) *dvui.BoxWidget {
-    const hdr = dvui.box(@src(), .{ .dir = .horizontal }, .{
+    const phone = @import("media_card.zig").phone();
+    const hdr = dvui.box(@src(), .{ .dir = .horizontal, .equal_space = phone }, .{
         .id_extra = ID_BASE,
         .expand = .horizontal,
         .padding = .{ .x = theme.spacing.xs, .y = theme.spacing.md, .w = theme.spacing.xs, .h = theme.spacing.xs },
     });
-    dvui.icon(@src(), "This week", icons.tvg.lucide.@"calendar-days", .{}, .{
+    if (!phone) dvui.icon(@src(), "This week", icons.tvg.lucide.@"calendar-days", .{}, .{
         .color_text = wrap(theme.colors.text_tertiary),
         .min_size_content = theme.iconSize(.sm),
         .gravity_y = 0.5,
         .margin = .{ .w = theme.spacing.sm },
     });
-    _ = dvui.label(@src(), "This week", .{}, .{
+    if (!phone) _ = dvui.label(@src(), "This week", .{}, .{
         .color_text = wrap(theme.colors.text_primary),
         .font = dvui.themeGet().font_heading.withSize(theme.font_size.title).withWeight(.bold),
         .gravity_y = 0.5,
     });
-    if (snap.loading) {
+    if (snap.loading and !phone) {
         _ = dvui.label(@src(), "updating…", .{}, .{
             .color_text = wrap(theme.colors.text_tertiary),
             .font = fontSized(theme.font_size.small, false),
@@ -144,7 +192,7 @@ fn header(snap: cal.Snapshot, list: ?[]const cal.Item) *dvui.BoxWidget {
             .margin = .{ .x = theme.spacing.sm },
         });
     }
-    {
+    if (!phone) {
         var sp = dvui.box(@src(), .{}, .{ .expand = .horizontal });
         sp.deinit();
     }
@@ -166,7 +214,25 @@ fn header(snap: cal.Snapshot, list: ?[]const cal.Item) *dvui.BoxWidget {
         const f: Filter = @fromBackingInt(@intCast(i));
         if (f == .movies and !snap.movies) continue;
         if (f == .mine and !has_mine) continue;
-        if (pill(label, filter == f, ID_BASE + 10 + i)) {
+        const selected = filter == f;
+        const tapped = if (phone)
+            dvui.button(@src(), if (f == .mine) "Mine" else label, .{}, .{
+                .id_extra = ID_BASE + 10 + i,
+                .expand = .horizontal,
+                .min_size_content = .{ .h = 44 },
+                .border = dvui.Rect.all(0),
+                .padding = dvui.Rect.all(0),
+                .margin = dvui.Rect.all(0),
+                .corners = theme.dims.rad_md,
+                .color_fill = wrap(if (selected) theme.colors.bg_elevated else theme.transparent),
+                .color_fill_hover = wrap(if (selected) theme.colors.bg_elevated else theme.transparent),
+                .color_fill_press = wrap(theme.colors.bg_pressed),
+                .color_text = wrap(if (selected) theme.colors.text_primary else theme.colors.text_secondary),
+                .font = fontSized(13, selected),
+            })
+        else
+            pill(label, selected, ID_BASE + 10 + i);
+        if (tapped) {
             filter = f;
             expanded = false;
         }
@@ -215,6 +281,8 @@ fn dayChips(snap: cal.Snapshot, list: []const cal.Item, selected: usize) void {
     defer row.deinit();
     // Narrow windows: "Sat" / "5" instead of "Yesterday" / "Dec 5 · 1".
     const tight = row.data().contentRect().w < 700;
+    const ios_phone = @import("media_card.zig").phone();
+    const phone = row.data().contentRect().w < 460 or ios_phone;
     for (0..pure.DAYS) |i| {
         const day = snap.first_day + @as(i64, @intCast(i));
         const active = i == selected;
@@ -225,7 +293,7 @@ fn dayChips(snap: cal.Snapshot, list: []const cal.Item, selected: usize) void {
             .expand = .horizontal,
             .background = true,
             .corners = dvui.CornerRect.all(theme.radius.md),
-            .padding = .{ .x = theme.spacing.xs, .y = 3, .w = theme.spacing.xs, .h = 3 },
+            .padding = if (phone) .{ .y = 5, .h = 5 } else .{ .x = theme.spacing.xs, .y = 3, .w = theme.spacing.xs, .h = 3 },
             .margin = .{ .x = 2, .w = 2 },
         });
         defer chip.deinit();
@@ -233,19 +301,22 @@ fn dayChips(snap: cal.Snapshot, list: []const cal.Item, selected: usize) void {
             selected_day = if (i == @as(usize, @intCast(-pure.FIRST_OFFSET))) null else i;
             expanded = false;
         }
-        chip.data().options.color_fill = wrap(if (active) theme.colors.bg_selected else if (hovered) theme.colors.bg_hover else theme.colors.bg_elevated);
-        if (active) chip.data().options.border = dvui.Rect.all(1);
-        if (active) chip.data().options.color_border = wrap(theme.colors.accent_dim);
+        chip.data().options.color_fill = wrap(if (ios_phone)
+            (if (active) theme.colors.accent else theme.transparent)
+        else if (active) theme.colors.bg_selected else if (hovered) theme.colors.bg_hover else theme.colors.bg_elevated);
+        if (active and !ios_phone) chip.data().options.border = dvui.Rect.all(1);
+        if (active and !ios_phone) chip.data().options.color_border = wrap(theme.colors.accent_dim);
         chip.drawBackground();
 
         var top = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_x = 0.5 });
-        const top_label = if (tight) (if (day == snap.today) "Today" else pure.weekdayLabel(day)) else pure.relativeLabel(day, snap.today);
+        const top_label = if (phone) pure.weekdayLabel(day) else if (tight) (if (day == snap.today) "Today" else pure.weekdayLabel(day)) else pure.relativeLabel(day, snap.today);
         _ = dvui.label(@src(), "{s}", .{top_label}, .{
-            .color_text = wrap(if (active) theme.colors.accent else if (past) theme.colors.text_tertiary else theme.colors.text_secondary),
-            .font = fontSized(theme.font_size.body, true),
+            .color_text = wrap(if (active and ios_phone) theme.colors.text_on_accent else if (active) theme.colors.accent else if (past) theme.colors.text_tertiary else theme.colors.text_secondary),
+            .font = fontSized(if (phone) 12 else theme.font_size.body, true),
+            .padding = dvui.Rect.all(0),
             .gravity_y = 0.5,
         });
-        if (mine[i] > 0) {
+        if (mine[i] > 0 and !phone) {
             // Accent dot: one of your shows airs this day.
             var dot = dvui.box(@src(), .{}, .{
                 .min_size_content = .{ .w = 6, .h = 6 },
@@ -271,7 +342,8 @@ fn dayChips(snap: cal.Snapshot, list: []const cal.Item, selected: usize) void {
         else
             md;
         _ = dvui.label(@src(), "{s}", .{sub}, .{
-            .color_text = wrap(theme.colors.text_tertiary),
+            .padding = dvui.Rect.all(0),
+            .color_text = wrap(if (active and ios_phone) theme.colors.text_on_accent else if (phone and (mine[i] > 0 or day == snap.today)) theme.colors.accent else theme.colors.text_tertiary),
             .font = fontSized(theme.font_size.small, false),
             .gravity_x = 0.5,
         });
@@ -369,8 +441,8 @@ fn rowCell(it: *const cal.Item, snap: cal.Snapshot, id: usize) void {
         }
     }
 
+    const phone = @import("media_card.zig").phone();
     var text = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .gravity_y = 0.5 });
-    defer text.deinit();
     {
         var top = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
         defer top.deinit();
@@ -397,16 +469,30 @@ fn rowCell(it: *const cal.Item, snap: cal.Snapshot, id: usize) void {
     if (it.kind == .movie) {
         w.writeAll("Movie release") catch {};
     } else {
-        if (it.timed) w.writeAll(pure.clock(it.air_epoch, snap.tz_offset, &clock_buf)) catch {};
+        if (it.timed and !phone) w.writeAll(pure.clock(it.air_epoch, snap.tz_offset, &clock_buf)) catch {};
         const code = pure.episodeCode(it, &code_buf);
-        if (code.len > 0) w.print(" · {s}", .{code}) catch {};
-        if (it.network_len > 0) w.print(" · {s}", .{it.networkSlice()}) catch {};
+        if (code.len > 0) {
+            if (w.buffered().len > 0) w.writeAll(" · ") catch {};
+            w.writeAll(code) catch {};
+        }
+        if (it.network_len > 0) {
+            if (w.buffered().len > 0) w.writeAll(" · ") catch {};
+            w.writeAll(it.networkSlice()) catch {};
+        }
     }
     var m_buf: [160]u8 = undefined;
-    _ = dvui.label(@src(), "{s}", .{@import("../core/text.zig").safeUtf8Buf(w.buffered(), &m_buf)}, .{
+    if (w.buffered().len > 0) _ = dvui.label(@src(), "{s}", .{@import("../core/text.zig").safeUtf8Buf(w.buffered(), &m_buf)}, .{
         .color_text = wrap(theme.colors.text_tertiary),
         .font = fontSized(theme.font_size.small, false),
     });
+    text.deinit();
+    if (phone and it.timed and it.kind == .episode) {
+        dvui.labelNoFmt(@src(), pure.clock(it.air_epoch, snap.tz_offset, &clock_buf), .{}, .{
+            .gravity_y = 0.5,
+            .color_text = wrap(theme.colors.text_secondary),
+            .font = fontSized(13, false),
+        });
+    }
 }
 
 /// Episodes open the show's Seasons → Episodes page (by IMDb id, which the

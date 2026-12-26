@@ -41,11 +41,16 @@ pub const Toolbar = struct {
     }
 };
 
+fn phoneLayout() bool {
+    return @import("builtin").os.tag == .ios and @import("media_card.zig").phone();
+}
+
 pub fn begin(src: std.builtin.SourceLocation) Toolbar {
     if (@import("builtin").is_test) native_count = 0;
     const compact = dvui.parentGet().data().contentRect().w < 850;
-    const height = @import("browse_layout_pure.zig").toolbarHeight(dvui.themeGet().font_body.size);
-    const scroll = dvui.scrollArea(src, .{ .horizontal = .auto, .horizontal_bar = .auto_overlay, .vertical = .none }, .{
+    const phone = phoneLayout();
+    const height = @max(if (phone) @as(f32, 52) else 0, @import("browse_layout_pure.zig").toolbarHeight(dvui.themeGet().font_body.size));
+    const scroll = dvui.scrollArea(src, .{ .horizontal = .auto, .horizontal_bar = if (phone) .hide else .auto_overlay, .vertical = .none }, .{
         .expand = .horizontal,
         .min_size_content = .{ .w = 0, .h = height },
         .max_size_content = dvui.Options.MaxSize.height(height),
@@ -73,24 +78,28 @@ pub fn renderMenu(src: std.builtin.SourceLocation, config: Menu, compact: bool) 
 
 pub fn item(src: std.builtin.SourceLocation, in: Item) bool {
     if (!in.visible) return false;
+    const phone = phoneLayout();
     var config = in;
     // Icon-only toolbars are unreadable at a glance: the ACTIVE filter always
     // spells out its name next to its glyph so the current view is legible
     // without hovering. Inactive peers stay compact (tooltip carries the name).
-    if (config.active and config.enabled and config.icon != null and (config.presentation == .icon or config.presentation == .adaptive))
+    if ((config.active or phone) and config.enabled and config.icon != null and (config.presentation == .icon or config.presentation == .adaptive))
         config.presentation = .icon_label;
     var wd: dvui.WidgetData = undefined;
+    const base = if (phone) theme.colors.bg_surface else theme.transparent;
+    const selected = if (phone) theme.colors.bg_surface.lerp(theme.colors.accent, 0.21) else theme.colors.bg_elevated;
     const opts: dvui.Options = .{
         .id_extra = config.id,
         .data_out = &wd,
-        .color_fill = @import("color_compat.zig").wrap(if (config.active) theme.colors.bg_elevated else theme.transparent),
+        .color_fill = @import("color_compat.zig").wrap(if (config.active) selected else base),
         .color_fill_hover = @import("color_compat.zig").wrap(if (config.enabled) theme.colors.bg_hover else theme.transparent),
         .color_text = @import("color_compat.zig").wrap(if (!config.enabled) theme.colors.text_tertiary else if (config.active) theme.colors.accent else theme.colors.text_secondary),
-        .corners = theme.dims.rad_sm,
-        .padding = dvui.Rect.all(6),
-        .margin = .{ .x = 1, .w = 1 },
+        .corners = if (phone) dvui.CornerRect.all(16) else theme.dims.rad_sm,
+        .font = if (phone) dvui.themeGet().font_body.withSize(12).withWeight(if (config.active) .bold else .normal) else null,
+        .padding = if (phone) .{ .x = 12, .w = 12, .y = 10, .h = 10 } else dvui.Rect.all(6),
+        .margin = if (phone) .{ .w = 6 } else .{ .x = 1, .w = 1 },
         .gravity_y = 0.5,
-        .min_size_content = theme.iconSize(.sm),
+        .min_size_content = if (phone) .{ .w = 20, .h = 24 } else theme.iconSize(.sm),
     };
     // Disabled controls are deliberately not focusable or actionable.
     if (!config.enabled) {

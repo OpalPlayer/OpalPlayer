@@ -252,3 +252,48 @@ test "catalog songs retain provider identity for remote playback" {
     const row = parseSongValue(parsed.value).?;
     try std.testing.expectEqualStrings("YiVML4Zo", row.id[0..row.id_len]);
 }
+
+/// Ask the provider for the selected page only. Keep signed playback URLs
+/// out of search results, playback history and the disk cache.
+pub fn songRequest(page: []const u8, out: []u8) ?[]const u8 {
+    if (!isPlayableUrl(page)) return null;
+    const path = page[0 .. std.mem.indexOfAny(u8, page, "?#") orelse page.len];
+    const token = path[std.mem.lastIndexOfScalar(u8, path, '/') orelse return null ..][1..];
+    if (token.len == 0 or token.len > 128) return null;
+    var enc: [384]u8 = undefined;
+    return std.fmt.bufPrint(out, "{s}?__call=webapi.get&_format=json&_marker=0&ctx=web6dot0&type=song&token={s}", .{ API, enc[0..percentEncode(token, &enc)] }) catch null;
+}
+
+pub fn authForm(root: std.json.Value, out: []u8) ?[]const u8 {
+    const songs = music.valueField(root, "songs");
+    if (songs != .array or songs.array.items.len == 0) return null;
+    const song = songs.array.items[0];
+    var media = music.valueString(music.valueField(song, "encrypted_media_url"));
+    if (media.len == 0) media = music.valueString(music.valueField(music.valueField(song, "more_info"), "encrypted_media_url"));
+    if (media.len == 0 or media.len > 1024) return null;
+    var enc: [3072]u8 = undefined;
+    return std.fmt.bufPrint(out, "__call=song.generateAuthToken&_format=json&bitrate=128&url={s}", .{enc[0..percentEncode(media, &enc)]}) catch null;
+}
+
+pub fn audioUrl(root: std.json.Value) ?[]const u8 {
+    const url = music.valueString(music.valueField(root, "auth_url"));
+    if (!std.mem.startsWith(u8, url, "https://") or std.mem.indexOfAny(u8, url, " \r\n\t\x00") != null) return null;
+    const end = std.mem.indexOfScalarPos(u8, url, 8, '/') orelse return null;
+    const host = url[8..end];
+    if (std.mem.indexOfAny(u8, host, "@?#\\:") != null or !std.mem.endsWith(u8, host, ".saavncdn.com")) return null;
+    return url;
+}
+
+test "resolve song page using provider form and accept only CDN audio" {
+    var buf: [1024]u8 = undefined;
+    const req = songRequest("https://www.jiosaavn.com/song/test/abc,xyz?share=1", &buf).?;
+    try std.testing.expect(std.mem.endsWith(u8, req, "token=abc%2Cxyz"));
+    var page = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, "{\"songs\":[{\"encrypted_media_url\":\"x+y/=\"}]}", .{});
+    defer page.deinit();
+    try std.testing.expect(std.mem.endsWith(u8, authForm(page.value, &buf).?, "url=x%2By%2F%3D"));
+    for ([_][]const u8{ "https://aac.saavncdn.com/song", "https://evil.test/?x=.saavncdn.com/song", "https://www.jiosaavn.com/song/page" }, 0..) |url, i| {
+        var result = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, try std.fmt.bufPrint(&buf, "{{\"auth_url\":\"{s}\"}}", .{url}), .{});
+        defer result.deinit();
+        try std.testing.expect((audioUrl(result.value) != null) == (i == 0));
+    }
+}

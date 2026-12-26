@@ -172,17 +172,75 @@ class PlaybackSmokeTests(unittest.TestCase):
         self.assertEqual(calls[1], ['xcrun', 'devicectl', 'device', 'process', 'terminate', '--device', 'owned-phone', '--pid', '123', '--kill'])
         self.assertEqual(len(calls), 2)
 
-    def smoke(self, program, timeout=2):
+    def smoke(self, program, timeout=2, **options):
         with tempfile.TemporaryDirectory() as temp:
             stopped = Path(temp) / 'stopped'
             stop = [sys.executable, '-c', 'from pathlib import Path; Path(__import__("sys").argv[1]).touch()', str(stopped)]
             try:
-                ios.playback_smoke([sys.executable, '-u', '-c', program], stop, timeout)
+                ios.playback_smoke([sys.executable, '-u', '-c', program], stop, timeout, **options)
             finally:
                 self.assertTrue(stopped.exists(), 'The test app must be stopped on every exit path')
 
     def test_requires_shared_player_clock_and_frame_verdict(self):
         self.smoke('print("OPAL_IOS_SHARED_PLAYER_OK time=4.2 texture=1"); __import__("time").sleep(10)')
+
+    def test_phone_check_requires_navigation_track_toggles_and_hidden_playback(self):
+        steps = ('home week_open week_close tabs_hide tabs_reveal tab_library browse_hub browse_tile more_hub settings downloads queue search '
+                 'landscape tabs_landscape_hide tabs_edge browse_landscape player_file frame_toggle frame_restore options_landscape portrait '
+                 'audio_tracks subtitle_tracks subtitle_close power_start power_hidden power_return resume_home seek_start seek_forward seek_back seek_pause seek_paused seek_play')
+        report = '\n'.join('OPAL_UITEST ' + step + ' pass' for step in steps.split()) + '\nOPAL_UITEST_DONE failures=0'
+        with patch('builtins.print'):
+            self.smoke(f'print({report!r})', phone_check=True)
+            for missing in ('week_close', 'tabs_hide', 'tabs_edge', 'browse_tile', 'browse_landscape', 'settings', 'frame_restore', 'options_landscape', 'portrait', 'subtitle_close', 'power_hidden', 'seek_back', 'seek_paused', 'seek_play'):
+                incomplete = report.replace(missing, 'skipped')
+                with self.assertRaisesRegex(RuntimeError, 'Phone layout'):
+                    self.smoke(f'print({incomplete!r})', phone_check=True)
+
+    def test_live_checks_require_playback_and_matching_provider(self):
+        with patch('builtins.print'):
+            for source, steps in ios.LIVE_STEPS.items():
+                report = '\n'.join(f'OPAL_UITEST {step} pass' for step in steps.split()) + '\nOPAL_UITEST_DONE failures=0'
+                self.smoke(f'print({report!r})', live_check=source)
+                incomplete = report.replace(steps.split()[-1] + ' pass', 'catalog pass')
+                with self.assertRaisesRegex(RuntimeError, 'Phone layout'):
+                    self.smoke(f'print({incomplete!r})', live_check=source)
+
+    def test_content_walk_checks_all_catalog_routes(self):
+        steps = ('home tab_library browse_hub browse_tile search movies tv_catalog tv_detail tv_reopen tv_wide portrait '
+                 'YouTube Anime Drama Iptv Music Radio Podcasts Comics Novels RSS Web history downloads queue')
+        report = '\n'.join('OPAL_UITEST ' + step + ' pass' for step in steps.split()) + '\nOPAL_UITEST_DONE failures=0'
+        with patch('builtins.print'):
+            self.smoke(f'print({report!r})', content_check=True)
+            partial = report.replace('tv_detail pass', 'tv_detail fail')
+            with self.assertRaises(RuntimeError):
+                self.smoke(f'print({partial!r})', content_check=True)
+
+    def test_music_check_requires_both_providers_to_play(self):
+        steps = ('music_search', 'music_play', 'music_art', 'music_pause', 'music_seek',
+                        'music_resume', 'music_lyrics', 'music_wide', 'music_portrait', 'music_next',
+                        'music_previous', 'music_advance', 'music_shuffle', 'music_repeat',
+                        'youtube_music_search', 'youtube_music_play')
+        report = '\n'.join('OPAL_UITEST ' + step + ' pass' for step in steps) + '\nOPAL_UITEST_DONE failures=0'
+        with patch('builtins.print'):
+            self.smoke(f'print({report!r})', music_check=True)
+            for missing in steps:
+                incomplete = report.replace(' ' + missing, ' skipped')
+                with self.assertRaises(RuntimeError):
+                    self.smoke(f'print({incomplete!r})', music_check=True)
+
+    def test_layout_error_on_home_fails_even_if_video_plays(self):
+        with self.assertRaisesRegex(RuntimeError, 'DVUI layout error'):
+            self.smoke('print("layout.zig:24 rectFor() got child c8bb3898d8b6445e after expanded child"); print("OPAL_IOS_SHARED_PLAYER_OK time=4.2 texture=1")')
+
+    def test_subtitle_render_failure_fails_even_if_video_plays(self):
+        with self.assertRaisesRegex(RuntimeError, 'subtitle'):
+            self.smoke('print("[warn] osd: Failed rendering OSD."); print("OPAL_IOS_SHARED_PLAYER_OK time=4.2 texture=1")')
+
+    def test_smoke_reports_power_without_unrelated_console_output(self):
+        with patch('builtins.print') as output:
+            self.smoke('print("other output"); print("app: OPAL_POWER thermal=fair low_power=true"); print("OPAL_IOS_SHARED_PLAYER_OK time=4.2 texture=1")')
+        output.assert_any_call('OPAL_POWER thermal=fair low_power=true', flush=True)
+        self.assertEqual(output.call_count, 2)
 
     def test_frozen_app_is_stopped_and_fails_instead_of_heating_indefinitely(self):
         with self.assertRaisesRegex(RuntimeError, 'timed out'):

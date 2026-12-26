@@ -7,6 +7,7 @@
 //! (due/missed, length, argv, file name, list format) are recorder_pure.
 
 const std = @import("std");
+const ios = @import("builtin").os.tag == .ios;
 const pure = @import("recorder_pure.zig");
 const state = @import("../core/state.zig");
 const io = @import("../core/io_global.zig");
@@ -160,7 +161,9 @@ pub fn snapshot(out: []Job) usize {
         out[n] = s.job;
         n += 1;
     }
-    std.mem.sort(Job, out[0..n], {}, struct {
+    // At most 32 jobs. Keep equal start times stable without reserving
+    // block sort's 512 full jobs on the Live TV render stack.
+    std.sort.insertion(Job, out[0..n], {}, struct {
         fn lt(_: void, a: Job, b: Job) bool {
             return a.start_s > b.start_s; // newest first
         }
@@ -202,6 +205,19 @@ pub fn tick() void {
         }
     }
     if (changed) saveLocked();
+    if (comptime ios) {
+        // Idle DVUI has no polling loop. Wake only for the next scheduled
+        // window, bounded by the maximum signed microsecond timer.
+        var next: ?i64 = null;
+        for (&slots) |*slot| {
+            if (!slot.used or slot.job.status != .scheduled) continue;
+            next = @min(next orelse slot.job.start_s, slot.job.start_s);
+        }
+        if (next) |start| {
+            const dvui = @import("dvui");
+            dvui.timer(dvui.Id.extendId(null, @src(), 0), @intCast(std.math.clamp(start - now, 1, 2000) * 1_000_000));
+        }
+    }
 }
 
 fn ffmpegPath() []const u8 {
@@ -211,6 +227,7 @@ fn ffmpegPath() []const u8 {
 /// Whether ffmpeg can be found (a known install path, else a PATH entry).
 /// Without it a recording fails at its start time, so the UI warns up front.
 pub fn ffmpegAvailable() bool {
+    if (comptime ios) return true;
     // The shared resolver searches PATH with the platform's own separator and
     // executable extension; the old ':' split never matched on Windows.
     return @import("../core/tools.zig").available(.ffmpeg);
@@ -253,6 +270,16 @@ fn worker(slot: usize, id: u32) void {
         return;
     };
     finishJob(slot, id, .recording, out); // show the path while recording
+
+    if (comptime ios) {
+        const rc = recordIOS(slot, &job, out, seconds);
+        const bytes: u64 = if (rc < 0) 0 else if (io.cwdStatFile(out)) |st| st.size else |_| 0;
+        const status = pure.outcome(slots[slot].cancel.load(.acquire), rc == 1, rc == 2, bytes);
+        finishJob(slot, id, status, if (bytes > 0) out else "");
+        if (status == .failed) logs.pushLog("error", "recorder", "Could not record the live stream", true);
+        state.wakeUi();
+        return;
+    }
 
     var secs_buf: [16]u8 = undefined;
     var header_buf: [300]u8 = undefined;
@@ -299,4 +326,23 @@ pub fn deinit() void {
     }
     mutex.unlock();
     for (threads) |t| if (t) |th| th.join();
+}
+
+extern fn opal_ios_record(slot: usize, url: [*:0]const u8, agent: [*:0]const u8, referrer: [*:0]const u8, path: [*:0]const u8, seconds: c_uint) c_int;
+
+pub fn cancelled(slot: usize) bool {
+    return slot >= slots.len or slots[slot].cancel.load(.acquire);
+}
+
+fn recordIOS(slot: usize, job: *const Job, path: []const u8, seconds: u32) c_int {
+    const fmt = @import("opal-fmt");
+    var url: [513]u8 = undefined;
+    var agent: [257]u8 = undefined;
+    var ref: [257]u8 = undefined;
+    var out: [513]u8 = undefined;
+    const source = fmt.bufPrintZ(&url, "{s}", .{job.urlSlice()}) catch return -1;
+    const ua = fmt.bufPrintZ(&agent, "{s}", .{job.userAgentSlice()}) catch return -1;
+    const referer = fmt.bufPrintZ(&ref, "{s}", .{job.referrerSlice()}) catch return -1;
+    const dest = fmt.bufPrintZ(&out, "{s}", .{path}) catch return -1;
+    return opal_ios_record(slot, source.ptr, ua.ptr, referer.ptr, dest.ptr, seconds);
 }

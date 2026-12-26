@@ -70,7 +70,7 @@ fn posterFor(r: *const tp.Row) *state.TmdbItem {
     // Wyhash of kind+id gives a stable non-zero key across kinds, so an anime and
     // a TV show that happen to share a numeric id can't collide on one slot.
     const key: i32 = @bitCast(@as(u32, @truncate(std.hash.Wyhash.hash(0x7147, r.idSlice()) ^
-        @as(u64, @intFromEnum(r.kind)) *% 0x9E3779B1)) | 1);
+        @as(u64, @backingInt(r.kind)) *% 0x9E3779B1)) | 1);
 
     for (&poster_items) |*it| {
         if (it.id == key) return it;
@@ -235,7 +235,8 @@ fn syncKeyless(sh: *const db.TvShowRow, imdb: []const u8, now_s: i64, card: *?@i
     // Keep the stored artwork when there is one; otherwise adopt Cinemeta's.
     const art = if (sh.poster_path_len > 0) sh.poster_path[0..sh.poster_path_len] else facts.posterSlice();
 
-    db.tvUpsertShow(
+    if (!db.tvUpsertShow(
+        .background,
         sh.tmdb_id,
         sh.name[0..sh.name_len],
         art,
@@ -244,7 +245,7 @@ fn syncKeyless(sh: *const db.TvShowRow, imdb: []const u8, now_s: i64, card: *?@i
         facts.next,
         facts.next_air_epoch,
         facts.nextName(),
-    );
+    )) return false;
     if (facts.season_count > 0) db.tvUpsertSeasons(sh.tmdb_id, facts.seasonSlice());
 
     const watched = db.tvWatchedList(alloc, sh.tmdb_id) catch return true;
@@ -400,7 +401,8 @@ fn syncShow(ctx: *SyncCtx, job: SyncJob) void {
 
     const status: []const u8 = if (tp.parseEnded(doc)) "Ended" else "Returning Series";
 
-    db.tvUpsertShow(
+    if (!db.tvUpsertShow(
+        .background,
         sh.tmdb_id,
         sh.name[0..sh.name_len],
         sh.poster_path[0..sh.poster_path_len],
@@ -409,7 +411,7 @@ fn syncShow(ctx: *SyncCtx, job: SyncJob) void {
         next_ep,
         next_air,
         next_name,
-    );
+    )) return;
 
     const seasons = alloc.alloc(tp.Season, std.mem.count(u8, doc, "\"season_number\"")) catch return;
     defer alloc.free(seasons);
@@ -913,8 +915,8 @@ const POSTER_H: f32 = CARD_W * 1.5;
 
 pub fn renderContent() void {
     if (state.app.config_loaded.load(.acquire)) {
-        filter = @enumFromInt(state.app.watching_filter);
-        kind_filter = @enumFromInt(state.app.watching_kind_filter);
+        filter = @fromBackingInt(@intCast(state.app.watching_filter));
+        kind_filter = @fromBackingInt(@intCast(state.app.watching_kind_filter));
     }
     syncOnce();
     // Hold the snapshot lock for the whole frame's read. buildSnapshot alone
@@ -956,21 +958,59 @@ pub fn renderContent() void {
     @import("../ui/local_library_ui.zig").render();
 }
 
+fn phoneView() bool {
+    return @import("builtin").os.tag == .ios and @import("../ui/media_card.zig").phone();
+}
+
+fn phoneFilter(src: std.builtin.SourceLocation, items: []const page_controls.Item, selected: usize) ?usize {
+    var trigger = dvui.menu(src, .horizontal, .{ .gravity_y = 0.5 });
+    defer trigger.deinit();
+    var label: [64]u8 = undefined;
+    const caption = std.fmt.bufPrint(&label, "{s}  ▾", .{items[selected].label}) catch items[selected].label;
+    if (dvui.menuItemLabel(@src(), caption, .{ .submenu = true }, .{
+        .color_text = .{ .color = if (selected == 0) theme.colors.text_primary else theme.colors.accent },
+        .font = dvui.themeGet().font_body.withSize(13).withWeight(.bold),
+        .background = true,
+        .color_fill = .{ .color = theme.colors.bg_surface },
+        .corners = dvui.CornerRect.all(14),
+        .padding = dvui.Rect.all(10),
+        .min_size_content = .{ .h = 24 },
+    })) |anchor| {
+        var popup = dvui.floatingMenu(@src(), .{ .from = anchor }, .{});
+        defer popup.deinit();
+        var choices = dvui.menu(@src(), .vertical, .{ .background = true, .color_fill = .{ .color = theme.colors.bg_elevated }, .padding = dvui.Rect.all(4) });
+        defer choices.deinit();
+        for (items) |item| {
+            if (dvui.menuItemLabel(@src(), item.label, .{}, .{
+                .id_extra = item.id,
+                .expand = .horizontal,
+                .padding = dvui.Rect.all(10),
+                .min_size_content = .{ .w = 118, .h = 24 },
+                .color_text = .{ .color = if (item.id == selected) theme.colors.accent else theme.colors.text_primary },
+            })) |_| {
+                popup.close();
+                return item.id;
+            }
+        }
+    }
+    return null;
+}
+
+fn setFilters(kind: tp.KindFilter, progress: tp.Filter) void {
+    kind_filter = kind;
+    filter = progress;
+    state.app.watching_kind_filter = @backingInt(kind);
+    state.app.watching_filter = @backingInt(progress);
+    state.markConfigDirty();
+}
+
 fn renderControlBar() void {
-    var bar = page_controls.begin(@src());
-    defer bar.deinit();
     const kinds = [_]page_controls.Item{
         .{ .id = 0, .label = "All types", .icon = icons.tvg.lucide.@"layout-grid" },
         .{ .id = 1, .label = "TV", .icon = icons.tvg.lucide.tv },
         .{ .id = 2, .label = "Anime", .icon = icons.tvg.lucide.sparkles },
         .{ .id = 3, .label = "Movies", .icon = icons.tvg.lucide.film },
     };
-    if (bar.menu(@src(), .{ .items = &kinds, .selected = @intFromEnum(kind_filter) })) |id| {
-        kind_filter = @enumFromInt(id);
-        state.app.watching_kind_filter = @intCast(id);
-        state.markConfigDirty();
-    }
-    page_controls.divider(@src(), 50);
     const progress = [_]page_controls.Item{
         .{ .id = 0, .label = "All progress", .icon = icons.tvg.lucide.list },
         .{ .id = 1, .label = "In progress", .icon = icons.tvg.lucide.play },
@@ -979,11 +1019,22 @@ fn renderControlBar() void {
         .{ .id = 4, .label = "Done", .icon = icons.tvg.lucide.@"circle-check" },
         .{ .id = 5, .label = "Dropped", .icon = icons.tvg.lucide.x },
     };
-    if (bar.menu(@src(), .{ .items = &progress, .selected = @intFromEnum(filter) })) |id| {
-        filter = @enumFromInt(id);
-        state.app.watching_filter = @intCast(id);
-        state.markConfigDirty();
+    if (phoneView()) {
+        var controls = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .padding = .{ .x = 8, .w = 8, .y = 4, .h = 4 } });
+        defer controls.deinit();
+        if (phoneFilter(@src(), &kinds, @backingInt(kind_filter))) |id| setFilters(@fromBackingInt(@intCast(id)), filter);
+        if (phoneFilter(@src(), &progress, @backingInt(filter))) |id| setFilters(kind_filter, @fromBackingInt(@intCast(id)));
+        @import("../ui/media_card.zig").spacer();
+        if (isSyncing()) {
+            dvui.spinner(@src(), .{ .min_size_content = theme.iconSize(.sm), .color_text = .{ .color = theme.colors.accent }, .gravity_y = 0.5 });
+        } else if (components.iconButtonTouch(@src(), icons.tvg.lucide.@"refresh-cw", "Refresh library", 44, 18)) resync();
+        return;
     }
+    var bar = page_controls.begin(@src());
+    defer bar.deinit();
+    if (bar.menu(@src(), .{ .items = &kinds, .selected = @backingInt(kind_filter) })) |id| setFilters(@fromBackingInt(@intCast(id)), filter);
+    page_controls.divider(@src(), 50);
+    if (bar.menu(@src(), .{ .items = &progress, .selected = @backingInt(filter) })) |id| setFilters(kind_filter, @fromBackingInt(@intCast(id)));
     page_controls.divider(@src(), 51);
     if (isSyncing()) {
         dvui.spinner(@src(), .{ .min_size_content = theme.iconSize(.sm), .color_text = .{ .color = theme.colors.accent }, .gravity_y = 0.5 });
@@ -1006,7 +1057,7 @@ fn renderEmpty() void {
         .color_text = .{ .color = theme.colors.text_primary },
         .font = dvui.themeGet().font_heading,
     });
-    _ = dvui.label(@src(), "Save a show or movie and your next episode and progress will appear here.", .{}, .{
+    if (!phoneView()) _ = dvui.label(@src(), "Save a show or movie and your next episode and progress will appear here.", .{}, .{
         .id_extra = 62001,
         .color_text = .{ .color = theme.colors.text_tertiary },
         .padding = .{ .x = 0, .y = theme.spacing.xs, .w = 0, .h = theme.spacing.md },
@@ -1084,6 +1135,7 @@ fn renderSectionHeading(title: []const u8, count: usize, suffix: []const u8) voi
         .font = dvui.themeGet().font_body.withSize(theme.font_size.title),
         .gravity_y = 0.5,
     });
+    if (phoneView()) return;
     _ = dvui.label(@src(), "{d} {s}", .{ count, suffix }, .{
         .id_extra = heading_id,
         .color_text = .{ .color = theme.colors.text_tertiary },
@@ -1095,10 +1147,12 @@ fn renderSectionHeading(title: []const u8, count: usize, suffix: []const u8) voi
 
 fn renderUpNextRail() void {
     const media_card = @import("../ui/media_card.zig");
+    const phone = phoneView();
+    const width = std.math.clamp(dvui.parentGet().data().contentRect().w * 0.37, 116, 148);
     var rail = dvui.scrollArea(@src(), .{ .horizontal = .auto, .vertical = .none, .horizontal_bar = .hide }, .{
         .expand = .horizontal,
         .background = false,
-        .min_size_content = .{ .w = 10, .h = media_card.cardHeight(true, true) + 12 },
+        .min_size_content = .{ .w = 10, .h = if (phone) media_card.rowPitch(width, .poster, phone_footer) else media_card.cardHeight(true, true) + 12 },
         .max_size_content = .{ .w = std.math.floatMax(f32), .h = std.math.floatMax(f32) },
         .padding = .{ .x = theme.spacing.md, .y = 0, .w = theme.spacing.md, .h = 0 },
         .gravity_y = 0,
@@ -1109,7 +1163,7 @@ fn renderUpNextRail() void {
     defer row.deinit();
     for (order[0..row_count]) |idx| {
         if (!tp.visible(&rows[idx], filter, kind_filter) or !inBucket(&rows[idx], .up_next)) continue;
-        renderCard(idx, idx);
+        if (phone) renderPhoneCard(idx, width) else renderCard(idx, idx);
     }
 }
 
@@ -1228,7 +1282,7 @@ fn renderFilteredEmpty() void {
     });
     defer box.deinit();
 
-    _ = dvui.label(@src(), "No titles match these filters", .{}, .{
+    dvui.labelNoFmt(@src(), if (phoneView()) "No matches" else "No titles match these filters", .{}, .{
         .color_text = .{ .color = theme.colors.text_primary },
         .font = dvui.themeGet().font_heading,
     });
@@ -1241,15 +1295,18 @@ fn renderFilteredEmpty() void {
         .padding = .{ .x = theme.spacing.md, .y = theme.spacing.xs, .w = theme.spacing.md, .h = theme.spacing.xs },
         .margin = .{ .x = 0, .y = theme.spacing.sm, .w = 0, .h = 0 },
     })) {
-        filter = .all;
-        kind_filter = .all;
+        setFilters(.all, .all);
     }
 }
 
 fn renderGrid(bucket: LibraryBucket) void {
     const avail_w = dvui.parentGet().data().contentRect().w;
+    const cards = @import("../ui/media_card.zig");
+    const phone = phoneView();
+    const inner = @max(1, avail_w - 2 * theme.spacing.sm);
+    const layout = cards.gridColumns(.poster, inner, 140, 1, 8);
     const per_card = CARD_W + 12;
-    const cols: usize = @max(1, @as(usize, @intFromFloat(@max(1, avail_w / per_card))));
+    const cols: usize = if (phone) layout.count else @max(1, @as(usize, @intFromFloat(@max(1, avail_w / per_card))));
 
     var grid = dvui.box(@src(), .{ .dir = .vertical }, .{
         .expand = .horizontal,
@@ -1281,10 +1338,59 @@ fn renderGrid(bucket: LibraryBucket) void {
         while (col < cols and i < vn) : (col += 1) {
             // Row identity is unique across the Up-next rail and this grid;
             // a per-section ordinal can collide with a card rendered above.
-            renderCard(visible[i], visible[i]);
+            if (phone) renderPhoneCard(visible[i], layout.card_w) else renderCard(visible[i], visible[i]);
             i += 1;
         }
     }
+}
+
+const phone_footer = @import("../ui/media_card.zig").Footer{ .title_lines = 2, .meta_lines = 1, .action_row = true };
+
+fn renderPhoneCard(idx: usize, width: f32) void {
+    const r = &rows[idx];
+    const cards = @import("../ui/media_card.zig");
+    var card = cards.begin(@src(), .{ .id = 64000 + idx, .width = width, .footer = phone_footer });
+    defer card.end();
+    // Loading a large saved collection should only start requests for visible art.
+    if (card.cover.stack.data().visible()) {
+        const it = posterFor(r);
+        const url = r.posterUrlSlice();
+        _ = poster.uploadIfReady(&it.poster_pixels, it.poster_w, it.poster_h, &it.poster_tex);
+        if (it.poster_tex == null and it.poster_pixels == null and !it.poster_fetching and url.len > 0) {
+            if (it.poster_attempted) {
+                it.poster_failed = true;
+            } else if (!it.poster_failed) {
+                poster.fetchAsync(url, &it.poster_pixels, &it.poster_w, &it.poster_h, &it.poster_fetching);
+                it.poster_attempted = it.poster_fetching;
+            }
+        }
+        cards.art(it.poster_tex, .{ .loading = it.poster_fetching, .placeholder = if (r.kind == .movie) icons.tvg.lucide.film else icons.tvg.lucide.tv });
+        if (r.prog.total > 0) cards.progress(width, r.prog.fraction());
+    }
+    const tapped = card.endCover();
+    const title_tapped = cards.title(r.nameSlice(), 2);
+    var buf: [64]u8 = undefined;
+    cards.meta(tp.statusLabel(r, &buf), idx, if (tp.isUpNext(r)) .accent else .secondary);
+    var actions = cards.actionRow();
+    defer actions.deinit();
+    const action = playLabel(r);
+    const play = cards.iconAction(@src(), if (action != null) icons.tvg.lucide.play else icons.tvg.lucide.info, action orelse "Details", idx, true);
+    cards.spacer();
+    // Removal is a secondary action. Keep it out of the primary play target.
+    const more = cards.moreMenu(idx);
+    defer more.deinit();
+    if (more.anchor) |anchor| {
+        var popup = dvui.floatingMenu(@src(), .{ .from = anchor }, .{});
+        defer popup.deinit();
+        var choices = dvui.menu(@src(), .vertical, .{ .background = true, .color_fill = .{ .color = theme.colors.bg_surface }, .padding = dvui.Rect.all(4) });
+        defer choices.deinit();
+        if (dvui.menuItemLabel(@src(), "Remove from Watching", .{}, .{ .padding = dvui.Rect.all(12) })) |_| {
+            popup.close();
+            removeRow(r);
+            return;
+        }
+    }
+    if (play and action != null) playRow(r) else if (play or tapped or title_tapped) openRow(r);
 }
 
 fn renderCard(idx: usize, slot: usize) void {

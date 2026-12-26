@@ -439,6 +439,11 @@ pub fn renderWebUiTab() void {
     const access = @import("../../services/access_pure.zig");
     const auth_store = @import("../../services/auth_store.zig");
 
+    const ios = @import("builtin").os.tag == .ios;
+    if (ios) {
+        renderDeviceSyncSection();
+        components.bodyText(@src(), "Web UI runs while Opal is open. Choose LAN access only on a trusted network.", theme.colors.text_secondary);
+    }
     // ── Server ──
     settingRow("Web UI Server", 90, @src());
     {
@@ -687,7 +692,7 @@ pub fn renderWebUiTab() void {
             }
         }
     }
-    renderDeviceSyncSection();
+    if (!ios) renderDeviceSyncSection();
 }
 
 /// Settings > Web UI > Device sync: pair with up to MAX_PEERS other Opals over
@@ -700,10 +705,7 @@ fn renderDeviceSyncSection() void {
     const ls = &state.app.lsync;
 
     settingRow("Device Sync", 96, @src());
-    _ = dvui.label(@src(), "Keep progress, favorites and ratings in step with your other Opals. Use each one's Web UI address and API token.", .{}, .{
-        .id_extra = 9400,
-        .color_text = @import("../color_compat.zig").wrap(theme.colors.text_tertiary),
-    });
+    components.bodyText(@src(), "Keep progress, favorites and ratings in step with your other Opals. Use each one's Web UI address and API token.", theme.colors.text_tertiary);
 
     {
         const auto_before = ls.auto;
@@ -739,7 +741,7 @@ fn renderDeviceSyncSection() void {
         if (std.hash.Wyhash.hash(0, &p.url) ^ std.hash.Wyhash.hash(1, &p.token) != before) state.markConfigDirty();
 
         {
-            var row = dvui.box(@src(), .{ .dir = .horizontal }, .{
+            var row = dvui.flexbox(@src(), .{ .justify_content = .start }, .{
                 .id_extra = base,
                 .expand = .horizontal,
                 .margin = .{ .x = 0, .y = theme.spacing.sm, .w = 0, .h = theme.spacing.xs },

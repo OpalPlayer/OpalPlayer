@@ -10,27 +10,17 @@ const ttsSpeedSegment = settings.ttsSpeedSegment;
 const ttsVoiceSegment = settings.ttsVoiceSegment;
 
 pub fn renderLangLearnTab() void {
+    const ios = @import("builtin").os.tag == .ios;
     @import("../locale_picker.zig").render();
     // Language Learning Mode toggle — flips a bool then runs onToggle.
     {
         const before = state.app.lang_learn_enabled;
-        components.toggleRow(@src(), "Language Learning Mode", "ASR + dubbing + translation while watching", &state.app.lang_learn_enabled);
+        components.toggleRow(@src(), "Language Learning Mode", if (ios) "Tap subtitle words to hear them or save a flashcard" else "ASR + dubbing + translation while watching", &state.app.lang_learn_enabled);
         if (state.app.lang_learn_enabled != before) {
             const lang_learn = @import("../../services/lang_learn.zig");
             lang_learn.onToggle(state.app.lang_learn_enabled);
             state.markConfigDirty();
         }
-    }
-
-    // Translation Target Language — segment.
-    settingRow("Translate To", 64, @src());
-    langSegment(&state.app.translate_lang_buf, &state.app.translate_lang_len, 200);
-
-    // Translation toggle — pure bool flip.
-    {
-        const before = state.app.translate_enabled;
-        components.toggleRow(@src(), "Translation", "Enable subtitle translation", &state.app.translate_enabled);
-        if (state.app.translate_enabled != before) state.markConfigDirty();
     }
 
     // Subtitle Track Selector — stateless setter (issues mpv commands).
@@ -57,6 +47,23 @@ pub fn renderLangLearnTab() void {
         } else {
             _ = dvui.label(@src(), "No active player", .{}, .{ .color_text = @import("../color_compat.zig").wrap(theme.colors.text_tertiary) });
         }
+    }
+
+    if (comptime ios) {
+        settingRow("Speech Speed", 62, @src());
+        ttsSpeedSegment(0);
+        return;
+    }
+
+    // Translation Target Language — segment.
+    settingRow("Translate To", 64, @src());
+    langSegment(&state.app.translate_lang_buf, &state.app.translate_lang_len, 200);
+
+    // Translation toggle — pure bool flip.
+    {
+        const before = state.app.translate_enabled;
+        components.toggleRow(@src(), "Translation", "Enable subtitle translation", &state.app.translate_enabled);
+        if (state.app.translate_enabled != before) state.markConfigDirty();
     }
 
     // ASR toggle — pure bool flip (hint shown inline).

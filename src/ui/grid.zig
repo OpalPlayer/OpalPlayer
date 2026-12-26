@@ -358,7 +358,7 @@ fn chooseSwFormat() void {
     sw_format_chosen = true;
     if (player.sw_format_forced) return;
     if (comptime @import("../core/platform_pure.zig").sdl3) {
-        player.sw_format = @import("../core/platform_pure.zig").mobileSwFormat(@import("builtin").abi.isAndroid());
+        player.sw_format = @import("../core/platform_pure.zig").mobile_sw_format;
         return;
     }
     const renderer: *c.sdl.SDL_Renderer = @ptrCast(@alignCast(dvui.currentWindow().backend.impl.renderer));
@@ -547,11 +547,16 @@ pub fn pumpFrame(p: *player.MediaPlayer, viewport_px: dvui.Rect.Physical, frame_
     // The GPU path scales on the GPU, so it renders up to 4K
     // instead of the software path's reusable 1080p buffer.
     const gpu_path = p.gpu != null;
+    if (comptime @import("builtin").os.tag == .ios) p.video_drawn = true;
+    const height_limit = if (comptime @import("builtin").os.tag == .ios)
+        @import("../core/power.zig").policy().video_height_limit
+    else
+        player.video_h;
     const render_size = framing.renderSizeForViewport(
         playback.video_width,
         playback.video_height,
-        if (gpu_path) player.gpu_video_max_w else player.video_w,
-        if (gpu_path) player.gpu_video_max_h else player.video_h,
+        if (gpu_path) player.gpu_video_max_w else player.video_w * height_limit / player.video_h,
+        if (gpu_path) player.gpu_video_max_h else height_limit,
         state.app.video_aspect_buf[0..state.app.video_aspect_len],
         .{ .width = viewport_px.w, .height = viewport_px.h },
         frame_mode,
@@ -715,7 +720,7 @@ pub fn renderGrid() !void {
             .mpv => {
                 // ── MPV Video Player ──
                 const framing = @import("../player/playback_snapshot_pure.zig");
-                const frame_mode: framing.FrameMode = switch (state.app.video_fill_mode) {
+                const frame_mode: framing.FrameMode = switch (state.videoFrameMode().*) {
                     .fit => .fit,
                     .balanced => .balanced,
                     .cover => .cover,
@@ -814,12 +819,11 @@ pub fn renderGrid() !void {
                         .{ .width = viewport.w, .height = viewport.h },
                         frame_mode,
                     );
-                    // Mobile: place the frame by an explicit centred rect inside the
-                    // pane (mpv's own letterbox), independent of min-size/gravity
-                    // layout, so bars are always symmetric and nothing can push or
-                    // crop the picture.
                     const mobile_frame = comptime @import("../core/platform_pure.zig").mobile;
-                    const centred = @import("mobile_layout_pure.zig").centeredFrame(viewport.w, viewport.h, display.width, display.height);
+                    const ml = @import("mobile_layout_pure.zig");
+                    const crop = @import("builtin").os.tag == .ios and frame_mode != .fit;
+                    const centred = if (crop) ml.croppedFrame(viewport.w, viewport.h, display.width, display.height) else ml.centeredFrame(viewport.w, viewport.h, display.width, display.height);
+                    const previous_clip = if (crop) dvui.clip(cell_overlay.data().contentRectScale().r) else null;
                     var img_wd = dvui.image(@src(), .{
                         .source = .{ .texture = tex.* },
                         .shrink = .none,
@@ -835,6 +839,7 @@ pub fn renderGrid() !void {
                         .gravity_y = 0.5,
                     });
 
+                    if (previous_clip) |clip| dvui.clipSet(clip);
                     if (p.is_torrent and (!p.torrent_is_ready or p.is_buffering_paused)) {
                         // Background darkener overlay
                         var dim_box = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = i, .expand = .both, .background = true, .color_fill = @import("color_compat.zig").wrap(theme.colors.overlay), .corners = theme.dims.rad_sm });

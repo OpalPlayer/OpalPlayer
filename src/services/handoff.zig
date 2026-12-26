@@ -128,6 +128,16 @@ pub fn buildOffer(source: []const u8, title: []const u8, position: f64, duration
 }
 
 pub fn hostForPeer(peer_url: []const u8, buf: []u8) ?[]const u8 {
+    if (comptime @import("builtin").os.tag == .ios) {
+        // iOS has no Web UI listener. Serve only the signed direct media
+        // route, on demand, using the interface that reaches this peer.
+        var ip: [46]u8 = undefined;
+        const host = @import("cast_net.zig").localAddressFor(pure.urlHost(peer_url) orelse return null, &ip);
+        if (host.len == 0 or std.mem.startsWith(u8, host, "0.")) return null;
+        const port = @import("cast_serve.zig").ensure();
+        if (port == 0) return null;
+        return std.fmt.bufPrint(buf, "{s}:{d}", .{ host, port }) catch null;
+    }
     const remote = @import("remote.zig");
     const host = pure.advertiseHost(peer_url, remote.lanIp()) orelse return null;
     return std.fmt.bufPrint(buf, "{s}:{d}", .{ host, remote.port }) catch null;
@@ -411,7 +421,7 @@ const Job = struct {
         if (!snapshotCurrent(&cur, false)) return S.say("Nothing is playing");
         var host_buf: [80]u8 = undefined;
         var offer: pure.Handoff = .{};
-        buildOffer(cur.source(), cur.title[0..cur.title_len], cur.position, cur.duration, hostForPeer(peer, &host_buf), &offer) catch |e| return S.say(switch (e) {
+        buildOffer(cur.source(), cur.title[0..cur.title_len], cur.position, cur.duration, if (localPathOf(cur.source()) != null) hostForPeer(peer, &host_buf) else null, &offer) catch |e| return S.say(switch (e) {
             error.NothingPlaying => "Nothing is playing",
             error.LocalOnly => "This source only plays on this machine",
             error.NoAddress => "No LAN address to stream this file from",

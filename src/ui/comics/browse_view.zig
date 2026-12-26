@@ -19,6 +19,8 @@ const core = @import("../../services/comics.zig");
 // UI Rendering
 // ══════════════════════════════════════════════════════════
 
+var last_input_hash: u64 = 0;
+
 pub fn renderContent() void {
     core.drainPageTexFrees(); // free textures queued by the plugin manga-reload worker (UI thread)
     // Mihon extension browser takes over the whole tab when open (its own repo
@@ -68,13 +70,12 @@ pub fn renderContent() void {
         defer bar.deinit();
 
         if (@import("../browse_layout_pure.zig").showLocalSearch(state.app.page_shell_enabled)) {
-            const input = std.mem.sliceTo(&state.app.comic.search_buf, 0);
-            const is_url = std.mem.startsWith(u8, input, "http");
 
             // Canonical compact toolbar input — fixed width instead of the old
             // full-width bar; pasted URLs still load directly.
             const enter_pressed = components.toolbarSearch(@src(), &state.app.comic.search_buf, "Search comics… (or URL)", 260);
 
+            var input = std.mem.sliceTo(&state.app.comic.search_buf, 0);
             // Clear button (×) — visible only when there's text.
             if (input.len > 0) {
                 if (dvui.buttonIcon(@src(), "comic-search-clear", icons.tvg.lucide.x, .{}, .{}, .{
@@ -88,9 +89,11 @@ pub fn renderContent() void {
                 })) {
                     state.app.comic.search_buf[0] = 0;
                     core.last_fired_len = 0;
+                    input = input[0..0];
                 }
             }
 
+            const is_url = std.mem.startsWith(u8, input, "http");
             const clicked = components.toolbarGo(@src(), "Search");
 
             // Explicit submit (Enter / Search) — URLs load directly, text searches.
@@ -103,11 +106,16 @@ pub fn renderContent() void {
                 // last fired query, ≥2 chars, not a URL, 400ms since last edit.
                 const now_ms = @import("../../core/io_global.zig").milliTimestamp();
                 const changed = !(input.len == core.last_fired_len and std.mem.eql(u8, input, core.last_fired_query[0..core.last_fired_len]));
-                if (changed) core.last_edit_ms = now_ms;
-                if (changed and input.len >= 2 and !is_url and !core.sr_searching_v.load(.acquire) and
-                    (now_ms - core.last_edit_ms) >= 400)
-                {
-                    core.searchComics(input);
+                // A pending query differs from the submitted one for every
+                // frame of the debounce window. Restart only on a real edit.
+                const hash = std.hash.Wyhash.hash(0, input);
+                if (hash != last_input_hash) {
+                    last_input_hash = hash;
+                    core.last_edit_ms = now_ms;
+                }
+                if (changed and input.len >= 2 and !is_url and !core.sr_searching_v.load(.acquire)) {
+                    const remaining = 400 - (now_ms - core.last_edit_ms);
+                    if (remaining <= 0) core.searchComics(input) else components.pollRefresh(@intCast(@min(400, remaining) * 1000));
                 }
             }
 
@@ -143,7 +151,7 @@ pub fn renderContent() void {
         }
     }
 
-    if (core.active_source.load(.acquire) == .xkcd or core.active_source.load(.acquire) == .smbc or core.active_source.load(.acquire) == .poorlydrawnlines) {
+    if (!media_card.phone() and (core.active_source.load(.acquire) == .xkcd or core.active_source.load(.acquire) == .smbc or core.active_source.load(.acquire) == .poorlydrawnlines)) {
         _ = dvui.label(@src(), "{s}", .{if (core.active_source.load(.acquire) == .xkcd) "Title archive or exact number; up to 6 matches. Refine the query for more." else if (core.active_source.load(.acquire) == .poorlydrawnlines) "Publisher search; up to 6 full comics. Refine the query for more." else "Recent publisher RSS; up to 6 matching main panels."}, .{
             .color_text = .{ .color = theme.colors.text_secondary },
             .font = dvui.themeGet().font_body.withSize(11),
@@ -385,7 +393,7 @@ fn renderCoverCard(idx: usize, cw: f32) void {
         .placeholder = icons.tvg.lucide.@"book-open",
     });
     // Placeholder cards still show the title inside the cover area.
-    if (core.sr_cover_tex[idx] == null and core.sr_cover_url_lens[idx] == 0) {
+    if (!media_card.phone() and core.sr_cover_tex[idx] == null and core.sr_cover_url_lens[idx] == 0) {
         _ = dvui.label(@src(), "{s}", .{title}, .{
             .id_extra = idx + 151,
             .expand = .horizontal,
@@ -396,7 +404,7 @@ fn renderCoverCard(idx: usize, cw: f32) void {
     }
 
     // Hover scrim with the full (wrapping) title.
-    if (card.cover.hovered()) {
+    if (!media_card.phone() and card.cover.hovered()) {
         var ov = dvui.box(@src(), .{ .dir = .vertical }, .{
             .id_extra = idx + 160,
             .expand = .both,

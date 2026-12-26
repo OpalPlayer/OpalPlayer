@@ -386,6 +386,14 @@ fn absorb(dst: *Row, src: *const Row) void {
         if (dst.mtime == 0) dst.mtime = src.mtime;
         if (dst.size == 0) dst.size = src.size;
     }
+    // A restored handle may have only the original infohash. Use a saved
+    // title for that exact transfer without claiming its metadata is loaded.
+    if (dst.hasTorrent() and !dst.has_metadata and placeholder(dst.nameSlice()) and
+        src.hasHistory() and dst.ih_len == IH_LEN and std.mem.eql(u8, dst.ihSlice(), src.ihSlice()) and
+        !placeholder(src.nameSlice()) and !std.mem.startsWith(u8, src.nameSlice(), "magnet:"))
+    {
+        setName(dst, src.nameSlice());
+    }
     if (!dst.hasHistory() and src.hasHistory()) {
         dst.hist_idx = src.hist_idx;
         if (dst.added_at == 0) dst.added_at = src.added_at;
@@ -395,6 +403,14 @@ fn absorb(dst: *Row, src: *const Row) void {
     if (dst.ih_len == 0 and src.ih_len == IH_LEN) setIh(dst, src.ihSlice());
     if (dst.norm_len == 0 and src.norm_len > 0) setNorm(dst, src.normSlice());
     if (dst.name_len == 0 and src.name_len > 0) setName(dst, src.nameSlice());
+}
+
+pub fn placeholder(name: []const u8) bool {
+    if (name.len == 0 or std.mem.startsWith(u8, name, "Fetching Metadata")) return true;
+    // extractDn falls back to a 20-character prefix when a magnet has no title.
+    if (name.len != 20 and name.len != IH_LEN and name.len != 64) return false;
+    for (name) |c| if (!std.ascii.isHex(c)) return false;
+    return true;
 }
 
 /// Merge torrents + files + history into one deduplicated set.
@@ -681,4 +697,25 @@ test "transfer filename budget preserves action space and bounds invalid geometr
     try std.testing.expectEqual(@as(f32, 1140), filenameWidth(1360, 220));
     try std.testing.expectEqual(@as(f32, 80), filenameWidth(200, 220));
     try std.testing.expectEqual(@as(f32, 420), filenameWidth(std.math.nan(f32), std.math.inf(f32)));
+}
+
+test "restored torrent shows the saved title only for the matching identity" {
+    var torrent = mkTorrent(7, HASH_A, null, "Fetching Metadata...", 0, true);
+    torrent.has_metadata = false;
+    torrent.norm_len = 0;
+    var out: [MAX_ROWS]Row = undefined;
+    const history = [_]Row{ mkHist(1, HASH_B, "Another title"), mkHist(2, HASH_A, "Episode One") };
+    try std.testing.expectEqual(@as(usize, 2), buildRows(&.{torrent}, &.{}, &history, &out));
+    try std.testing.expectEqualStrings("Episode One", out[0].nameSlice());
+    try std.testing.expect(out[0].paused and !out[0].has_metadata and out[0].torrent_id == 7);
+    setName(&torrent, "Real file.mkv");
+    _ = buildRows(&.{torrent}, &.{}, &history, &out);
+    try std.testing.expectEqualStrings("Real file.mkv", out[0].nameSlice());
+}
+
+test "paused transfers never reuse raw hashes as human-readable titles" {
+    try std.testing.expect(placeholder("d05a4cff3357c5b3e285"));
+    try std.testing.expect(placeholder("0123456789ABCDEF0123456789ABCDEF01234567"));
+    try std.testing.expect(!placeholder("0123456789abcdef.mkv"));
+    try std.testing.expect(!placeholder("Cafe"));
 }

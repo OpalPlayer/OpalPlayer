@@ -1347,7 +1347,7 @@ fn renderCard(comptime preview: type, i: usize, card_w: f32) void {
         const health = healthOf(url);
         const substantial = clipped.w * clipped.h >= 0.5 * cover.w * cover.h;
         // Hovered long enough → the channel plays live, muted, in its card.
-        const hovered = health != .dead and clipped.contains(dvui.currentWindow().mouse_pt);
+        const hovered = !media_card.phone() and health != .dead and clipped.contains(dvui.currentWindow().mouse_pt);
         const area = card.cover.stack.data().contentRect();
         if (!preview.hoverLive(ch, hovered, area.w, area.h)) {
             const still = if (health == .dead) null else preview.visible(ch, substantial);
@@ -1407,7 +1407,7 @@ fn renderCard(comptime preview: type, i: usize, card_w: f32) void {
     // actions always render, so they stay tab stops; only their alpha
     // changes. A starred channel keeps its star visible at rest.
     const card_id = card.outer.data().id;
-    const lit = card.hovered() or (dvui.dataGet(null, card_id, "focus_within", bool) orelse false);
+    const lit = media_card.phone() or card.hovered() or (dvui.dataGet(null, card_id, "focus_within", bool) orelse false);
     const focus_mark = dvui.lastFocusedIdInFrame();
     // Record (issue #240): opens the schedule panel above the grid.
     if (record_channel) |open_record| {

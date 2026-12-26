@@ -146,6 +146,9 @@ class MediaServersLive(unittest.TestCase):
         self.until('player',lambda d:not any(row['selected'] for row in d['tracks']['subtitles']))
         self.api('player/action?action=subtitle-track&value='+str(sid),'POST')
         self.until('player',lambda d:any(row['id']==sid and row['selected'] for row in d['tracks']['subtitles']))
+        for delay in (-0.75, 1.25, 0):
+            self.api(f'player/action?action=subtitle-delay&value={delay}', 'POST')
+            self.until('player', lambda d: d['state']['subtitle_delay'] == delay)
         self.api('seek_pct?v=50','POST')
         self.until('status',lambda d:55<=d.get('pos',0)<=70)
         self.api('toggle','POST')

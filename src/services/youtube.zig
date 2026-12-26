@@ -1849,7 +1849,7 @@ fn renderToolbar() void {
             .color_text = .{ .color = theme.colors.text_secondary },
             .border = dvui.Rect.all(0),
             .min_size_content = theme.iconSize(.sm),
-            .padding = dvui.Rect.all(3),
+            .padding = dvui.Rect.all(if (media_card.phone()) 14 else 3),
             .gravity_y = 0.5,
         })) {
             exitChannel();
@@ -2003,7 +2003,10 @@ fn renderSearchInline() void {
 }
 
 /// Put `q` in the box, dismiss suggestions, and fire the search.
-fn commitSearch(q: []const u8) void {
+pub fn commitSearch(q: []const u8) void {
+    // A submitted query already starts the feed. A later first-frame default
+    // fetch must not replace it with trending results.
+    state.app.yt.loaded_once = true;
     var q_copy: [256]u8 = undefined;
     const n = @min(q.len, q_copy.len);
     @memcpy(q_copy[0..n], q[0..n]); // q may alias the search buffer setQuery rewrites
@@ -2377,11 +2380,14 @@ fn renderCard(item: *const state.YtItem, idx: usize, the_card_w: f32, ymd: []con
     if (card.endCover()) action = .play;
     if (card.hovered()) hovered_card = idx;
 
-    if (media_card.title(title, CARD_FOOTER.title_lines)) action = .play;
-
-    // Phones: ONE meta line "channel · views · ago"; channel and queue move
-    // to the long-press menu (no 44pt action row on a list card).
+    // A single touch target beside the title exposes queue and channel
+    // actions without requiring a long press or an extra footer row.
     if (!footer.action_row) {
+        var line_row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
+        defer line_row.deinit();
+        const w = @max(1, the_card_w - 50);
+        var labels = dvui.box(@src(), .{ .dir = .vertical }, .{ .min_size_content = .{ .w = w }, .max_size_content = dvui.Options.MaxSize.width(w) });
+        if (media_card.title(title, footer.title_lines)) action = .play;
         var pbuf: [16]u8 = undefined;
         const phone_ago = if (ymd.len == 8) formatAgo(ymd, &pbuf) else "";
         var pmeta: [64]u8 = undefined;
@@ -2390,9 +2396,24 @@ fn renderCard(item: *const state.YtItem, idx: usize, the_card_w: f32, ymd: []con
         const line = if (item.uploader_len == 0) views_ago else if (views_ago.len == 0) item.uploader[0..item.uploader_len] else std.fmt.bufPrint(&pline, "{s}  \u{00b7}  {s}", .{ item.uploader[0..item.uploader_len], views_ago }) catch views_ago;
         var safe_line: [160]u8 = undefined;
         media_card.meta(truncateUtf8(line, 60, &safe_line), idx + 410, .secondary);
+        labels.deinit();
+        const more = media_card.moreMenu(idx + 520);
+        defer more.deinit();
+        if (more.anchor) |anchor| {
+            var popup = dvui.floatingMenu(@src(), .{ .from = anchor }, .{ .color_fill = .{ .color = theme.colors.bg_surface } });
+            defer popup.deinit();
+            var menu = dvui.menu(@src(), .vertical, .{ .background = true, .color_fill = .{ .color = theme.colors.bg_surface } });
+            defer menu.deinit();
+            const opt: dvui.Options = .{ .padding = dvui.Rect.all(12), .expand = .horizontal };
+            if (dvui.menuItemLabel(@src(), "Add to queue", .{}, opt) != null) action = .queue;
+            if (item.channel_id_len > 0 and dvui.menuItemLabel(@src(), "View channel", .{}, opt) != null) action = .channel;
+            if (dvui.menuItemLabel(@src(), "Copy YouTube URL", .{}, opt) != null) action = .copy_url;
+            if (action != null) popup.close();
+        }
         return renderCardContext(item, idx, card.outer.data().borderRectScale().r, true) orelse action;
     }
 
+    if (media_card.title(title, CARD_FOOTER.title_lines)) action = .play;
     // Channel on its own line (clickable → that channel's uploads), then
     // "1.5M views · 3w ago" beside the actions. Splitting them means dvui
     // ellipsizes the CHANNEL and a view-count digit is never cut.
@@ -2563,7 +2584,7 @@ fn truncateUtf8(s_in: []const u8, max: usize, out: []u8) []const u8 {
     return out[0..oi];
 }
 
-fn sendToPlayer(item: *const state.YtItem, appendToPlaylist: bool) void {
+pub fn sendToPlayer(item: *const state.YtItem, appendToPlaylist: bool) void {
     const queue_svc = @import("queue.zig");
     const browser = @import("browser.zig");
 

@@ -112,6 +112,7 @@ pub fn upsertWatchProgress(
     next_label: []const u8,
     deep_link: []const u8,
 ) void {
+    if (@import("../player/watch_history_pure.zig").bundledPreview(deep_link)) return;
     if (item_id.len == 0) return;
     const percent = pure.percentOf(resume_secs, duration_secs);
     const stmt = db.prepare(
@@ -333,11 +334,13 @@ fn loadContinueUncached(out: []pure.LibraryItem) ?usize {
     defer db.finalize(stmt);
     db.bindInt64(stmt, 1, @intCast(out.len));
     var n: usize = 0;
-    while (n < out.len) : (n += 1) {
+    while (n < out.len) {
         const result = db.step(stmt);
         if (result == db.c.SQLITE_DONE) break;
         if (result != db.c.SQLITE_ROW) return null;
+        if (@import("../player/watch_history_pure.zig").bundledPreview(db.columnText(stmt, 10) orelse "")) continue;
         readHomeRow(stmt, &out[n]);
+        n += 1;
     }
     return n;
 }

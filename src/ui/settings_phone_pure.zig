@@ -16,8 +16,11 @@ pub const ROW_H: f32 = 44;
 
 /// `region_w` is 0 on the first paint; fall back to the window width so a
 /// phone never flashes the two-pane layout.
-pub fn phoneMode(mobile: bool, region_w: f32, window_w: f32) bool {
+pub fn phoneMode(mobile: bool, region_w: f32, window_w: f32, window_h: f32) bool {
     if (!mobile) return false;
+    // Match the tab bar in both orientations. Switching between navigation
+    // modes on rotation drops the detail view's retained scroll state.
+    if (@import("phone_nav_pure.zig").usePhoneNav(mobile, window_w, window_h)) return true;
     const w = if (region_w > 1) region_w else window_w;
     return w > 1 and w < PHONE_MAX_W;
 }
@@ -34,7 +37,8 @@ pub const Nav = struct { seen: bool = false, detail: bool = false, tab: u32 = 0 
 /// - first visit, or coming back to the tab last shown → the section list;
 /// - the tab was changed from outside (a deep link "open Settings › Network",
 ///   or a link inside a section) → that section.
-pub fn frame(nav: Nav, fresh: bool, tab: u32) Nav {
+pub fn frame(nav: Nav, fresh: bool, tab: u32, requested: ?u32) Nav {
+    if (requested == tab) return open(tab);
     if (!nav.seen) return .{ .seen = true, .detail = false, .tab = tab };
     if (tab != nav.tab) return .{ .seen = true, .detail = true, .tab = tab };
     if (fresh) return .{ .seen = true, .detail = false, .tab = tab };
@@ -52,40 +56,58 @@ pub fn back(nav: Nav) Nav {
 }
 
 test "regression: phone settings has no second section rail" {
-    try std.testing.expect(phoneMode(true, 340, 402));
-    try std.testing.expect(phoneMode(true, 394, 402));
-    try std.testing.expect(!showSectionRail(phoneMode(true, 340, 402)));
+    try std.testing.expect(phoneMode(true, 340, 402, 768));
+    try std.testing.expect(phoneMode(true, 394, 402, 768));
+    try std.testing.expect(!showSectionRail(phoneMode(true, 340, 402, 768)));
     // Desktop (any width) and iPad keep the two-pane layout with its rail.
-    try std.testing.expect(!phoneMode(false, 340, 402));
-    try std.testing.expect(showSectionRail(phoneMode(false, 340, 402)));
-    try std.testing.expect(!phoneMode(true, 820, 1024));
+    try std.testing.expect(!phoneMode(false, 340, 402, 768));
+    try std.testing.expect(showSectionRail(phoneMode(false, 340, 402, 768)));
+    try std.testing.expect(!phoneMode(true, 820, 1024, 768));
     // First paint (region 0) on a phone is already the phone layout.
-    try std.testing.expect(phoneMode(true, 0, 402));
-    try std.testing.expect(!phoneMode(true, 0, 0));
+    try std.testing.expect(phoneMode(true, 0, 402, 768));
+    try std.testing.expect(!phoneMode(true, 0, 0, 768));
 }
 
 test "phone settings: list, push a section, back to the list" {
-    var nav = frame(.{}, true, 0);
+    var nav = frame(.{}, true, 0, null);
     try std.testing.expect(!nav.detail); // first visit lands on the list
     nav = open(3);
-    nav = frame(nav, false, 3);
+    nav = frame(nav, false, 3, null);
     try std.testing.expect(nav.detail and nav.tab == 3);
     nav = back(nav);
-    nav = frame(nav, false, 3);
+    nav = frame(nav, false, 3, null);
     try std.testing.expect(!nav.detail);
 }
 
 test "phone settings: re-entering shows the list, a deep link opens its section" {
-    var nav = frame(open(2), false, 2);
+    var nav = frame(open(2), false, 2, null);
     try std.testing.expect(nav.detail);
     // Left Settings and came back to the same tab → list.
-    nav = frame(nav, true, 2);
+    nav = frame(nav, true, 2, null);
     try std.testing.expect(!nav.detail);
     // Someone navigated to Settings › tab 5 → that section, fresh or not.
-    try std.testing.expect(frame(nav, true, 5).detail);
-    try std.testing.expect(frame(nav, false, 5).detail);
+    try std.testing.expect(frame(nav, true, 5, null).detail);
+    try std.testing.expect(frame(nav, false, 5, null).detail);
 }
 
 test "phone settings rows meet the 44pt touch target" {
     try std.testing.expect(ROW_H >= 44);
+}
+
+test "a rotating phone keeps the open section in one pane" {
+    try std.testing.expect(phoneMode(true, 390, 402, 874));
+    try std.testing.expect(phoneMode(true, 754, 874, 402));
+    try std.testing.expect(phoneMode(true, 0, 874, 402));
+    try std.testing.expect(!phoneMode(true, 754, 1024, 768));
+}
+
+test "a direct settings request opens once on first visit and again on re-entry" {
+    var nav = frame(.{}, true, 3, 3);
+    try std.testing.expect(nav.detail and nav.tab == 3);
+    nav = frame(back(nav), false, 3, null);
+    try std.testing.expect(!nav.detail);
+    nav = frame(nav, true, 3, 3);
+    try std.testing.expect(nav.detail);
+    try std.testing.expect(!frame(nav, true, 3, null).detail);
+    try std.testing.expect(!frame(.{}, true, 3, 4).detail);
 }

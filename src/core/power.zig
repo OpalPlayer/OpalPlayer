@@ -1,6 +1,6 @@
 //! Runtime half of power_policy_pure.zig. Hosts report Low Power Mode and
 //! thermal state from any thread (atomics); the UI frame evaluates the policy
-//! once (`update`, from app_services.tickEarly) and render code reads the
+//! once (`update`, after input on mobile) and render code reads the
 //! cached result. iOS additionally applies the frame range to its display link.
 const std = @import("std");
 const pure = @import("power_policy_pure.zig");
@@ -57,7 +57,9 @@ pub fn update() pure.Policy {
     pollBattery(now);
 
     var playing = false;
+    var uhd = false;
     var fps: f32 = 0;
+    var last_publish: i64 = 0;
     if (state.app.active_player_idx < state.app.players.items.len) {
         const p = state.app.players.items[state.app.active_player_idx];
         const id = @intFromPtr(p);
@@ -66,8 +68,10 @@ pub fn update() pure.Policy {
             meter = .{};
         }
         meter.sample(now, p.published_frames.load(.acquire));
-        playing = pure.playingVideo(now, p.last_frame_publish_ms.load(.acquire), p.cached_paused);
+        last_publish = p.last_frame_publish_ms.load(.acquire);
+        playing = pure.playingVideo(now, last_publish, p.cached_paused);
         fps = meter.fps;
+        uhd = @max(p.cached_video_width, p.cached_video_height) >= 3840;
     } else meter_player = 0;
 
     current = pure.evaluate(.{
@@ -76,9 +80,18 @@ pub fn update() pure.Policy {
         .thermal = pure.Thermal.fromRaw(thermal_raw.load(.acquire)),
         .playing_video = playing,
         .video_fps = fps,
+        .uhd = uhd,
         .on_battery = on_battery.load(.acquire),
         .interacting = pure.interacting(now, last_input_ms),
     });
+    if (comptime @import("builtin").os.tag == .ios) {
+        // DVUI may stop drawing immediately after a touch or the last frame
+        // of a stalled stream. Recheck once when the boost expires.
+        const dvui = @import("dvui");
+        if (pure.recheckMs(now, last_input_ms, if (playing) last_publish else 0)) |ms| {
+            dvui.timer(dvui.Id.extendId(null, @src(), 0), ms * 1000);
+        }
+    }
     logDeviceChange();
     reduce_motion.store(current.reduceMotion(), .release);
     anim_floor_us.store(current.min_anim_interval_us, .release);
@@ -124,14 +137,15 @@ fn pollBattery(now: i64) void {
 // return. UIKit posts both notifications on the main (UI) thread.
 
 const MAX_SUSPENDED = 8;
-const Suspended = struct { player: usize = 0, vid: [16]u8 = @splat(0) };
+const Suspended = struct { player: usize = 0, serial: u64 = 0, vid: [16]u8 = @splat(0) };
 var suspended: [MAX_SUSPENDED]Suspended = @splat(.{});
 
 pub fn suspendBackgroundVideo() void {
     const state = @import("state.zig");
     const mpv = @import("c.zig").mpv;
     for (state.app.players.items) |p| {
-        if (p.cached_vid_no or p.cached_paused) continue;
+        // A paused video can be resumed from Control Center while locked.
+        if (p.cached_vid_no or p.provider != .mpv) continue;
         if (p.current_url_len == 0 and p.current_torrent_id < 0) continue;
         const slot = for (&suspended) |*s| {
             if (s.player == 0) break s;
@@ -144,6 +158,7 @@ pub fn suspendBackgroundVideo() void {
         @memcpy(slot.vid[0..vid.len], vid);
         slot.vid[vid.len] = 0;
         slot.player = @intFromPtr(p);
+        slot.serial = p.load_serial;
         var off: [*c]const u8 = "no";
         _ = mpv.mpv_set_property_async(p.mpv_ctx, 0, "vid", mpv.MPV_FORMAT_STRING, @ptrCast(&off));
     }
@@ -157,7 +172,7 @@ pub fn resumeBackgroundVideo() void {
         defer s.* = .{};
         // The player may have been closed while backgrounded.
         for (state.app.players.items) |p| {
-            if (@intFromPtr(p) != s.player) continue;
+            if (@intFromPtr(p) != s.player or p.load_serial != s.serial) continue;
             var value: [*c]const u8 = @ptrCast(&s.vid);
             _ = mpv.mpv_set_property_async(p.mpv_ctx, 0, "vid", mpv.MPV_FORMAT_STRING, @ptrCast(&value));
             break;

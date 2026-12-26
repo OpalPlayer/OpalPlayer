@@ -1,4 +1,4 @@
-//! Desktop presentation for the Podcasts feature.
+//! Podcasts catalog and episode playback.
 
 const browse_filters = @import("browse_filters.zig");
 const std = @import("std");
@@ -49,10 +49,13 @@ pub fn renderContent() void {
     });
     defer pageroot.deinit();
     if (view.selected_idx == null) {
-        renderSearchBar();
-        var bar = browse_filters.begin(@src());
-        defer bar.deinit();
-        if (@import("country_filter.zig").render(@src(), podcasts.country_index.load(.acquire))) |country| podcasts.selectCountry(country);
+        const inline_country = media_card.phone() and !@import("browse_layout_pure.zig").showLocalSearch(state.app.page_shell_enabled);
+        renderSearchBar(inline_country);
+        if (!inline_country) {
+            var bar = browse_filters.begin(@src());
+            defer bar.deinit();
+            renderCountry();
+        }
     }
 
     if (view.fetch_error) {
@@ -71,14 +74,21 @@ pub fn renderContent() void {
 
 var show_feed_entry = false;
 
-fn renderSearchBar() void {
+fn renderCountry() void {
+    if (@import("country_filter.zig").render(@src(), podcasts.country_index.load(.acquire))) |country| podcasts.selectCountry(country);
+}
+
+fn renderSearchBar(inline_country: bool) void {
     var row = browse_filters.begin(@src());
     defer row.deinit();
 
     const local_search = @import("browse_layout_pure.zig").showLocalSearch(state.app.page_shell_enabled);
     if (!local_search) {
         if (browse_filters.item(@src(), .{ .id = 91001, .label = "Add podcast feed", .icon = icons.tvg.lucide.plus, .active = show_feed_entry })) show_feed_entry = !show_feed_entry;
-        if (!show_feed_entry) return;
+        if (!show_feed_entry) {
+            if (inline_country) renderCountry();
+            return;
+        }
     }
 
     const layout_w = @import("../core/scale_pure.zig").layoutUnits(dvui.windowRect().w, state.app.ui_scale);
@@ -130,12 +140,12 @@ fn renderCard(i: usize, card_w: f32, p: *const pure.Podcast) void {
     // min == max height → every card (and thus every row) has a uniform pitch.
     var card = media_card.begin(@src(), .{ .id = i, .width = card_w, .aspect = .square, .footer = CARD_FOOTER, .margin = CARD_GAP });
     defer card.end();
-    renderCover(i, p);
+    if (!media_card.phone() or card.cover.stack.data().visible()) renderCover(i, p);
     // Same click target as the old row's "Episodes" button.
     const open_cover = card.endCover();
-    const open_title = media_card.title(name, 1);
+    const open_title = if (media_card.phone()) media_card.shelfTitle(name, 1) else media_card.title(name, 1);
     if (open_cover or open_title) loadEpisodes(i);
-    if (artist.len > 0) media_card.meta(artist, i, .tertiary);
+    if (artist.len > 0 and !std.mem.eql(u8, artist, name)) media_card.meta(artist, i, if (media_card.phone()) .secondary else .tertiary);
 }
 
 fn renderResults(view: *const Snapshot) void {
@@ -145,18 +155,21 @@ fn renderResults(view: *const Snapshot) void {
         return;
     }
 
-    var scroll = dvui.scrollArea(@src(), .{}, .{
+    const phone = media_card.phone();
+    var scroll = dvui.scrollArea(@src(), .{ .vertical_bar = if (phone) .auto_overlay else .auto }, .{
         .expand = .both,
-        .background = true,
+        .background = !phone,
         .color_fill = @import("color_compat.zig").wrap(theme.colors.bg_surface),
     });
     defer scroll.deinit();
 
     // Responsive columns from the LIVE page width (one-frame lag; first paint
     // falls back to a sane default) — same shape as the TMDB gallery.
-    const rect_w = scroll.data().rect.w;
+    const rect_w = scroll.data().contentRect().w;
     const avail_w: f32 = @max(240, (if (rect_w > 1) rect_w else 900) - 8);
-    const cols: usize = @max(1, @as(usize, @intFromFloat(avail_w / CARD_TARGET_W)));
+    // A show needs room for its publisher. Allow two across even on the
+    // smallest phones, and fit more as the phone rotates.
+    const cols: usize = @max(if (phone) @as(usize, 2) else 1, @as(usize, @intFromFloat(avail_w / CARD_TARGET_W)));
     const cols_f: f32 = @floatFromInt(cols);
     const card_w: f32 = @max(100, (avail_w - cols_f * 2 * CARD_GAP) / cols_f);
     if (count == 0) {
@@ -244,7 +257,8 @@ fn episodeProgress(view: *const Snapshot, i: usize, budget: *usize) ?episode_pur
 
 fn renderEpisodes(view: *const Snapshot) void {
     const layout_w = @import("../core/scale_pure.zig").layoutUnits(dvui.windowRect().w, state.app.ui_scale);
-    const compact = layout_w < 700;
+    const phone = media_card.phone();
+    const compact = phone or layout_w < 700;
 
     if (progress_key.selection != view.episode_selection or progress_key.offset != view.episode_offset or progress_key.count != view.episode_count) {
         progress_cache = @splat(PROGRESS_UNKNOWN);
@@ -260,10 +274,15 @@ fn renderEpisodes(view: *const Snapshot) void {
             .padding = .{ .x = theme.spacing.sm, .y = theme.spacing.sm, .w = theme.spacing.sm, .h = 0 },
         });
         defer bar.deinit();
-        if (components.iconButton(@src(), icons.tvg.lucide.@"arrow-left", "Back", false)) {
+        const back = if (phone)
+            components.iconButtonTouch(@src(), icons.tvg.lucide.@"chevron-left", "Back", 44, 20)
+        else
+            components.iconButton(@src(), icons.tvg.lucide.@"arrow-left", "Back", false);
+        if (back) {
             closeEpisodes();
             return;
         }
+        if (phone) dvui.labelNoFmt(@src(), "Podcasts", .{}, .{ .color_text = cc.wrap(theme.colors.text_primary), .gravity_y = 0.5, .font = media_card.titleFont() });
         if (view.episodes_loading) {
             dvui.spinner(@src(), .{
                 .color_text = @import("color_compat.zig").wrap(theme.colors.accent),
@@ -296,7 +315,7 @@ fn renderEpisodes(view: *const Snapshot) void {
     }
     // The hero lives INSIDE the episode scroll so the whole page scrolls as
     // one surface; the list's virtual window is offset by the hero's height.
-    var scroll = dvui.scrollArea(@src(), .{ .scroll_info = &episode_scroll }, .{
+    var scroll = dvui.scrollArea(@src(), .{ .scroll_info = &episode_scroll, .vertical_bar = if (phone) .auto_overlay else .auto }, .{
         .expand = .both,
         .background = false,
     });
@@ -335,7 +354,12 @@ fn renderEpisodes(view: *const Snapshot) void {
             .color_text = cc.wrap(theme.colors.text_secondary),
             .padding = .{ .x = theme.spacing.xl, .y = 0, .w = theme.spacing.xl, .h = theme.spacing.sm },
         });
-        components.sectionHeader("Episodes");
+        if (phone and view.episode_count == view.episode_total) {
+            _ = dvui.label(@src(), "{d} episode{s}", .{ view.episode_total, if (view.episode_total == 1) "" else "s" }, .{
+                .color_text = cc.wrap(theme.colors.text_secondary),
+                .padding = .{ .x = theme.spacing.md, .y = theme.spacing.xs, .h = theme.spacing.xs },
+            });
+        } else if (!phone) components.sectionHeader("Episodes");
         hero_h = head.data().rect.h;
     }
 
@@ -369,7 +393,7 @@ fn renderEpisodes(view: *const Snapshot) void {
             .color_fill_press = cc.wrap(theme.colors.bg_pressed),
             .border = dvui.Rect.all(0),
             .corners = dvui.CornerRect.all(theme.radius.sm),
-            .margin = .{ .x = theme.spacing.lg, .y = 0, .w = theme.spacing.lg, .h = 0 },
+            .margin = if (phone) dvui.Rect.all(0) else .{ .x = theme.spacing.lg, .y = 0, .w = theme.spacing.lg, .h = 0 },
             .padding = .{ .x = theme.spacing.sm, .y = theme.spacing.sm, .w = theme.spacing.md, .h = theme.spacing.sm },
             .min_size_content = .{ .w = 0, .h = row_h - 2 * theme.spacing.sm },
             .max_size_content = .{ .w = std.math.floatMax(f32), .h = row_h - 2 * theme.spacing.sm },
@@ -389,8 +413,8 @@ fn renderEpisodes(view: *const Snapshot) void {
                     .gravity_y = 0.5,
                 });
                 defer slot.deinit();
-                if (hovered) {
-                    dvui.icon(@src(), "Play episode", icons.tvg.lucide.play, .{}, .{ .min_size_content = theme.iconSize(.md), .color_text = cc.wrap(theme.colors.text_primary), .gravity_y = 0.5 });
+                if (hovered or (phone and !played)) {
+                    dvui.icon(@src(), "Play episode", icons.tvg.lucide.play, .{}, .{ .min_size_content = theme.iconSize(.md), .color_text = cc.wrap(if (phone) theme.colors.accent else theme.colors.text_primary), .gravity_y = 0.5 });
                 } else if (played) {
                     dvui.icon(@src(), "Played", icons.tvg.lucide.check, .{}, .{ .min_size_content = theme.iconSize(.sm), .color_text = cc.wrap(theme.colors.text_tertiary), .gravity_x = 0.5, .gravity_y = 0.5 });
                 }
@@ -487,10 +511,12 @@ fn renderShowHero(view: *const Snapshot, compact: bool, latest: ?episode_pure.Pr
     else
         "";
 
-    const art: f32 = if (compact) 96 else 132;
+    const phone = media_card.phone();
+    const inset = if (phone) theme.spacing.md else theme.spacing.xl;
+    const art: f32 = if (phone) 80 else if (compact) 96 else 132;
     var hero = dvui.box(@src(), .{ .dir = .horizontal }, .{
         .expand = .horizontal,
-        .padding = .{ .x = theme.spacing.xl, .y = theme.spacing.md, .w = theme.spacing.xl, .h = theme.spacing.xl },
+        .padding = .{ .x = inset, .y = theme.spacing.md, .w = inset, .h = inset },
     });
     defer hero.deinit();
     {
@@ -501,7 +527,7 @@ fn renderShowHero(view: *const Snapshot, compact: bool, latest: ?episode_pure.Pr
             .color_fill = cc.wrap(theme.colors.bg_surface),
             .corners = dvui.CornerRect.all(theme.radius.lg),
             .box_shadow = theme.elevation.md(),
-            .margin = .{ .x = 0, .y = 0, .w = theme.spacing.xl, .h = 0 },
+            .margin = .{ .x = 0, .y = 0, .w = inset, .h = 0 },
         });
         defer frame.deinit();
         if (view.selected_idx) |idx| {
@@ -510,12 +536,24 @@ fn renderShowHero(view: *const Snapshot, compact: bool, latest: ?episode_pure.Pr
     }
     var info = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .gravity_y = 0.5 });
     defer info.deinit();
-    components.heroTitle(@src(), title, compact);
-    components.metaLine(@src(), &.{ artist, count, latest_date });
+    if (phone) {
+        const font = theme.mediaTitleFont(title, dvui.themeGet().font_heading.withSize(18).withWeight(.bold));
+        var wrapped: [360]u8 = undefined;
+        const shown = components.twoLineTitle(title, font, @max(1, info.data().contentRect().w), &wrapped);
+        dvui.labelNoFmt(@src(), shown, .{}, .{ .font = font, .expand = .horizontal, .padding = dvui.Rect.all(0), .color_text = cc.wrap(theme.colors.text_primary) });
+        if (artist.len > 0 and !std.mem.eql(u8, artist, title)) media_card.meta(artist, 51009, .secondary);
+    } else {
+        components.heroTitle(@src(), title, compact);
+        components.metaLine(@src(), &.{ artist, count, latest_date });
+    }
     if (view.episode_count > 0 and view.episode_offset == 0) {
         var actions = dvui.box(@src(), .{ .dir = .horizontal }, .{ .margin = .{ .x = 0, .y = theme.spacing.lg, .w = 0, .h = 0 } });
         defer actions.deinit();
-        if (components.heroButton(@src(), icons.tvg.lucide.play, episode_pure.heroPlayLabel(latest), .primary, 51010))
+        const play_latest = if (phone)
+            components.actionButton(@src(), episode_pure.heroPlayLabel(latest), .primary, 51010)
+        else
+            components.heroButton(@src(), icons.tvg.lucide.play, episode_pure.heroPlayLabel(latest), .primary, 51010);
+        if (play_latest)
             _ = podcasts.playEpisodeAtGeneration(0, view.generation);
     }
 }

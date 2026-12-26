@@ -262,7 +262,7 @@ pub fn copyReaderSnapshot(out: *ReaderSnapshot) void {
         @memcpy(row.title_buf[0..row.title_len], nr_titles[idx][0..row.title_len]);
         row.url_len = @min(nr_url_lens[idx], row.url_buf.len);
         @memcpy(row.url_buf[0..row.url_len], nr_urls[idx][0..row.url_len]);
-        row.source = @intFromEnum(nr_source[idx]);
+        row.source = @backingInt(nr_source[idx]);
         row.metadata = nr_metadata[idx];
     }
     out.chapter_count = @min(ch_count, MAX_CHAPTERS);
@@ -295,7 +295,7 @@ pub fn resultRow(i: usize) ?ListRow {
     @memcpy(out.title_buf[0..out.title_len], nr_titles[i][0..out.title_len]);
     out.url_len = @min(nr_url_lens[i], out.url_buf.len);
     @memcpy(out.url_buf[0..out.url_len], nr_urls[i][0..out.url_len]);
-    out.source = @intFromEnum(nr_source[i]);
+    out.source = @backingInt(nr_source[i]);
     out.metadata = nr_metadata[i];
     return out;
 }
@@ -315,7 +315,7 @@ pub fn chapterRow(i: usize) ?ListRow {
     @memcpy(out.title_buf[0..out.title_len], ch_titles[i][0..out.title_len]);
     out.url_len = @min(ch_url_lens[i], out.url_buf.len);
     @memcpy(out.url_buf[0..out.url_len], ch_urls[i][0..out.url_len]);
-    out.source = @intFromEnum(open_source);
+    out.source = @backingInt(open_source);
     return out;
 }
 
@@ -1078,7 +1078,7 @@ pub fn openNovel(idx: usize) void {
 
     // Snapshot the selected work (source + title + URL) BEFORE spawning — the
     // search grid can be reordered by a fresh search while chapters load.
-    open_source = @enumFromInt(row.source);
+    open_source = @fromBackingInt(@intCast(row.source));
 
     const tlen = @min(row.title_len, state.app.novels.work_title.len);
     @memcpy(state.app.novels.work_title[0..tlen], row.title_buf[0..tlen]);
@@ -2000,7 +2000,7 @@ fn saveResume(chapter: usize) void {
 pub fn openDeepLink(link: []const u8) void {
     const parsed = pure.parseDeepLink(link) orelse return;
     const src = std.meta.stringToEnum(NovelSource, parsed.source) orelse return;
-    openCatalogResult(@intFromEnum(src), parsed.title, parsed.url);
+    openCatalogResult(@backingInt(src), parsed.title, parsed.url);
 }
 
 /// Open an immutable universal-search identity without touching the browse
@@ -2014,7 +2014,7 @@ pub fn openConfiguredWork(source: []const u8, title: []const u8, url: []const u8
     const normalized = std.mem.trimEnd(u8, base, "/");
     if (!std.mem.startsWith(u8, url, normalized) or url.len <= normalized.len or url[normalized.len] != '/') return false;
     if (!std.mem.startsWith(u8, normalized, "https://") or std.mem.indexOfAny(u8, url, "\r\n\x00") != null) return false;
-    openCatalogResult(@intFromEnum(src), title, url);
+    openCatalogResult(@backingInt(src), title, url);
     return true;
 }
 
@@ -2260,7 +2260,7 @@ fn renderSearchView() void {
         if (state.app.novels.is_loading.load(.acquire)) {
             const width = @import("../core/scale_pure.zig").layoutUnits(dvui.windowRect().w, state.app.ui_scale);
             const grid = novelGrid(width);
-            media_card.skeletonGrid(@src(), 98000, grid.count, grid.card_w, .poster, NOVEL_FOOTER, 2);
+            media_card.skeletonGrid(@src(), 98000, grid.count, grid.card_w, .poster, novelFooter(), 2);
         } else {
             components.emptyState(
                 icons.tvg.lucide.@"book-open",
@@ -2284,7 +2284,7 @@ fn renderSearchView() void {
     const cols = grid.count;
     const rows = (count + cols - 1) / cols;
     // Fixed row pitch from the shared card (cover + measured footer + margins).
-    const row_h: f32 = media_card.rowPitch(grid.card_w, .poster, NOVEL_FOOTER);
+    const row_h: f32 = media_card.rowPitch(grid.card_w, .poster, novelFooter());
     const win = tmdb_pure.visibleRows(rows, row_h, scroll.si.viewport.y, scroll.si.viewport.h, 2);
     if (win.first > 0) {
         var sp = dvui.box(@src(), .{}, .{
@@ -2407,6 +2407,10 @@ const NOVEL_CARD_TARGET_W: f32 = 150;
 /// Horizontal padding on each grid row.
 const NOVEL_ROW_PAD: f32 = 8;
 
+fn novelFooter() media_card.Footer {
+    return if (media_card.phone()) .{ .title_lines = 2, .meta_lines = 1 } else NOVEL_FOOTER;
+}
+
 fn novelGrid(viewport_width: f32) media_card.pure.Columns {
     return media_card.gridColumns(.poster, @max(1, viewport_width - 2 * NOVEL_ROW_PAD), NOVEL_CARD_TARGET_W, 1, 64);
 }
@@ -2414,10 +2418,10 @@ fn novelGrid(viewport_width: f32) media_card.pure.Columns {
 fn renderNovelCard(item: ListRow, index: usize, card_width: f32) void {
     var name_buf: [256]u8 = undefined;
     const name = safeUtf8Buf(item.title(), &name_buf);
-    const source: NovelSource = @enumFromInt(item.source);
+    const source: NovelSource = @fromBackingInt(@intCast(item.source));
 
     // min == max height (inside media_card.begin) → uniform row pitch.
-    var card = media_card.begin(@src(), .{ .id = 52000 + index, .width = card_width, .aspect = .poster, .footer = NOVEL_FOOTER });
+    var card = media_card.begin(@src(), .{ .id = 52000 + index, .width = card_width, .aspect = .poster, .footer = novelFooter() });
     defer card.end();
     if (@import("builtin").is_test) native_card_rects[index] = card.outer.data().borderRectScale().r;
 
@@ -2437,13 +2441,18 @@ fn renderNovelCard(item: ListRow, index: usize, card_width: f32) void {
         else
             subtitle;
     }
-    media_card.meta(subtitle_text, 56500 + index, .secondary);
-    media_card.meta(novelSourceLabel(source), 58000 + index, .accent);
+    if (media_card.phone()) {
+        media_card.meta(if (item.metadata.author_len > 0) safeUtf8(item.metadata.author()) else novelSourceLabel(source), 56500 + index, .secondary);
+    } else {
+        media_card.meta(subtitle_text, 56500 + index, .secondary);
+        media_card.meta(novelSourceLabel(source), 58000 + index, .accent);
+    }
 
     if (open_cover or open_title) openNovel(index);
 }
 
 fn renderChaptersView() void {
+    const phone = media_card.phone();
     // Header: back to search + the work title.
     {
         var hrow = dvui.box(@src(), .{ .dir = .horizontal }, .{
@@ -2458,14 +2467,18 @@ fn renderChaptersView() void {
             .id_extra = 1,
             .color_text = .{ .color = theme.colors.text_secondary },
             .gravity_y = 0.5,
-            .padding = .{ .x = 4, .y = 4, .w = 4, .h = 4 },
+            .min_size_content = if (phone) .{ .w = 20, .h = 20 } else .{},
+            .margin = if (phone) dvui.Rect.all(0) else null,
+            .padding = if (phone) dvui.Rect.all(12) else dvui.Rect.all(4),
         })) {
             state.app.novels.view = .search;
         }
 
         var title_buf: [256]u8 = undefined;
         const title = safeUtf8Buf(state.app.novels.work_title[0..state.app.novels.work_title_len], &title_buf);
-        _ = dvui.label(@src(), "{s}", .{title}, .{
+        if (phone) {
+            @import("../ui/detail_phone.zig").title(title);
+        } else _ = dvui.label(@src(), "{s}", .{title}, .{
             .color_text = .{ .color = theme.colors.text_primary },
             .gravity_y = 0.5,
             .margin = .{ .x = 8, .y = 0, .w = 0, .h = 0 },
@@ -2498,6 +2511,7 @@ fn renderChaptersView() void {
         const resume_label = std.fmt.bufPrint(&resume_buf, "Resume — chapter {d}", .{resume_ch + 1}) catch "Resume";
         if (dvui.button(@src(), resume_label, .{}, .{
             .id_extra = 90001,
+            .min_size_content = .{ .h = if (phone) 28 else 0 },
             .expand = .horizontal,
             .color_fill = .{ .color = theme.colors.accent },
             .color_text = .{ .color = theme.colors.text_on_accent },
@@ -2509,22 +2523,26 @@ fn renderChaptersView() void {
         }
     }
 
-    {
+    if (!phone or ch_offset > 0 or ch_has_more) {
         var paging = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal });
         defer paging.deinit();
-        if (ch_offset > 0 and components.actionButton(@src(), "Previous chapters", .secondary, 90002)) loadChapterWindow(ch_offset -| MAX_CHAPTERS);
-        _ = dvui.label(@src(), "Chapters {d}–{d} of {d}{s}", .{ ch_offset + 1, ch_offset + count, ch_total, if (ch_has_more) "+" else "" }, .{ .color_text = .{ .color = theme.colors.text_secondary } });
-        if (ch_has_more and components.actionButton(@src(), "Next chapters", .secondary, 90003)) loadChapterWindow(ch_offset + MAX_CHAPTERS);
+        if (ch_offset > 0 and (if (phone) components.iconButtonTouch(@src(), icons.tvg.lucide.@"chevron-left", "Previous chapters", 44, 20) else components.actionButton(@src(), "Previous chapters", .secondary, 90002))) loadChapterWindow(ch_offset -| MAX_CHAPTERS);
+        if (phone) {
+            _ = dvui.label(@src(), "{d}–{d} / {d}{s}", .{ ch_offset + 1, ch_offset + count, ch_total, if (ch_has_more) "+" else "" }, .{ .gravity_y = 0.5, .color_text = .{ .color = theme.colors.text_secondary } });
+        } else _ = dvui.label(@src(), "Chapters {d}–{d} of {d}{s}", .{ ch_offset + 1, ch_offset + count, ch_total, if (ch_has_more) "+" else "" }, .{ .color_text = .{ .color = theme.colors.text_secondary } });
+        if (ch_has_more and (if (phone) components.iconButtonTouch(@src(), icons.tvg.lucide.@"chevron-right", "Next chapters", 44, 20) else components.actionButton(@src(), "Next chapters", .secondary, 90003))) loadChapterWindow(ch_offset + MAX_CHAPTERS);
     }
 
     var scroll = dvui.scrollArea(@src(), .{}, .{
+        .id_extra = ch_offset,
         .expand = .both,
         .background = true,
         .color_fill = .{ .color = theme.colors.bg_surface },
     });
     defer scroll.deinit();
 
-    const row_h: f32 = 40;
+    // Include both two-point margins and the eight-point vertical padding.
+    const row_h: f32 = if (phone) 48 else 40;
     const win = tmdb_pure.visibleRows(count, row_h, scroll.si.viewport.y, scroll.si.viewport.h, 4);
     if (win.first > 0) {
         var sp = dvui.box(@src(), .{}, .{
@@ -2543,8 +2561,8 @@ fn renderChaptersView() void {
         if (dvui.button(@src(), safe, .{}, .{
             .id_extra = i,
             .expand = .horizontal,
-            .min_size_content = .{ .w = 0, .h = 20 },
-            .max_size_content = .{ .w = std.math.floatMax(f32), .h = 20 },
+            .min_size_content = .{ .w = 0, .h = row_h - 20 },
+            .max_size_content = .{ .w = std.math.floatMax(f32), .h = row_h - 20 },
             .color_fill = .{ .color = theme.colors.bg_elevated },
             .color_text = .{ .color = theme.colors.text_primary },
             .corners = theme.dims.rad_sm,
@@ -2566,6 +2584,7 @@ fn renderChaptersView() void {
 }
 
 fn renderReaderView() void {
+    const phone = media_card.phone();
     // Keyboard: Esc → chapter list; [ / ] → prev / next chapter; +/- font size.
     for (dvui.events()) |*e| {
         if (e.handled) continue;
@@ -2588,6 +2607,8 @@ fn renderReaderView() void {
         }
     }
 
+    var lbl_buf: [160]u8 = undefined;
+    const label = safeUtf8Buf(state.app.novels.chapter_label[0..state.app.novels.chapter_label_len], &lbl_buf);
     // ── Reader toolbar ──
     {
         var bar = dvui.box(@src(), .{ .dir = .horizontal }, .{
@@ -2602,14 +2623,16 @@ fn renderReaderView() void {
             .id_extra = 1,
             .color_text = .{ .color = theme.colors.text_secondary },
             .gravity_y = 0.5,
-            .padding = .{ .x = 4, .y = 4, .w = 4, .h = 4 },
+            .min_size_content = if (phone) .{ .w = 20, .h = 20 } else .{},
+            .margin = if (phone) dvui.Rect.all(0) else null,
+            .padding = if (phone) dvui.Rect.all(12) else dvui.Rect.all(4),
         })) {
             state.app.novels.view = .chapters;
         }
 
-        var lbl_buf: [160]u8 = undefined;
-        const label = safeUtf8Buf(state.app.novels.chapter_label[0..state.app.novels.chapter_label_len], &lbl_buf);
-        _ = dvui.label(@src(), "{s}", .{label}, .{
+        var ordinal_buf: [32]u8 = undefined;
+        const short = std.fmt.bufPrint(&ordinal_buf, "Ch. {d}", .{state.app.novels.current_chapter + 1}) catch "";
+        _ = dvui.label(@src(), "{s}", .{if (phone) short else label}, .{
             .color_text = .{ .color = theme.colors.text_primary },
             .gravity_y = 0.5,
             .margin = .{ .x = 8, .y = 0, .w = 0, .h = 0 },
@@ -2623,7 +2646,9 @@ fn renderReaderView() void {
             .id_extra = 2,
             .color_text = .{ .color = theme.colors.text_secondary },
             .gravity_y = 0.5,
-            .padding = .{ .x = 4, .y = 4, .w = 4, .h = 4 },
+            .min_size_content = if (phone) .{ .w = 20, .h = 20 } else .{},
+            .margin = if (phone) dvui.Rect.all(0) else null,
+            .padding = if (phone) dvui.Rect.all(12) else dvui.Rect.all(4),
         })) {
             state.app.novels.font_scale = @max(0.7, state.app.novels.font_scale - 0.1);
         }
@@ -2631,7 +2656,9 @@ fn renderReaderView() void {
             .id_extra = 3,
             .color_text = .{ .color = theme.colors.text_secondary },
             .gravity_y = 0.5,
-            .padding = .{ .x = 4, .y = 4, .w = 4, .h = 4 },
+            .min_size_content = if (phone) .{ .w = 20, .h = 20 } else .{},
+            .margin = if (phone) dvui.Rect.all(0) else null,
+            .padding = if (phone) dvui.Rect.all(12) else dvui.Rect.all(4),
         })) {
             state.app.novels.font_scale = @min(2.0, state.app.novels.font_scale + 0.1);
         }
@@ -2641,7 +2668,9 @@ fn renderReaderView() void {
             .id_extra = 4,
             .color_text = .{ .color = if (state.app.novels.current_chapter > 0) theme.colors.text_primary else theme.colors.text_tertiary },
             .gravity_y = 0.5,
-            .padding = .{ .x = 4, .y = 4, .w = 4, .h = 4 },
+            .min_size_content = if (phone) .{ .w = 20, .h = 20 } else .{},
+            .margin = if (phone) dvui.Rect.all(0) else null,
+            .padding = if (phone) dvui.Rect.all(12) else dvui.Rect.all(4),
         })) {
             prevChapter();
         }
@@ -2649,7 +2678,9 @@ fn renderReaderView() void {
             .id_extra = 5,
             .color_text = .{ .color = if (state.app.novels.current_chapter + 1 < ch_total or ch_has_more) theme.colors.text_primary else theme.colors.text_tertiary },
             .gravity_y = 0.5,
-            .padding = .{ .x = 4, .y = 4, .w = 4, .h = 4 },
+            .min_size_content = if (phone) .{ .w = 20, .h = 20 } else .{},
+            .margin = if (phone) dvui.Rect.all(0) else null,
+            .padding = if (phone) dvui.Rect.all(12) else dvui.Rect.all(4),
         })) {
             nextChapter();
         }
@@ -2676,6 +2707,7 @@ fn renderReaderView() void {
 
     // ── Scrollable, comfortably-wide reading column ──
     var scroll = dvui.scrollArea(@src(), .{}, .{
+        .id_extra = state.app.novels.current_chapter,
         .expand = .both,
         .background = true,
         .color_fill = .{ .color = theme.colors.bg_surface },
@@ -2691,7 +2723,13 @@ fn renderReaderView() void {
     });
     defer column.deinit();
 
-    const font = dvui.themeGet().font_body.withSize(16 * state.app.novels.font_scale);
+    if (phone and label.len > 0) {
+        @import("../ui/detail_phone.zig").title(label);
+        var space = dvui.box(@src(), .{}, .{ .min_size_content = .{ .h = theme.spacing.lg } });
+        space.deinit();
+    }
+    const base_font = dvui.themeGet().font_body.withSize(16 * state.app.novels.font_scale);
+    const font = if (phone) base_font.withLineHeight(theme.line_height.relaxed) else base_font;
 
     var tl = dvui.textLayout(@src(), .{}, .{ .expand = .horizontal, .background = false });
     // Chunk the text so a single addText never exceeds the UTF-8 safety buffer.

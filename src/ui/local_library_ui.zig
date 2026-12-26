@@ -128,7 +128,23 @@ var edit_id: i64 = 0;
 var edit_title: [256]u8 = std.mem.zeroes([256]u8);
 var edit_kind: [16]u8 = std.mem.zeroes([16]u8);
 
+var phone_expanded = false;
 pub fn render() void {
+    const phone = @import("builtin").os.tag == .ios and @import("media_card.zig").phone();
+    if (phone) {
+        if (dvui.button(@src(), if (phone_expanded) "Hide local library" else "Local library", .{}, .{
+            .expand = .horizontal,
+            .background = true,
+            .corners = theme.dims.rad_md,
+            .color_fill = .{ .color = theme.colors.bg_surface },
+            .color_text = .{ .color = theme.colors.text_primary },
+            .min_size_content = .{ .h = 28 },
+            .padding = dvui.Rect.all(10),
+            .margin = dvui.Rect.all(10),
+        })) phone_expanded = !phone_expanded;
+        if (!phone_expanded) return;
+    }
+
     // Premium pass: a quiet surface (no border), title-size heading, themed
     // components throughout; Import folder is the panel's one primary action.
     var panel = dvui.box(@src(), .{ .dir = .vertical }, .{
@@ -136,8 +152,8 @@ pub fn render() void {
         .background = true,
         .color_fill = @import("color_compat.zig").wrap(theme.colors.bg_surface),
         .corners = theme.dims.rad_md,
-        .padding = dvui.Rect.all(theme.spacing.lg),
-        .margin = dvui.Rect.all(theme.spacing.xl),
+        .padding = dvui.Rect.all(if (phone) theme.spacing.sm else theme.spacing.lg),
+        .margin = dvui.Rect.all(if (phone) theme.spacing.sm else theme.spacing.xl),
     });
     defer panel.deinit();
 

@@ -433,7 +433,7 @@ const ANIME_BLOB_CAP: usize = 128 * 1024;
 
 fn animeCacheKey(buf: []u8) []const u8 {
     return std.fmt.bufPrint(buf, "anime:trending:v2:{d}:sfw:{d}", .{
-        @intFromEnum(trend_filter),
+        @backingInt(trend_filter),
         @intFromBool(state.app.nsfw_filter_enabled),
     }) catch "anime:trending";
 }
@@ -2999,14 +2999,28 @@ pub fn renderContent() void {
         if (sel_idx < state.app.anime.result_count) {
             retryScraperEpisodesWhenDue(sel_idx);
             const r = state.app.anime.results[sel_idx];
-            const gutter = theme.spacing.xl;
+            const phone = media_card.phone();
+            const gutter = if (phone) theme.spacing.sm else theme.spacing.xl;
+            // A landscape phone cannot fit a fixed hero and a nested grid.
+            const page_scroll: ?*dvui.ScrollAreaWidget = if (phone) dvui.scrollArea(@src(), .{
+                .scroll_info = &episode_scroll_info,
+                .horizontal = .none,
+                .vertical_bar = .auto_overlay,
+            }, .{ .expand = .both, .background = false }) else null;
+            defer if (page_scroll) |area| area.deinit();
+            const content: ?*dvui.BoxWidget = if (phone) dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal }) else null;
+            defer if (content) |col| col.deinit();
             {
                 var navigation = dvui.box(@src(), .{ .dir = .horizontal }, .{
                     .expand = .horizontal,
                     .padding = .{ .x = theme.spacing.md, .y = theme.spacing.sm, .w = gutter, .h = 0 },
                 });
                 defer navigation.deinit();
-                if (components.iconButton(@src(), icons.tvg.lucide.@"arrow-left", "Back to anime", false)) {
+                const back = if (phone)
+                    components.iconButtonTouch(@src(), icons.tvg.lucide.@"chevron-left", "Back to anime", 44, 20)
+                else
+                    components.iconButton(@src(), icons.tvg.lucide.@"arrow-left", "Back to anime", false);
+                if (back) {
                     _ = scraper_episode_gen.fetchAdd(1, .acq_rel);
                     clearScraperEpisodeFailure();
                     state.app.anime.is_loading.store(false, .release);
@@ -3025,7 +3039,7 @@ pub fn renderContent() void {
             //    → no second fetch for the same URL). ──
             const page_w = dvui.parentGet().data().contentRect().w;
             const compact = page_w > 1 and page_w < 640;
-            const poster_size: dvui.Size = if (compact) .{ .w = 88, .h = 132 } else .{ .w = 132, .h = 198 };
+            const poster_size: dvui.Size = if (phone) .{ .w = 84, .h = 126 } else if (compact) .{ .w = 88, .h = 132 } else .{ .w = 132, .h = 198 };
             {
                 const item = &state.app.anime.results[sel_idx];
                 var head = dvui.box(@src(), .{ .dir = .horizontal }, .{
@@ -3066,12 +3080,13 @@ pub fn renderContent() void {
                     var info = dvui.box(@src(), .{ .dir = .vertical }, .{
                         .id_extra = 74,
                         .expand = .horizontal,
-                        .padding = .{ .x = theme.spacing.xl, .y = theme.spacing.xs, .w = 0, .h = 0 },
+                        .padding = .{ .x = if (phone) theme.spacing.md else theme.spacing.xl, .y = theme.spacing.xs, .w = 0, .h = 0 },
                     });
                     defer info.deinit();
 
                     var tn_buf: [160]u8 = undefined;
-                    components.heroTitle(@src(), safeUtf8Buf(r.name[0..r.name_len], &tn_buf), compact);
+                    const title = safeUtf8Buf(r.name[0..r.name_len], &tn_buf);
+                    if (phone) @import("../ui/detail_phone.zig").title(title) else components.heroTitle(@src(), title, compact);
 
                     // "TV · 2024 · 24 eps · 8.1 · Airing" — one quiet line.
                     {
@@ -3081,11 +3096,11 @@ pub fn renderContent() void {
                         const year = if (r.year > 0) (std.fmt.bufPrint(&year_buf, "{d}", .{r.year}) catch "") else "";
                         const eps = if (r.episodes > 0) (std.fmt.bufPrint(&eps_buf, "{d} eps", .{r.episodes}) catch "") else "";
                         const score = if (r.score > 0) (std.fmt.bufPrint(&score_buf, "{d:.1}", .{r.score}) catch "") else "";
-                        components.metaLine(@src(), &.{ r.atype[0..@min(r.atype_len, r.atype.len)], year, eps, score, if (r.airing) "Airing" else "" });
+                        if (phone) components.metaLine(@src(), &.{ year, eps, score }) else components.metaLine(@src(), &.{ r.atype[0..@min(r.atype_len, r.atype.len)], year, eps, score, if (r.airing) "Airing" else "" });
                     }
 
                     // Three relaxed lines keep the episode browser above the fold.
-                    if (r.overview_len > 0) {
+                    if (!phone and r.overview_len > 0) {
                         var ov_buf: [512]u8 = undefined;
                         const ov_font = dvui.themeGet().font_body.withLineHeight(theme.line_height.relaxed);
                         var overview = dvui.textLayout(@src(), .{}, .{
@@ -3102,7 +3117,7 @@ pub fn renderContent() void {
                     }
 
                     if (state.app.anime.episode_count > 0) {
-                        var actions = dvui.box(@src(), .{ .dir = .horizontal }, .{
+                        var actions = dvui.box(@src(), .{ .dir = if (phone) .vertical else .horizontal }, .{
                             .expand = .horizontal,
                             .padding = .{ .x = 0, .y = theme.spacing.md, .w = 0, .h = 0 },
                         });
@@ -3122,12 +3137,12 @@ pub fn renderContent() void {
                         if (!details_loading and episode_failed.load(.acquire)) {
                             if (components.heroButton(@src(), icons.tvg.lucide.@"refresh-cw", "Retry details", .secondary, 62)) loadEpisodes(sel_idx);
                         }
-                        _ = dvui.label(@src(), "{d} episodes · {d} watched", .{ state.app.anime.episode_count, watched_n }, .{
+                        if (!phone) _ = dvui.label(@src(), "{d} episodes · {d} watched", .{ state.app.anime.episode_count, watched_n }, .{
                             .color_text = .{ .color = theme.colors.text_secondary },
                             .gravity_y = 0.5,
                             .padding = .{ .x = theme.spacing.sm, .y = 0, .w = 0, .h = 0 },
                         });
-                        if (details_loading) {
+                        if (!phone and details_loading) {
                             _ = dvui.label(@src(), "Loading details…", .{}, .{
                                 .color_text = .{ .color = theme.colors.text_tertiary },
                                 .gravity_y = 0.5,
@@ -3138,10 +3153,22 @@ pub fn renderContent() void {
                 }
             }
 
-            // ── Seasons & Related rail (Jikan relations) ──
-            if (state.app.anime.relation_count > 0 or state.app.anime.relations_loading) {
-                renderRelationsRail();
-            }
+            const related = state.app.anime.relation_count > 0 or state.app.anime.relations_loading;
+            if (phone and (related or r.overview_len > 0)) {
+                const id = dvui.Id.extendId(page.data().id, @src(), sel_idx);
+                var expanded = dvui.dataGet(null, id, "details", bool) orelse false;
+                if (components.actionButton(@src(), if (expanded) "Hide details" else "Show details", .secondary, 7071)) {
+                    expanded = !expanded;
+                    dvui.dataSet(null, id, "details", expanded);
+                }
+                if (expanded) {
+                    if (r.overview_len > 0) {
+                        var buf: [512]u8 = undefined;
+                        components.bodyText(@src(), safeUtf8Buf(r.overview[0..@min(r.overview_len, r.overview.len)], &buf), theme.colors.text_secondary);
+                    }
+                    if (related) renderRelationsRail();
+                }
+            } else if (related) renderRelationsRail();
 
             // Episode cards
             if (state.app.anime.episode_count > 0) {
@@ -3198,18 +3225,22 @@ const EP_MARGIN: f32 = theme.spacing.md / 2;
 // the watched toggle appears on hover / keyboard focus and in the context menu.
 fn renderEpisodeGrid(sel_idx: usize, tint: ?@import("../core/artwork_tint_pure.zig").Rgb) void {
     const a = &state.app.anime;
-    var scroll = dvui.scrollArea(@src(), .{ .scroll_info = &episode_scroll_info, .horizontal = .none, .vertical_bar = .auto_overlay }, .{
+    const phone = media_card.phone();
+    const scroll: ?*dvui.ScrollAreaWidget = if (phone) null else dvui.scrollArea(@src(), .{ .scroll_info = &episode_scroll_info, .horizontal = .none, .vertical_bar = .auto_overlay }, .{
         .expand = .both,
         .padding = .{ .x = theme.spacing.xl - EP_MARGIN, .y = 0, .w = theme.spacing.xl - EP_MARGIN, .h = theme.spacing.lg },
         .border = dvui.Rect.all(0),
         .background = false,
     });
-    defer scroll.deinit();
-    const avail = @max(1, scroll.data().contentRect().w - 8);
+    defer if (scroll) |area| area.deinit();
+    const grid: ?*dvui.BoxWidget = if (phone) dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal }) else null;
+    defer if (grid) |col| col.deinit();
+    const header_h = if (grid) |col| col.data().rect.y else 0;
+    const avail = @max(1, dvui.parentGet().data().contentRect().w - 8);
     const layout = catalog.episodeGrid(avail, a.episode_count);
     const card_w = episode_card.cardWidth(avail, layout.columns, EP_MARGIN);
     const pitch = media_card.pure.rowPitch(media_card.coverHeight(card_w, .wide), media_card.footerHeight(EP_FOOTER), EP_MARGIN);
-    const visible = @import("tmdb_pure.zig").visibleRows(layout.rows, pitch, episode_scroll_info.viewport.y, episode_scroll_info.viewport.h, 2);
+    const visible = @import("tmdb_pure.zig").visibleRows(layout.rows, pitch, @max(0, episode_scroll_info.viewport.y - header_h), episode_scroll_info.viewport.h, 2);
     const next = nextUnwatchedEp();
     if (visible.first > 0) {
         var spacer = dvui.box(@src(), .{}, .{ .min_size_content = .{ .w = 1, .h = pitch * @as(f32, @floatFromInt(visible.first)) }, .padding = dvui.Rect.all(0) });
@@ -3554,13 +3585,13 @@ fn renderModeToolbar() void {
     if (@import("builtin").is_test) native_toolbar_rect = bar.rect();
 
     const modes = [_]browse_filters.Item{
-        .{ .id = @intFromEnum(state.AnimeMode.trending), .label = "Trending", .icon = icons.tvg.lucide.compass, .presentation = .icon },
-        .{ .id = @intFromEnum(state.AnimeMode.seasonal), .label = "Seasonal", .icon = icons.tvg.lucide.leaf, .presentation = .icon },
-        .{ .id = @intFromEnum(state.AnimeMode.calendar), .label = "Calendar", .icon = icons.tvg.lucide.calendar, .presentation = .icon },
-        .{ .id = @intFromEnum(state.AnimeMode.search), .label = "Search", .icon = icons.tvg.lucide.search, .presentation = .icon, .visible = @import("../ui/browse_layout_pure.zig").showLocalSearch(state.app.page_shell_enabled) },
-        .{ .id = @intFromEnum(state.AnimeMode.mylist), .label = "My List", .icon = icons.tvg.lucide.bookmark, .presentation = .icon },
+        .{ .id = @backingInt(state.AnimeMode.trending), .label = "Trending", .icon = icons.tvg.lucide.compass, .presentation = .icon },
+        .{ .id = @backingInt(state.AnimeMode.seasonal), .label = "Seasonal", .icon = icons.tvg.lucide.leaf, .presentation = .icon },
+        .{ .id = @backingInt(state.AnimeMode.calendar), .label = "Calendar", .icon = icons.tvg.lucide.calendar, .presentation = .icon },
+        .{ .id = @backingInt(state.AnimeMode.search), .label = "Search", .icon = icons.tvg.lucide.search, .presentation = .icon, .visible = @import("../ui/browse_layout_pure.zig").showLocalSearch(state.app.page_shell_enabled) },
+        .{ .id = @backingInt(state.AnimeMode.mylist), .label = "My List", .icon = icons.tvg.lucide.bookmark, .presentation = .icon },
     };
-    if (bar.menu(@src(), .{ .items = &modes, .selected = if (state.app.anime.sched_view) null else @intFromEnum(state.app.anime.mode) })) |id| setMode(@enumFromInt(id));
+    if (bar.menu(@src(), .{ .items = &modes, .selected = if (state.app.anime.sched_view) null else @backingInt(state.app.anime.mode) })) |id| setMode(@fromBackingInt(@intCast(id)));
     // ── "Airing this week" view toggle (AniList schedule) — a VIEW, not a mode,
     //    so it's a separate toggle rather than another mode tab. ──
     {
@@ -3586,14 +3617,14 @@ fn renderModeToolbar() void {
         .trending => {
             toolbarDivider(889);
             const filters = [_]browse_filters.Item{
-                .{ .id = @intFromEnum(TrendFilter.airing), .label = "Airing", .icon = icons.tvg.lucide.radio },
-                .{ .id = @intFromEnum(TrendFilter.top), .label = "Top", .icon = icons.tvg.lucide.trophy },
-                .{ .id = @intFromEnum(TrendFilter.bypopularity), .label = "Popular", .icon = icons.tvg.lucide.flame },
-                .{ .id = @intFromEnum(TrendFilter.upcoming), .label = "Upcoming", .icon = icons.tvg.lucide.hourglass },
-                .{ .id = @intFromEnum(TrendFilter.lists), .label = "Lists", .icon = icons.tvg.lucide.list, .visible = listsBase() != null },
+                .{ .id = @backingInt(TrendFilter.airing), .label = "Airing", .icon = icons.tvg.lucide.radio },
+                .{ .id = @backingInt(TrendFilter.top), .label = "Top", .icon = icons.tvg.lucide.trophy },
+                .{ .id = @backingInt(TrendFilter.bypopularity), .label = "Popular", .icon = icons.tvg.lucide.flame },
+                .{ .id = @backingInt(TrendFilter.upcoming), .label = "Upcoming", .icon = icons.tvg.lucide.hourglass },
+                .{ .id = @backingInt(TrendFilter.lists), .label = "Lists", .icon = icons.tvg.lucide.list, .visible = listsBase() != null },
             };
-            if (bar.menu(@src(), .{ .items = &filters, .selected = @intFromEnum(trend_filter) })) |id| {
-                const filter: TrendFilter = @enumFromInt(id);
+            if (bar.menu(@src(), .{ .items = &filters, .selected = @backingInt(trend_filter) })) |id| {
+                const filter: TrendFilter = @fromBackingInt(@intCast(id));
                 if (filter != trend_filter) {
                     trend_filter = filter;
                     state.app.anime.last_fetch_s = 0;

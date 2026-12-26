@@ -300,6 +300,12 @@ static bool get_file_piece_range(const lt::torrent_handle& h, int file_idx,
     return true;
 }
 
+[[maybe_unused]] static void prime_stream_header(lt::torrent_handle& h, int first_piece) {
+    const lt::piece_index_t header(first_piece);
+    h.piece_priority(header, lt::top_priority);
+    h.set_piece_deadline(header, 0);
+}
+
 // ─── Helper: Apply deadline-based sliding window at a piece position ───
 // This is the core qBittorrent/Popcorn Time streaming pattern.
 // Instead of sequential_download, we tell libtorrent exactly WHICH pieces
@@ -447,7 +453,13 @@ extern "C" TorrentSession torrent_init() {
     pack.set_int(lt::settings_pack::max_allowed_in_request_queue, 250);
     pack.set_bool(lt::settings_pack::allow_multiple_connections_per_ip, true);
     pack.set_int(lt::settings_pack::handshake_timeout, 5);
-#if (defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE) || defined(__ANDROID__)
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+    // Bound simultaneous sockets and initial handshakes while streaming.
+    // Keep the playhead deadlines and throughput limits independent.
+    pack.set_int(lt::settings_pack::connections_limit, 80);
+    pack.set_int(lt::settings_pack::torrent_connect_boost, 32);
+    pack.set_int(lt::settings_pack::connection_speed, 20);
+#elif defined(__ANDROID__)
     // Phones: 800 peers and 200 connection attempts/s keep the radio awake and
     // the network thread busy (heat, battery) long after a stream has enough
     // bandwidth. 200 peers still saturate a phone link; the start-up burst
@@ -907,9 +919,18 @@ extern "C" int torrent_poll(TorrentSession session, int torrent_id, int target_f
 
             // ── Initial streaming window: deadline-based (NOT sequential) ──
             // Also re-apply if the file changed (ready_flag was reset by file_priority set)
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+            // Cached metadata sets ready_flag before any piece deadline exists.
+            const bool first_selection = !node->memory && target_file_idx >= 0 && node->last_deadline_piece < 0;
+            if (!node->ready_flag || first_selection) {
+                // A 40-piece window can exceed 600 MiB on large 4K files.
+                // Let stream_gate pin the byte-sized head and index ranges.
+                if (!node->memory) prime_stream_header(node->handle, first_piece);
+                else apply_node_window(node, first_piece, first_piece, last_piece, 40);
+#else
             if (!node->ready_flag) {
-                // Set deadlines on first 40 pieces for smooth startup
                 apply_node_window(node, first_piece, first_piece, last_piece, 40);
+#endif
                 node->ready_flag = true;
                 node->last_deadline_piece = first_piece;
             }

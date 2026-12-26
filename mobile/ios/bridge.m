@@ -1,5 +1,6 @@
 #import <UIKit/UIKit.h>
 #import <AVFoundation/AVFoundation.h>
+#import <NaturalLanguage/NaturalLanguage.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <WebKit/WebKit.h>
 #import <ImageIO/ImageIO.h>
@@ -11,6 +12,9 @@
 void opal_ios_prepare_environment(void) {
     // Immersive: the home indicator fades out until the bottom edge is touched.
     SDL_SetHint(SDL_HINT_IOS_HIDE_HOME_INDICATOR, "1");
+    SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "1");
+    // Catalog, queue and offline playback bypass the UIKit file picker.
+    [AVAudioSession.sharedInstance setCategory:AVAudioSessionCategoryPlayback mode:AVAudioSessionModeMoviePlayback options:0 error:nil];
     NSFileManager *files = NSFileManager.defaultManager;
     NSURL *support = [files URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject;
     NSURL *cache = [files URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
@@ -168,9 +172,24 @@ void opal_ios_import(void) {
     picker.delegate = documents; picker.allowsMultipleSelection = NO;
     [presenter() presentViewController:picker animated:YES completion:nil];
 }
+bool opal_ios_music_check(void) {
+    static int cached = -1;
+    if (cached < 0) cached = [NSProcessInfo.processInfo.arguments containsObject:@"--music-check"];
+    return cached;
+}
+bool opal_ios_content_check(void) {
+    static int cached = -1;
+    if (cached < 0) cached = [NSProcessInfo.processInfo.arguments containsObject:@"--content-check"];
+    return cached;
+}
+bool opal_ios_phone_check(void) {
+    static int cached = -1;
+    if (cached < 0) cached = opal_ios_music_check() || opal_ios_content_check() || [NSProcessInfo.processInfo.arguments containsObject:@"--phone-check"];
+    return cached;
+}
 bool opal_ios_ui_test(void) {
     static int cached = -1;
-    if (cached < 0) cached = [NSProcessInfo.processInfo.arguments containsObject:@"--ui-test"];
+    if (cached < 0) cached = opal_ios_phone_check() || [NSProcessInfo.processInfo.arguments containsObject:@"--ui-test"];
     return cached;
 }
 // ── Power: display-link pacing, Low Power Mode, thermal state ──
@@ -211,11 +230,30 @@ static void observe_power(void) {
         [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) { publish_power_state(); wake_ui(); }];
 }
 
+static NSUInteger music_generation;
+void opal_music_schedule(void) {
+    NSUInteger ticket = ++music_generation;
+    if (UIApplication.sharedApplication.applicationState != UIApplicationStateBackground) return;
+    extern double opal_ios_music_background_tick(void);
+    double delay = opal_ios_music_background_tick();
+    if (delay > 0) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay*NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (ticket == music_generation) opal_music_schedule();
+    });
+}
+
 void opal_ios_ready(void) {
     extern void opal_ios_background(void);
     extern void opal_ios_foreground(void);
-    [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) { opal_ios_background(); }];
-    [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationWillEnterForegroundNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) { opal_ios_foreground(); }];
+    [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+        if (getenv("OPAL_PLAYBACK_STATS")) fprintf(stderr, "OPAL_VISIBILITY background\n");
+        opal_ios_background();
+        opal_music_schedule();
+    }];
+    [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationWillEnterForegroundNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+        if (getenv("OPAL_PLAYBACK_STATS")) fprintf(stderr, "OPAL_VISIBILITY foreground\n");
+        ++music_generation;
+        opal_ios_foreground();
+    }];
     hook_display_link();
     observe_power();
     fprintf(stderr, "OPAL_IOS_UI_READY Zig/DVUI device build\n"); fflush(stderr);
@@ -234,3 +272,143 @@ void opal_ios_open_link(void) {
     }]];
     [presenter() presentViewController:dialog animated:YES completion:nil];
 }
+
+
+// User-initiated subtitle speech. Detect language from the whole line even
+// when the user taps one short word. New taps replace queued speech.
+void opal_ios_speak(const unsigned char *text, size_t length, const unsigned char *line, size_t lineLength, float speed) {
+    static AVSpeechSynthesizer *synth;
+    NSString *phrase = [[NSString alloc] initWithBytes:text length:length encoding:NSUTF8StringEncoding];
+    if (!phrase.length) return;
+    NSString *context = [[NSString alloc] initWithBytes:line length:lineLength encoding:NSUTF8StringEncoding];
+    NSString *language = [NLLanguageRecognizer dominantLanguageForString:context ?: phrase];
+    AVSpeechUtterance *utterance = [AVSpeechUtterance speechUtteranceWithString:phrase];
+    if (language) utterance.voice = [AVSpeechSynthesisVoice voiceWithLanguage:language];
+    utterance.rate = MIN(AVSpeechUtteranceMaximumSpeechRate, MAX(AVSpeechUtteranceMinimumSpeechRate, AVSpeechUtteranceDefaultSpeechRate * speed));
+    if (!synth) synth = [[AVSpeechSynthesizer alloc] init];
+    [synth stopSpeakingAtBoundary:AVSpeechBoundaryImmediate];
+    [synth speakUtterance:utterance];
+}
+
+#import <AVKit/AVKit.h>
+void opal_ios_route_picker(void) {
+    UIViewController *sheet = [UIViewController new];
+    sheet.view.backgroundColor = UIColor.systemBackgroundColor;
+    AVRoutePickerView *picker = [AVRoutePickerView new];
+    picker.tintColor = UIColor.systemBlueColor;
+    UILabel *label = [UILabel new];
+    label.text = @"Choose an AirPlay audio output";
+    label.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
+    label.numberOfLines = 0;
+    label.textAlignment = NSTextAlignmentCenter;
+    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[label, picker]];
+    stack.axis = UILayoutConstraintAxisVertical;
+    stack.alignment = UIStackViewAlignmentCenter;
+    stack.spacing = 12;
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    [sheet.view addSubview:stack];
+    [NSLayoutConstraint activateConstraints:@[
+        [picker.widthAnchor constraintEqualToConstant:72],
+        [picker.heightAnchor constraintEqualToConstant:72],
+        [stack.centerYAnchor constraintEqualToAnchor:sheet.view.safeAreaLayoutGuide.centerYAnchor],
+        [stack.leadingAnchor constraintEqualToAnchor:sheet.view.leadingAnchor constant:16],
+        [stack.trailingAnchor constraintEqualToAnchor:sheet.view.trailingAnchor constant:-16]
+    ]];
+    sheet.modalPresentationStyle = UIModalPresentationPageSheet;
+    sheet.sheetPresentationController.detents = @[[UISheetPresentationControllerDetent mediumDetent]];
+    sheet.sheetPresentationController.prefersGrabberVisible = YES;
+    [presenter() presentViewController:sheet animated:YES completion:nil];
+}
+
+// Use the system keyboard's Dictation key. The user can review the
+// transcript before submitting it and Opal never owns a microphone session.
+void opal_ios_dictate(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIAlertController *dialog = [UIAlertController alertControllerWithTitle:@"Ask Opal"
+            message:@"Type or use the keyboard microphone. Try “Jump to the scene where…”"
+            preferredStyle:UIAlertControllerStyleAlert];
+        [dialog addTextFieldWithConfigurationHandler:nil];
+        [dialog addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+        [dialog addAction:[UIAlertAction actionWithTitle:@"Send" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+            extern void opal_ios_assistant_input(const char *);
+            NSString *line = [dialog.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+            if (line.length) opal_ios_assistant_input(line.UTF8String);
+            wake_ui();
+        }]];
+        [presenter() presentViewController:dialog animated:YES completion:nil];
+    });
+}
+
+// VideoToolbox decodes into mpv. Apply the picture preset to the smaller
+// display buffer, avoiding a full-resolution NV12 → planar YUV filter pass.
+#import <Metal/Metal.h>
+#import <unistd.h>
+
+static id<MTLComputePipelineState> gradePipeline;
+static id<MTLCommandQueue> gradeQueue;
+
+bool opal_ios_grade_available(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+        if (!device) return;
+        NSString *source = @"#include <metal_stdlib>\n"
+        "using namespace metal;\n"
+        "kernel void grade(device uchar4 *pixels [[buffer(0)]], constant float4 &adjust [[buffer(1)]],"
+        " constant uint &bgra [[buffer(2)]], uint i [[thread_position_in_grid]]) {"
+        "    uchar4 pixel = pixels[i];"
+        "    float3 rgb = float3(pixel.xyz) / 255.0f;"
+        "    float3 weights = bgra ? float3(0.0722f,0.7152f,0.2126f) : float3(0.2126f,0.7152f,0.0722f);"
+        "    float y = dot(rgb, weights);"
+        "    float luma = pow(saturate((y-0.5f)*adjust.y + 0.5f + adjust.x), adjust.w);"
+        "    float3 outColor = saturate((rgb-y)*adjust.z + luma);"
+        "    pixels[i] = uchar4(uchar3(outColor*255.0f + 0.5f),pixel.a);"
+        "}";
+        NSError *error = nil;
+        id<MTLLibrary> library = [device newLibraryWithSource:source options:nil error:&error];
+        id<MTLFunction> kernel = [library newFunctionWithName:@"grade"];
+        if (kernel) gradePipeline = [device newComputePipelineStateWithFunction:kernel error:&error];
+        if (gradePipeline) gradeQueue = [device newCommandQueue];
+        if (!gradeQueue) NSLog(@"Opal Metal picture filter unavailable: %@", error);
+        else if (getenv("OPAL_PLAYBACK_STATS")) fprintf(stderr,"OPAL_METAL grade ready\n");
+    });
+    return gradeQueue != nil;
+}
+
+void opal_ios_grade(void *pixels, uint32_t count, uint32_t packed, bool bgra) {
+    if (!count || !gradeQueue) return;
+    @autoreleasepool {
+        const size_t page = (size_t)getpagesize();
+        const size_t length = ((size_t)count * 4 + page - 1) & ~(page - 1);
+        // The Zig page allocator owns this range. The worker retains sole
+        // access until GPU completion, before swapping front and back.
+        id<MTLBuffer> buffer = [gradeQueue.device newBufferWithBytesNoCopy:pixels length:length
+            options:MTLResourceStorageModeShared deallocator:nil];
+        const BOOL copied = !buffer;
+        if (copied) buffer = [gradeQueue.device newBufferWithBytes:pixels length:(size_t)count * 4 options:MTLResourceStorageModeShared];
+        if (!buffer) return;
+        const float params[4] = { (int8_t)packed * .01f, 1.f + (int8_t)(packed >> 8) * .01f,
+            1.f + (int8_t)(packed >> 16) * .01f, exp2f(-.03f * (int8_t)(packed >> 24)) };
+        const uint32_t blueFirst = bgra;
+        id<MTLCommandBuffer> command = [gradeQueue commandBuffer];
+        id<MTLComputeCommandEncoder> encoder = [command computeCommandEncoder];
+        [encoder setComputePipelineState:gradePipeline];
+        [encoder setBuffer:buffer offset:0 atIndex:0];
+        [encoder setBytes:params length:sizeof(params) atIndex:1];
+        [encoder setBytes:&blueFirst length:sizeof(blueFirst) atIndex:2];
+        [encoder dispatchThreads:MTLSizeMake(count,1,1)
+            threadsPerThreadgroup:MTLSizeMake(gradePipeline.threadExecutionWidth * 4,1,1)];
+        [encoder endEncoding];
+        [command commit];
+        [command waitUntilCompleted];
+        if (command.status != MTLCommandBufferStatusCompleted) return;
+        if (copied) memcpy(pixels, buffer.contents, (size_t)count * 4);
+        static dispatch_once_t first;
+        dispatch_once(&first, ^{
+            if (getenv("OPAL_PLAYBACK_STATS")) fprintf(stderr, "OPAL_METAL grade complete pixels=%u copy=%d\n", count, copied);
+        });
+    }
+}
+
+UIWindow *opal_audio_window(void) { return app_window(); }
+void opal_audio_wake(void) { wake_ui(); }
