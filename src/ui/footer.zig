@@ -987,7 +987,7 @@ fn mobileSeekInput(fraction: *f32, now_ms: i64) bool {
     const Drag = struct {
         var preview: f32 = 0;
     };
-    var hit = dvui.box(@src(), .{}, .{ .expand = .both, .min_size_content = .{ .w = 100, .h = ml.BAR_HEIGHT } });
+    var hit = dvui.box(@src(), .{}, .{ .expand = .both, .min_size_content = .{ .w = footer_pure.MOBILE_TRACK_MIN, .h = ml.BAR_HEIGHT } });
     defer hit.deinit();
     const rs = hit.data().contentRectScale();
     var commit = false;
@@ -1049,7 +1049,7 @@ fn renderScrubber(
     var srow = dvui.box(@src(), .{ .dir = .horizontal }, .{
         .expand = if (mobile_bar) .both else .horizontal,
         .min_size_content = .{ .w = 0, .h = if (mobile_bar) @import("mobile_layout_pure.zig").BAR_HEIGHT else 26 },
-        .padding = .{ .x = theme.spacing.md, .y = 0, .w = theme.spacing.md, .h = 0 },
+        .padding = if (mobile_bar) .{ .x = theme.spacing.sm, .w = theme.spacing.sm } else .{ .x = theme.spacing.md, .y = 0, .w = theme.spacing.md, .h = 0 },
     });
     defer srow.deinit();
     scrub_row_top = if (mobile_bar) null else srow.data().borderRectScale().r.toNatural().y;
@@ -1112,12 +1112,13 @@ fn renderScrubber(
         }
     };
 
-    if (!mobile_bar or srow.data().contentRect().w >= elapsed_w + trailing_w + 138) {
+    if (!mobile_bar or footer_pure.bothClocksFit(srow.data().contentRect().w, elapsed_w, trailing_w)) {
         _ = dvui.label(@src(), "{s}", .{ElapsedClock.get(t_sec)}, .{
             .color_text = @import("color_compat.zig").wrap(player_text),
             .font = dvui.themeGet().font_body.withSize(theme.font_size.small),
             .gravity_y = 0.5,
             .min_size_content = .{ .w = elapsed_w, .h = 0 },
+            .padding = if (mobile_bar) dvui.Rect.all(0) else null,
             .margin = .{ .x = 0, .y = 0, .w = theme.spacing.sm, .h = 0 },
         });
     }
@@ -1152,6 +1153,7 @@ fn renderScrubber(
         _ = dvui.label(@src(), "{s}", .{dur_str}, .{
             .color_text = @import("color_compat.zig").wrap(player_text_muted),
             .font = dvui.themeGet().font_body.withSize(theme.font_size.small),
+            .padding = if (mobile_bar) dvui.Rect.all(0) else null,
             .gravity_y = 0.5,
         });
         dur_box.deinit();

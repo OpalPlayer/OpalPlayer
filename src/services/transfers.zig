@@ -394,6 +394,19 @@ fn pasteDownload() void {
     }
 }
 
+/// dvui.button centres each line, so a name that wraps on a phone had its
+/// second line floating in the middle.
+fn nameButton(src: std.builtin.SourceLocation, label: []const u8, init_opts: dvui.ButtonWidget.InitOptions, opts: dvui.Options) bool {
+    var button: dvui.ButtonWidget = undefined;
+    button.init(src, init_opts, opts);
+    defer button.deinit();
+    button.processEvents();
+    button.drawBackground();
+    dvui.labelNoFmt(@src(), label, .{ .align_x = 0, .align_y = 0.5 }, opts.strip().override(button.style()).override(.{ .gravity_x = 0, .gravity_y = 0.5 }));
+    button.drawFocus();
+    return button.clicked();
+}
+
 fn phoneDownloadBar(chips: []const page_controls.Item, limits: []const i32, labels: []const []const u8) void {
     var bar = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .padding = .{ .x = 10, .y = 4, .w = 4, .h = 4 } });
     defer bar.deinit();
@@ -759,7 +772,7 @@ fn renderRow(r: *const tp.Row, i: usize, row_index: usize) bool {
         // rect, so an expanded button parks the title in the middle of the row.
         // Size to content + gravity_x = 0 keeps the name hard left, next to its
         // icon, which is where the eye looks for it in a file list.
-        if (dvui.button(@src(), if (caption.len > 0) caption else "(unnamed)", .{}, .{
+        if (nameButton(@src(), if (caption.len > 0) caption else "(unnamed)", .{}, .{
             .id_extra = rid,
             // gravity_x only. This button lives in a VERTICAL box, so setting
             // gravity_y (the main axis) mis-positions it and it overlaps the meta

@@ -963,7 +963,7 @@ fn phoneView() bool {
 }
 
 fn phoneFilter(src: std.builtin.SourceLocation, items: []const page_controls.Item, selected: usize) ?usize {
-    var trigger = dvui.menu(src, .horizontal, .{ .gravity_y = 0.5 });
+    var trigger = dvui.menu(src, .horizontal, .{ .gravity_y = 0.5, .margin = .{ .w = theme.spacing.sm } });
     defer trigger.deinit();
     if (page_controls.dropdownTrigger(@src(), items[selected].label, .{
         .color_text = .{ .color = if (selected == 0) theme.colors.text_primary else theme.colors.accent },
