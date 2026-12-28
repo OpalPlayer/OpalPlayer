@@ -12,6 +12,19 @@ match the tag exactly.
 
 ## Unreleased
 
+## v0.9.11 — 2026-12-29
+
+- **Restore works on iPhone.** Tapping Restore on the "Resume playback?" banner opened whatever was underneath it instead of your video. It now reopens the video where you stopped, including after Opal was closed completely. The Skip intro button had the same layering and got the same fix.
+- **iPhone playback uses less power.** Playing a short sample video on an iPhone 18 Pro took about 7% of one processor core, down from 27%.
+- **Smoother on iPhone.** Scrolling runs at up to 120 Hz with momentum, a swipe from the left edge goes back, and text and buttons are larger. Several crashes are fixed. Picture in Picture is new. The iPhone and Android apps are previews that you sideload.
+- **This week on Home.** A calendar shows the episodes and movies out each day, with filters for your shows, TV and movies.
+- **A browser inside Opal on Windows and Linux.** Web pages open in the app, as they already did on macOS, with tabs, downloads, private mode and ad blocking. Windows needs the WebView2 runtime and Linux needs WebKitGTK; browser extensions are not available on either.
+- **See what's playing from anywhere.** A now playing button in the desktop title bar shows the title. Hover over it for the live picture, 10-second skips, pause and close.
+- **Headphones no longer interrupt.** When an audio device connects, playback continues and a small message offers to switch. When the one you are using disconnects, playback pauses instead of moving to the speakers.
+- **Quicker Live TV and YouTube.** Live TV gains channel zapping, a channel banner and live previews. The YouTube feed keeps its artwork when it refreshes and previews videos on hover.
+- **Search puts the right episode first.** Search for a show and episode and the match leads the results, with chips to narrow by type.
+- **20 more interface languages.** Choose one in Settings.
+- **Windows fixes.** Opening files with non-English names, Snap after fullscreen, slow shutdown and lyrics in more scripts.
 - **Find elsewhere shows the series you're reading, best match first.** Results are ranked by how well they name the series, counting the titles About this series knows it by, and results for other series (a webcomic that shares the word "ni") are hidden unless nothing matches.
 - **Weeb Central reads chapter to chapter.** It now has the full chapter list, next and previous, read marks, Reading shelf updates and the next chapter downloaded ahead, like the other manga sources. Before, it opened only the series' first chapter.
 - **Continuing a comic from the Reading shelf keeps the series name.** The reader header reads "Series · Chapter" again instead of the chapter alone, and About this series and Find elsewhere look up the series rather than "Vol. 2 Ch. 5".
