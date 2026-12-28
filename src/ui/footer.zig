@@ -3420,7 +3420,15 @@ pub fn renderResumePrompt() void {
         return;
     }
 
-    var anchor = dvui.overlay(@src(), .{ .expand = .both });
+    const compact_prompt = dvui.windowRect().w < 540;
+    // Its own subwindow, not an overlay: the page is drawn first and takes
+    // events first, so whatever sat under the banner swallowed the Restore tap.
+    const page = dvui.parentGet().data().contentRectScale().r;
+    var anchor: dvui.FloatingWidget = undefined;
+    anchor.init(@src(), .{
+        .from = .{ .x = page.x + page.w / 2, .y = page.y + page.h * @as(f32, if (compact_prompt) 0.12 else 0.07) },
+        .from_gravity_y = 1,
+    }, .{});
     defer anchor.deinit();
 
     // Fade in like the toast — the banner is the first thing a returning user
@@ -3428,10 +3436,7 @@ pub fn renderResumePrompt() void {
     var prompt_fade = dvui.animate(@src(), .{ .kind = .alpha, .duration = theme.motionDuration(theme.motion.base), .easing = theme.motion.enter }, .{ .expand = .both });
     defer prompt_fade.deinit();
 
-    const compact_prompt = dvui.windowRect().w < 540;
     var bar = dvui.box(@src(), .{ .dir = .horizontal }, .{
-        .gravity_x = 0.5,
-        .gravity_y = if (compact_prompt) 0.14 else 0.08,
         .background = true,
         .color_fill = @import("color_compat.zig").wrap(theme.colors.bg_elevated),
         .corners = dvui.CornerRect.all(theme.radius.lg),
@@ -3475,6 +3480,7 @@ pub fn renderResumePrompt() void {
     var action: dvui.WidgetData = undefined;
     const accepted = dvui.button(@src(), if (state.app.resume_prompt_session) "Restore" else "Resume", .{}, .{
         .data_out = &action,
+        .min_size_content = .{ .w = 0, .h = if (@import("../core/platform_pure.zig").mobile) ml_pure.MIN_TOUCH - 12 else 0 },
         .color_fill = @import("color_compat.zig").wrap(theme.colors.accent),
         .color_text = @import("color_compat.zig").wrap(theme.colors.text_on_accent),
         .corners = theme.dims.rad_sm,

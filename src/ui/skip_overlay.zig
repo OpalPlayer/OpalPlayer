@@ -26,16 +26,18 @@ pub fn render() void {
     const cur = skip_segments.current() orelse return;
     const d = cur.decision;
 
-    var anchor = dvui.overlay(@src(), .{ .expand = .both });
-    defer anchor.deinit();
-    const size = anchor.data().contentRect();
+    const video = dvui.parentGet().data().contentRectScale();
+    const size = video.r.scale(1 / video.s, dvui.Rect);
     const right = if (mobile) footer.mobile_side_inset.right else 0;
     const bottom = layout.bottomInset(size.h, mobile, footer.chromeOpacityNow() > 0) orelse return;
-    var slot = dvui.box(@src(), .{ .dir = .horizontal }, .{
-        .gravity_x = 1,
-        .gravity_y = 1,
-        .margin = .{ .w = right + 16, .h = bottom },
-    });
+    // Its own subwindow: the video surface runs first and claims any press over
+    // the picture, so an overlay button here paused the video instead.
+    var slot: dvui.FloatingWidget = undefined;
+    slot.init(@src(), .{
+        .from = .{ .x = video.r.x + video.r.w - (right + 16) * video.s, .y = video.r.y + video.r.h - bottom * video.s },
+        .from_gravity_x = 0,
+        .from_gravity_y = 0,
+    }, .{});
     defer slot.deinit();
     const icon = if (d.action == .next_episode)
         icons.tvg.lucide.@"skip-forward"
