@@ -2,6 +2,7 @@
 import ctypes as c
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import socket
 from pathlib import Path
 import subprocess
 import sys
@@ -144,6 +145,31 @@ class FoundationHttpTests(unittest.TestCase):
             self.assertEqual(code, 2)
             self.assertLessEqual(len(body), 8)
 
+    def test_reused_connection_dropped_by_the_server_is_retried_once(self):
+        """Servers close idle connections; a request sent at that moment got no
+        answer at all and failed, which ended YouTube videos early."""
+        class DropSecond(KeepAliveHandler):
+            seen, bodies = {}, []
+            def do_POST(self):
+                count = self.seen[self.client_address] = self.seen.get(self.client_address, 0) + 1
+                if count == 2:
+                    self.connection.shutdown(socket.SHUT_RDWR)
+                    self.close_connection = True
+                    return
+                self.bodies.append(count)
+                super().do_POST()
+        server = LoopbackServer(('127.0.0.1', 0), DropSecond)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        original, type(self).server = self.server, server
+        try:
+            self.assertEqual(self.fetch(payload=b'one')[:3], (0, 200, b'one'))
+            self.assertEqual(self.fetch(payload=b'two')[:3], (0, 200, b'two'))
+            self.assertEqual(len(DropSecond.bodies), 2)
+        finally:
+            type(self).server = original
+            server.shutdown()
+            server.server_close()
+
     def test_sequential_requests_reuse_one_connection(self):
         # A session per request meant a new TCP/TLS handshake for every poster.
         KeepAliveHandler.connections.clear()
@@ -158,6 +184,13 @@ class FoundationHttpTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
         self.assertEqual(len(KeepAliveHandler.connections), 1)
+
+    def test_video_servers_never_share_a_connection(self):
+        pools = self.library.opal_apple_http_pools
+        pools.argtypes, pools.restype = [c.c_char_p], c.c_bool
+        self.assertFalse(pools(b'rr3---sn-abc.googlevideo.com'))
+        self.assertTrue(pools(b'www.youtube.com'))
+        self.assertTrue(pools(b'notgooglevideo.com'))
 
     def test_timeout_cancellation_and_https_policy(self):
         self.assertEqual(self.fetch('/slow')[0], 3)

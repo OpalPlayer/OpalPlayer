@@ -17,6 +17,7 @@ typedef struct {
 @property(nonatomic) OpalHttpRequest *request;
 @property(nonatomic) dispatch_semaphore_t finished;
 @property(atomic) int failure;
+@property(atomic) BOOL reused, dropped;
 @end
 
 static BOOL same_origin(NSURL *a, NSURL *b) {
@@ -59,7 +60,11 @@ static BOOL same_origin(NSURL *a, NSURL *b) {
     }
     completion(next);
 }
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didFinishCollectingMetrics:(NSURLSessionTaskMetrics *)metrics {
+    self.reused = metrics.transactionMetrics.lastObject.reusedConnection;
+}
 - (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
+    self.dropped = error.code == NSURLErrorNetworkConnectionLost;
     if (error && !self.failure) self.failure = error.code == NSURLErrorTimedOut ? 3 : 1;
     dispatch_semaphore_signal(self.finished);
 }
@@ -77,6 +82,13 @@ static NSURLSession *shared_session(void) {
     return session;
 }
 
+// Google's video servers start refusing ranges after a few of them arrive on
+// one pooled connection, which cut YouTube videos short.
+bool opal_apple_http_pools(const char *host) {
+    NSString *name = [NSString stringWithUTF8String:host].lowercaseString;
+    return ![name isEqual:@"googlevideo.com"] && ![name hasSuffix:@".googlevideo.com"];
+}
+
 int opal_apple_http_request(OpalHttpRequest *request) {
     @autoreleasepool {
         // Shared source functions are blocking worker operations. Refuse a
@@ -91,26 +103,35 @@ int opal_apple_http_request(OpalHttpRequest *request) {
         NSArray *headers = [NSJSONSerialization JSONObjectWithData:json options:0 error:nil];
         for (NSDictionary *header in headers) [native setValue:header[@"value"] forHTTPHeaderField:header[@"name"]];
         if (request->payload_len) native.HTTPBody = [NSData dataWithBytes:request->payload length:request->payload_len];
-        OpalHttpTransfer *transfer = [OpalHttpTransfer new];
-        transfer.request = request; transfer.finished = dispatch_semaphore_create(0);
-        NSURLSessionDataTask *task = [shared_session() dataTaskWithRequest:native];
-        task.delegate = transfer;
-        [task resume];
         // The whole transfer is bounded here; the request's own timeout only
         // covers idle time. Poll only when the caller can cancel. The request
         // belongs to the caller, so always wait for the final callback.
         const dispatch_time_t deadline = dispatch_time(DISPATCH_TIME_NOW, (int64_t)request->timeout_seconds * NSEC_PER_SEC);
-        bool stopped = false;
-        while (true) {
-            dispatch_time_t until = stopped ? DISPATCH_TIME_FOREVER : deadline;
-            if (!stopped && request->cancelled) until = MIN(deadline, dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC));
-            if (!dispatch_semaphore_wait(transfer.finished, until)) break;
-            if (request->cancelled && request->cancelled(request->cancel_context)) transfer.failure = 5;
-            else if (dispatch_time(DISPATCH_TIME_NOW, 0) >= deadline) transfer.failure = 3;
-            else continue;
-            stopped = true;
-            [task cancel];
+        const bool pooled = opal_apple_http_pools(url.host.UTF8String);
+        NSURLSession *session = pooled ? shared_session() : [NSURLSession sessionWithConfiguration:NSURLSessionConfiguration.defaultSessionConfiguration];
+        for (int attempt = 0;; attempt++) {
+            OpalHttpTransfer *transfer = [OpalHttpTransfer new];
+            transfer.request = request; transfer.finished = dispatch_semaphore_create(0);
+            NSURLSessionDataTask *task = [session dataTaskWithRequest:native];
+            task.delegate = transfer;
+            [task resume];
+            bool stopped = false;
+            while (true) {
+                dispatch_time_t until = stopped ? DISPATCH_TIME_FOREVER : deadline;
+                if (!stopped && request->cancelled) until = MIN(deadline, dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC));
+                if (!dispatch_semaphore_wait(transfer.finished, until)) break;
+                if (request->cancelled && request->cancelled(request->cancel_context)) transfer.failure = 5;
+                else if (dispatch_time(DISPATCH_TIME_NOW, 0) >= deadline) transfer.failure = 3;
+                else continue;
+                stopped = true;
+                [task cancel];
+            }
+            // The server closed an idle connection just as it was reused, and
+            // never answered. That says nothing about the request: send it
+            // once more, as browsers do.
+            if (attempt == 0 && !stopped && transfer.reused && transfer.dropped && request->status == 0) continue;
+            if (!pooled) [session finishTasksAndInvalidate];
+            return transfer.failure;
         }
-        return transfer.failure;
     }
 }
