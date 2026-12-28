@@ -74,7 +74,19 @@ fn digits(v: u32) usize {
 
 /// Approximate advance width of one digit in the small UI font. The clock is
 /// not monospaced, so this is a reservation, not a measurement.
-pub const TIME_CHAR_W: f32 = 6.0;
+/// 6pt at the desktop's 10pt text, larger with the touch type ramp.
+pub const TIME_CHAR_W: f32 = 0.6 * @import("theme_pure.zig").font_size.small;
+
+/// Shortest seek track the phone bar may shrink to.
+pub const MOBILE_TRACK_MIN: f32 = 64;
+/// Gaps around the two clocks (8 before and after the track, 2 + 2 inside).
+pub const MOBILE_CLOCK_GAPS: f32 = 20;
+
+/// Phone bar: whether the elapsed clock fits beside the total. When the row is
+/// wider than its space, the last button is what gets squeezed.
+pub fn bothClocksFit(row_w: f32, elapsed_w: f32, total_w: f32) bool {
+    return row_w >= elapsed_w + total_w + MOBILE_CLOCK_GAPS + MOBILE_TRACK_MIN;
+}
 
 /// Reserved pixel width for a clock label (a little slack on top of the glyph
 /// estimate so the text never clips its own box).
@@ -389,6 +401,26 @@ test "formatTrailing: total, remaining, and unknown duration" {
     // Elapsed past the end (mpv can report this at EOF) clamps to -0:00.
     try expectEqualStrings("-0:00", formatTrailing(&b, 200, 90, true));
     try expectEqualStrings("-1:00:00", formatTrailing(&b, 0, 3600, true));
+}
+
+test "regression: the phone player bar never squeezes out its options button" {
+    // Widths with 12pt text on 375 and 402pt phones: four 44pt buttons, 16 padding.
+    const width = struct {
+        fn of(chars: f32) f32 {
+            return chars * 0.6 * 12 + 6;
+        }
+    }.of;
+    for ([_]f32{ 375, 402 }) |screen| {
+        const row = screen - 4 * 44 - 16;
+        for ([_][2]f32{ .{ 4, 5 }, .{ 5, 6 }, .{ 7, 8 }, .{ 8, 9 } }) |chars| {
+            const e = width(chars[0]);
+            const t = width(chars[1]);
+            const used = (if (bothClocksFit(row, e, t)) e else 0) + t + MOBILE_CLOCK_GAPS + MOBILE_TRACK_MIN;
+            try expect(used <= row);
+        }
+        // Anything under an hour shows both clocks.
+        try expect(bothClocksFit(row, width(5), width(6)));
+    }
 }
 
 test "timeLabelChars: reserves the widest form the clock can reach" {
