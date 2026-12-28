@@ -11,7 +11,7 @@ set -uo pipefail
 
 attempts=${ZIG_FETCH_ATTEMPTS:-5}
 for i in $(seq 1 "$attempts"); do
-    if zig build --fetch "$@"; then
+    if "${ZIG:-zig}" build --fetch "$@"; then
         exit 0
     fi
     if [ "$i" -lt "$attempts" ]; then

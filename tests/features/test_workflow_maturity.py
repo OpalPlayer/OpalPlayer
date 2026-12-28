@@ -320,10 +320,12 @@ def test_release_zig_fetch_retry():
 
     checks = {
         "macOS before build": before(rel, "- name: Build .app bundle (ReleaseFast)"),
+        # The bundled Lightpanda build downloads its own packages.
+        "source browser before build": "zig-fetch-retry.sh" in _src("scripts/build-source-browser.sh").split('"$zig" build')[0],
         "linux and windows before build": rel.count("scripts/zig-fetch-retry.sh\n      - name: Build (ReleaseSafe)") == 2,
         "android uses its build file": before(apk, "- name: Build APK") and "zig-fetch-retry.sh --build-file build-android.zig" in apk,
         "ios uses its build file": before(ipa, "- name: Build unsigned IPA") and "zig-fetch-retry.sh --build-file build-ios.zig" in ipa,
-        "retries then fails": 'zig build --fetch "$@"' in sh and "exit 1" in sh and "ZIG_FETCH_ATTEMPTS" in sh,
+        "retries then fails": 'build --fetch "$@"' in sh and "exit 1" in sh and "ZIG_FETCH_ATTEMPTS" in sh,
     }
     missing = [k for k, v in checks.items() if not v]
     if missing:

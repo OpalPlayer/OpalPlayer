@@ -40,6 +40,8 @@ if [[ -n "${OPAL_SOURCE_BROWSER_PKG_DIR:-}" ]]; then
     export ZIG_LOCAL_PKG_DIR="$OPAL_SOURCE_BROWSER_PKG_DIR"
 fi
 make download-v8
+# Same flaky downloads as the main build, so the same retries.
+ZIG="$zig" "$root/scripts/zig-fetch-retry.sh"
 flags=(-Doptimize=fast -Dtarget=aarch64-macos.13.0 -Dcpu=apple_m1)
 if [[ ! -s src/snapshot.bin ]]; then
     "$zig" build "${flags[@]}" snapshot_creator -- src/snapshot.bin.tmp
