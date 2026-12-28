@@ -59,9 +59,9 @@ def test_drama_module():
         # ── Play routes through load_file + gotoPlayer (guarded) ──
         "play worker": "pub fn playSelected" in svc,
         "play via resolver": "resolver.resolveTracked(" in svc,
-        "play load_file": "load_file(" in svc,
-        "play gotoPlayer": "state.gotoPlayer()" in svc,
-        "player idx guard": "active_player_idx >= state.app.players.items.len" in svc,
+        "play uses the shared, thread-safe path": "browser.zig\").playDirect(.{ .url = url })" in svc and "load_file(" not in svc,
+        "play gotoPlayer": "state.gotoPlayer()" in _src("src/services/browser.zig").split("pub fn playDirect(")[1].split("\npub fn ")[0],
+        "worker never touches the player list": "players.items" not in svc.split("pub fn playSelected")[1].split("pub fn playUrlDirect")[0],
         # ── Thread-safety discipline ──
         "atomic loading flags": "fetch_request.begin(&state.app.drama.is_loading)" in svc
             and "stream_loading.store" in svc,

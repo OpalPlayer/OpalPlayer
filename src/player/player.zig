@@ -1035,6 +1035,7 @@ pub const MediaPlayer = struct {
         self.youtube_streams = .{};
         self.youtube_active_height = 0;
         self.resume_seeked = false;
+        self.resume_attempts = 0;
         self.restore_session_position = null;
         self.provider_resume_position = null;
         self.provider_start_intent = .{};

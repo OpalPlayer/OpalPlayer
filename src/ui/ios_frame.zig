@@ -46,7 +46,7 @@ noinline fn updateBeforeRender() void {
         if (shortcut != 0) handleShortcut(shortcut);
         @import("../services/handoff.zig").tick();
         const recorder = @import("../services/recorder.zig");
-        recorder.tick();
+        @import("../services/recorder.zig").tick();
         if (recorder.next_wake_us) |us| dvui.timer(dvui.Id.extendId(null, @src(), 0), us);
         recorder.next_wake_us = null;
     }
