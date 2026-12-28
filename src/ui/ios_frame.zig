@@ -39,7 +39,7 @@ noinline fn updateBeforeRender() void {
         power.keeps_video = @import("ios_pip.zig").active;
         @import("../services/ai_chat.zig").ensureInit();
         const shortcut = opal_ios_take_shortcut();
-        const targeted = shortcut != 0 or state.app.dropped_file_ready.load(.acquire) or host.uiTest();
+        const targeted = shortcut != 0 or state.app.dropped_file_ready.load(.acquire) or (host.uiTest() and !@import("ios_uitest.zig").wantsResumePrompt());
         if (targeted) state.app.resume_prompt_checked = true;
         @import("../main.zig").offerResume(targeted);
         @import("ui_restore.zig").tick(targeted);

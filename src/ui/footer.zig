@@ -3405,11 +3405,15 @@ pub fn renderGlobalBottomTray() void {
     renderTorrentActivityStrip();
 }
 
+/// Where the banner's Restore/Resume button was drawn; the phone walk taps it.
+pub var resume_action: dvui.Rect.Physical = .{};
+
 /// One-shot "Resume last played?" banner shown on launch (top-center, below the
 /// navbar). Resume reopens the saved link; the per-media seek (player.zig) jumps
 /// to the stored position. Armed in main.zig from watch history. Dismisses itself
 /// the moment anything is playing — including right after Resume opens a player.
 pub fn renderResumePrompt() void {
+    resume_action = .{};
     if (!state.app.resume_prompt_active) return;
     if (state.app.players.items.len > 0) {
         state.app.resume_prompt_active = false;
@@ -3468,13 +3472,17 @@ pub fn renderResumePrompt() void {
         .margin = .{ .x = 0, .y = 0, .w = theme.spacing.md, .h = 0 },
     });
 
-    if (dvui.button(@src(), if (state.app.resume_prompt_session) "Restore" else "Resume", .{}, .{
+    var action: dvui.WidgetData = undefined;
+    const accepted = dvui.button(@src(), if (state.app.resume_prompt_session) "Restore" else "Resume", .{}, .{
+        .data_out = &action,
         .color_fill = @import("color_compat.zig").wrap(theme.colors.accent),
         .color_text = @import("color_compat.zig").wrap(theme.colors.text_on_accent),
         .corners = theme.dims.rad_sm,
         .gravity_y = 0.5,
         .margin = .{ .x = 0, .y = 0, .w = theme.spacing.xs, .h = 0 },
-    })) {
+    });
+    resume_action = action.borderRectScale().r;
+    if (accepted) {
         // loadContent creates a player if none exists on a cold start.
         if (state.app.resume_prompt_session) {
             if (state.app.session_restore_count > 0) {
