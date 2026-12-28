@@ -749,7 +749,7 @@ def test_power_policy_wiring():
     bridge = _src("mobile/ios/bridge.m")
     checks = {
         "pure policy + regression tests": "pub fn evaluate(" in pure
-            and 'test "regression: ProMotion devices never request a 120 Hz UI"' in pure,
+            and 'test "120 Hz only while touching a cool phone with no video playing"' in pure,
         "evaluated each frame": 'core/power.zig").update()' in _src("src/app_services.zig")
             and "pure.evaluate(" in power,
         "redraw floor routes through policy": "minAnimIntervalUs()" in comp,

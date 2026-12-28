@@ -123,6 +123,9 @@ pub fn renderSizeForViewport(
     return renderSize(source.width, source.height, target_w, target_h);
 }
 
+/// The bundled iOS libmpv has no zimg, so only it needs `unscaledWhenCheap`.
+pub const converts_unscaled = @import("builtin").os.tag == .ios;
+
 /// iOS software path. FFmpeg converts a decoded frame with NEON only when it is
 /// not resized in the same step; otherwise a scalar loop took half of all the
 /// CPU spent playing a video. Convert at the source size and let the GPU scale

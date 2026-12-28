@@ -564,7 +564,7 @@ pub fn pumpFrame(p: *player.MediaPlayer, viewport_px: dvui.Rect.Physical, frame_
         .{ .width = viewport_px.w, .height = viewport_px.h },
         frame_mode,
     );
-    const render_size = if (comptime @import("builtin").os.tag == .ios)
+    const render_size = if (comptime framing.converts_unscaled)
         framing.unscaledWhenCheap(playback.video_width, playback.video_height, max_w, max_h, aspect, fitted_size)
     else
         fitted_size;

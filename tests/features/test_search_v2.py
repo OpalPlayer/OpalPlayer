@@ -162,7 +162,7 @@ def test_search_shell_dense_and_query_ownership():
         "dense named icon controls": all(token in controls for token in (
             "if (dense) searchIconButton", "filters_tip", '"Cancel search"', '"Retry search"')),
         "bounded icon target with tooltip": ".max_size_content = .{ .w = 16, .h = 16 }" in icons
-            and ".padding = dvui.Rect.all(5)" in icons and "components.tip(" in icons,
+            and ".{ .x = 9, .y = 14, .w = 9, .h = 14 } else dvui.Rect.all(5)" in icons and "components.tip(" in icons,
         "dense Sort keeps full named choices": "if (icon_only) dvui.menuItemIcon" in select
             and "dvui.menuItemLabel(@src(), label" in select
             and "components.tip(@src(), data, current_label)" in select,

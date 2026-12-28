@@ -95,7 +95,9 @@ def test_settings_theme_tokens():
     theme = _src("src/ui/theme.zig")
     pure = _src("src/ui/theme_pure.zig")
     for ns in ("spacing", "radius", "font_size"):
-        if f"pub const {ns} = struct" not in pure or f"pub const {ns} = tp.{ns};" not in theme:
+        # The type ramp is one of two structs: compact for desktop, larger for touch.
+        exported = ("else desktop_font_size;" in pure and "const desktop_font_size = struct" in pure and "const touch_font_size = struct" in pure) if ns == "font_size" else f"pub const {ns} = struct" in pure
+        if not exported or f"pub const {ns} = tp.{ns};" not in theme:
             return "fail", f"theme.{ns} not exported from theme_pure.zig"
     entry = open(os.path.join(PROJECT_DIR, "src/ui/settings.zig"), encoding="utf-8").read()
     if "TODO: needs theme.spacing" in entry:
