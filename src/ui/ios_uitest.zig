@@ -523,6 +523,64 @@ fn liveRestored() bool {
     const p = state.app.players.items[state.app.active_player_idx];
     return p.load_serial != before_resume and saved_before_open >= 30 and @abs(p.last_seen_pos - saved_before_open) < 5;
 }
+/// The normal walks skip the launch banner; only the restore check needs it.
+pub fn wantsResumePrompt() bool {
+    if (!opal_ios_content_check()) return false;
+    return std.mem.eql(u8, io.getenv("OPAL_LIVE_CHECK") orelse "", "restore");
+}
+extern fn opal_ios_background() void;
+/// Save exactly as iOS leaving the app does. The host then kills the process.
+fn liveQuit() void {
+    opal_ios_background();
+}
+fn liveQuitSaved() bool {
+    return state.app.session_restore_count == 1 and state.app.session_position >= 30;
+}
+fn liveOffered() bool {
+    return state.app.resume_prompt_active and state.app.resume_prompt_session and
+        state.app.players.items.len == 0 and @import("footer.zig").resume_action.h > 0;
+}
+var restore_from: f64 = 0;
+fn liveTapRestore() void {
+    restore_from = state.app.session_position;
+    tapRect(@import("footer.zig").resume_action);
+}
+fn liveReopened() bool {
+    releaseTap();
+    if (!liveVideo()) return false;
+    const pos = state.app.players.items[state.app.active_player_idx].last_seen_pos;
+    return restore_from >= 30 and pos >= restore_from - 5 and pos < restore_from + 15;
+}
+/// Close a video that has not shown a picture yet: at once, then a second in.
+var close_after_ms: i64 = 0;
+var close_seen_ms: i64 = 0;
+var close_sent_ms: i64 = 0;
+var close_was_loading = false;
+fn liveCloseNow() void {
+    liveCloseAfter(0);
+}
+fn liveCloseLate() void {
+    liveCloseAfter(1_000);
+}
+fn liveCloseAfter(delay: i64) void {
+    close_after_ms = delay;
+    close_seen_ms = 0;
+    close_sent_ms = 0;
+    close_was_loading = false;
+    livePlayVideo();
+}
+/// Closed for good: the late answer from YouTube must not reopen it.
+fn liveClosed() bool {
+    const now = io.milliTimestamp();
+    if (close_sent_ms != 0) return close_was_loading and state.app.players.items.len == 0 and now - close_sent_ms >= 8_000;
+    if (state.app.active_player_idx >= state.app.players.items.len) return false;
+    if (close_seen_ms == 0) close_seen_ms = now;
+    if (now - close_seen_ms < close_after_ms) return false;
+    close_was_loading = state.app.players.items[state.app.active_player_idx].published_frames.load(.acquire) == 0;
+    state.app.pending_remove_player_idx = @intCast(state.app.active_player_idx);
+    close_sent_ms = now;
+    return false;
+}
 extern fn opal_pip_showing() bool;
 var pip_start: f64 = 0;
 fn enterLivePip() void {
@@ -552,6 +610,8 @@ const live_steps = [_]Step{
     .{ .name = "live_channels", .enter = liveChannels, .ready = liveChannelsReady, .timeout_ms = 18000 },
     .{ .name = "live_channel", .enter = liveChannelPlay, .ready = liveVideo, .timeout_ms = 25000 },
     .{ .name = "live_youtube", .enter = liveSearchVideo, .ready = liveVideoResults, .timeout_ms = 20000 },
+    .{ .name = "live_close", .enter = liveCloseNow, .ready = liveClosed, .timeout_ms = 30000 },
+    .{ .name = "live_close_late", .enter = liveCloseLate, .ready = liveClosed, .timeout_ms = 30000 },
     .{ .name = "live_movie", .enter = livePlayVideo, .ready = liveVideo, .timeout_ms = 35000 },
     .{ .name = "live_anime", .enter = liveAnime, .ready = liveAnimeReady, .timeout_ms = 20000 },
     .{ .name = "live_season", .enter = liveAnimeShow, .ready = liveAnimeEpisodes, .timeout_ms = 20000 },
@@ -564,6 +624,9 @@ const live_steps = [_]Step{
     .{ .name = "live_pause", .enter = toggleTestPlayback, .ready = testPaused, .timeout_ms = 3000 },
     .{ .name = "live_paused_seek", .enter = seekForward, .ready = soughtPaused, .timeout_ms = 18000 },
     .{ .name = "live_play", .enter = toggleTestPlayback, .ready = continuedPlayback, .timeout_ms = 12000 },
+    .{ .name = "live_quit", .enter = liveQuit, .ready = liveQuitSaved, .timeout_ms = 4000 },
+    .{ .name = "live_offer", .enter = always_enter, .ready = liveOffered, .timeout_ms = 15000 },
+    .{ .name = "live_restore", .enter = liveTapRestore, .ready = liveReopened, .timeout_ms = 40000 },
     .{ .name = "live_home", .enter = leaveLiveVideo, .ready = onResumeHome, .timeout_ms = 4000 },
     .{ .name = "live_resume", .enter = resumeTestItem, .ready = liveRestored, .timeout_ms = 25000 },
 };
@@ -576,6 +639,9 @@ fn liveSteps() ?[]const u8 {
     const seek = ",live_forward,live_back,live_pause,live_paused_seek,live_play";
     if (std.mem.eql(u8, source, "youtube") and io.getenv("OPAL_LIVE_PIP") != null) return "live_youtube,live_movie,live_pip,live_inline" ++ seek ++ ",live_home,live_resume";
     if (std.mem.eql(u8, source, "youtube")) return "live_youtube,live_movie" ++ seek ++ ",live_home,live_resume";
+    if (std.mem.eql(u8, source, "quit")) return "live_youtube,live_movie,live_forward,live_quit";
+    if (std.mem.eql(u8, source, "restore")) return "live_offer,live_restore";
+    if (std.mem.eql(u8, source, "close")) return "live_youtube,live_close,live_close_late,live_movie";
     if (std.mem.eql(u8, source, "anime")) return "live_anime,live_season,live_animation" ++ seek;
     if (std.mem.eql(u8, source, "series")) return "live_series" ++ seek;
     return null;
@@ -695,6 +761,10 @@ fn gateInfo(p: anytype, buf: []u8) []const u8 {
 }
 
 fn detail(name: []const u8, buf: []u8) []const u8 {
+    if (std.mem.eql(u8, name, "live_quit") or std.mem.eql(u8, name, "live_offer") or std.mem.eql(u8, name, "live_restore")) {
+        const pos = if (state.app.active_player_idx < state.app.players.items.len) state.app.players.items[state.app.active_player_idx].last_seen_pos else -1;
+        return std.fmt.bufPrint(buf, "saved={d:.2} pos={d:.2} count={d} offered={} players={d}", .{ state.app.session_position, pos, state.app.session_restore_count, state.app.resume_prompt_active, state.app.players.items.len }) catch "";
+    }
     if (!std.mem.eql(u8, name, "live_resume") and std.mem.startsWith(u8, name, "live_") and state.app.active_player_idx < state.app.players.items.len) {
         const p = state.app.players.items[state.app.active_player_idx];
         return std.fmt.bufPrint(buf, "pos={d:.2} dur={d:.2} frames={d} video={} paused={} buffering={} error={}", .{ p.last_seen_pos, p.cached_duration, p.published_frames.load(.acquire), p.texture != null, p.cached_paused, p.cached_paused_for_cache, p.load_error_len > 0 }) catch "";

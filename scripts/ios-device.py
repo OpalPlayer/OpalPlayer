@@ -46,6 +46,10 @@ LIVE_STEPS = {
     'iptv': 'live_channels live_channel',
     'youtube-pip': f'live_youtube live_movie live_pip live_inline {SEEK_STEPS} live_home live_resume',
     'youtube': f'live_youtube live_movie {SEEK_STEPS} live_home live_resume',
+    # Run 'quit' then 'restore': the app is killed between them.
+    'quit': 'live_youtube live_movie live_forward live_quit',
+    'restore': 'live_offer live_restore',
+    'close': 'live_youtube live_close live_close_late live_movie',
     'anime': f'live_anime live_season live_animation {SEEK_STEPS}',
     'series': f'live_series {SEEK_STEPS}',
 }
