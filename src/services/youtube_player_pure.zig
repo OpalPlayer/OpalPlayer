@@ -99,6 +99,24 @@ pub fn buildPlayerBody(id: []const u8, out: []u8) ?[]const u8 {
     return std.fmt.bufPrint(out, "{{\"context\":{{\"client\":{{\"clientName\":\"ANDROID\",\"clientVersion\":\"{s}\",\"androidSdkVersion\":30,\"userAgent\":\"{s}\",\"osName\":\"Android\",\"osVersion\":\"11\",\"hl\":\"en\",\"timeZone\":\"UTC\",\"utcOffsetMinutes\":0}}}},\"videoId\":\"{s}\",\"playbackContext\":{{\"contentPlaybackContext\":{{\"html5Preference\":\"HTML5_PREF_WANTS\",\"signatureTimestamp\":20717}}}},\"contentCheckOk\":true,\"racyCheckOk\":true}}", .{ CLIENT_VERSION, USER_AGENT, id }) catch null;
 }
 
+/// A visitor token costs one ~500 byte response here. The watch page that also
+/// carries it is 1.4 MB: on a slow link it outlived its timeout, and with no
+/// token every player request that can play on a phone is refused.
+pub const VISITOR_URL = "https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false";
+pub fn buildVisitorBody(out: []u8) ?[]const u8 {
+    return std.fmt.bufPrint(out, "{{\"context\":{{\"client\":{{\"clientName\":\"VISIONOS\",\"clientVersion\":\"{s}\",\"hl\":\"en\"}}}}}}", .{APPLE_CLIENT_VERSION}) catch null;
+}
+
+test "regression: the visitor token comes from the small endpoint response" {
+    var body: [256]u8 = undefined;
+    const parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, buildVisitorBody(&body).?, .{});
+    defer parsed.deinit();
+    try std.testing.expectEqualStrings("VISIONOS", parsed.value.object.get("context").?.object.get("client").?.object.get("clientName").?.string);
+    var out: [128]u8 = undefined;
+    try std.testing.expectEqualStrings("Cgt0b2tlbg==", visitorData("{\"responseContext\":{\"visitorData\":\"Cgt0b2tlbg\\u003d\\u003d\",\"serviceTrackingParams\":[]}}", &out).?);
+    try std.testing.expect(visitorData("{\"responseContext\":{}}", &out) == null);
+}
+
 pub fn buildApplePlayerBody(id: []const u8, out: []u8) ?[]const u8 {
     if (id.len != 11) return null;
     return std.fmt.bufPrint(out, "{{\"context\":{{\"client\":{{\"clientName\":\"VISIONOS\",\"clientVersion\":\"{s}\",\"deviceMake\":\"Apple\",\"deviceModel\":\"RealityDevice17,1\",\"userAgent\":\"{s}\",\"osName\":\"visionOS\",\"osVersion\":\"26.5.23O471\",\"hl\":\"en\"}}}},\"videoId\":\"{s}\"}}", .{ APPLE_CLIENT_VERSION, APPLE_USER_AGENT, id }) catch null;

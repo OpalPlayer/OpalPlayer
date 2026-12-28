@@ -153,6 +153,13 @@ pub fn copyArtwork(idx: usize, out: []u8) usize {
     return n;
 }
 
+/// Leave the open show, if any (the system Back).
+pub fn dismissDetail() bool {
+    if (state.app.podcasts.selected_idx == null) return false;
+    closeEpisodes();
+    return true;
+}
+
 pub fn closeEpisodes() void {
     parse_mutex.lock();
     defer parse_mutex.unlock();

@@ -681,30 +681,11 @@ pub fn playSelected() void {
     }
 }
 
-/// Load a direct stream/URL into the active player and reveal it. Creates a
-/// player if none exists; guarded by `active_player_idx < players.items.len`
-/// (CLAUDE.md). Used for resolver HTTP streams (mpv + ytdl handles the
-/// extraction). UI-thread-safe entry too.
+/// Load a direct stream/URL and reveal the player. The resolver worker calls
+/// this, so it goes through the shared play path, which hands off-thread
+/// requests to the UI thread instead of touching the player list here.
 pub fn playUrlDirect(url: []const u8) void {
-    if (url.len == 0) return;
-    if (state.app.players.items.len == 0) {
-        if (@import("../player/player.zig").acquire(alloc)) |np| {
-            state.app.players.append(alloc, np) catch {
-                np.deinit(alloc);
-                return;
-            };
-            state.app.active_player_idx = 0;
-        } else |_| return;
-    }
-    if (state.app.active_player_idx >= state.app.players.items.len) return;
-    const p = state.app.players.items[state.app.active_player_idx];
-    p.provider = .mpv;
-    var url_z: [2049]u8 = undefined;
-    const len = @min(url.len, 2048);
-    @memcpy(url_z[0..len], url[0..len]);
-    url_z[len] = 0;
-    p.load_file(@as([*c]const u8, @ptrCast(&url_z[0])));
-    state.gotoPlayer();
+    @import("browser.zig").playDirect(.{ .url = url });
 }
 
 // ══════════════════════════════════════════════════════════
@@ -986,8 +967,13 @@ fn ensurePoster(item: *state.DramaResult) void {
     }
 }
 
-/// Artwork URL for a drama row (TVmaze absolute or TMDB path) — the detail
-/// hero's image + ambient tint source.
+/// Leave the open title, if any (its Back button, and the system Back).
+pub fn dismissDetail() bool {
+    if (state.app.drama.selected_idx == null) return false;
+    state.app.drama.selected_idx = null;
+    return true;
+}
+
 fn renderDetail(idx: usize) void {
     if (idx >= state.app.drama.result_count) {
         state.app.drama.selected_idx = null;
@@ -1010,7 +996,7 @@ fn renderDetail(idx: usize) void {
         defer nav.deinit();
         const back = if (phone) components.iconButtonTouch(@src(), icons.tvg.lucide.@"chevron-left", "Back", 44, 20) else components.iconButton(@src(), icons.tvg.lucide.@"arrow-left", "Back", false);
         if (back) {
-            state.app.drama.selected_idx = null;
+            _ = dismissDetail();
             return;
         }
     }

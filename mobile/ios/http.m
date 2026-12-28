@@ -65,6 +65,18 @@ static BOOL same_origin(NSURL *a, NSURL *b) {
 }
 @end
 
+// One session for every request, so connections (and their TLS handshakes) are
+// reused. Callbacks go to each task's own delegate.
+static NSURLSession *shared_session(void) {
+    static NSURLSession *session; static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSURLSessionConfiguration *configuration = NSURLSessionConfiguration.defaultSessionConfiguration;
+        configuration.HTTPMaximumConnectionsPerHost = 8;
+        session = [NSURLSession sessionWithConfiguration:configuration];
+    });
+    return session;
+}
+
 int opal_apple_http_request(OpalHttpRequest *request) {
     @autoreleasepool {
         // Shared source functions are blocking worker operations. Refuse a
@@ -81,15 +93,24 @@ int opal_apple_http_request(OpalHttpRequest *request) {
         if (request->payload_len) native.HTTPBody = [NSData dataWithBytes:request->payload length:request->payload_len];
         OpalHttpTransfer *transfer = [OpalHttpTransfer new];
         transfer.request = request; transfer.finished = dispatch_semaphore_create(0);
-        NSURLSessionConfiguration *configuration = NSURLSessionConfiguration.defaultSessionConfiguration;
-        configuration.timeoutIntervalForResource = request->timeout_seconds;
-        NSURLSession *session = [NSURLSession sessionWithConfiguration:configuration delegate:transfer delegateQueue:nil];
-        NSURLSessionDataTask *task = [session dataTaskWithRequest:native];
+        NSURLSessionDataTask *task = [shared_session() dataTaskWithRequest:native];
+        task.delegate = transfer;
         [task resume];
-        while (dispatch_semaphore_wait(transfer.finished, dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC))) {
-            if (request->cancelled && request->cancelled(request->cancel_context)) { transfer.failure = 5; [task cancel]; }
+        // The whole transfer is bounded here; the request's own timeout only
+        // covers idle time. Poll only when the caller can cancel. The request
+        // belongs to the caller, so always wait for the final callback.
+        const dispatch_time_t deadline = dispatch_time(DISPATCH_TIME_NOW, (int64_t)request->timeout_seconds * NSEC_PER_SEC);
+        bool stopped = false;
+        while (true) {
+            dispatch_time_t until = stopped ? DISPATCH_TIME_FOREVER : deadline;
+            if (!stopped && request->cancelled) until = MIN(deadline, dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC));
+            if (!dispatch_semaphore_wait(transfer.finished, until)) break;
+            if (request->cancelled && request->cancelled(request->cancel_context)) transfer.failure = 5;
+            else if (dispatch_time(DISPATCH_TIME_NOW, 0) >= deadline) transfer.failure = 3;
+            else continue;
+            stopped = true;
+            [task cancel];
         }
-        [session finishTasksAndInvalidate];
         return transfer.failure;
     }
 }

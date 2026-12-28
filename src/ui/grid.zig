@@ -547,20 +547,27 @@ pub fn pumpFrame(p: *player.MediaPlayer, viewport_px: dvui.Rect.Physical, frame_
     // The GPU path scales on the GPU, so it renders up to 4K
     // instead of the software path's reusable 1080p buffer.
     const gpu_path = p.gpu != null;
-    if (comptime @import("builtin").os.tag == .ios) p.video_drawn = true;
-    const height_limit = if (comptime @import("builtin").os.tag == .ios)
+    if (comptime @import("../core/platform_pure.zig").mobile) p.video_drawn = true;
+    const height_limit = if (comptime @import("../core/platform_pure.zig").mobile)
         @import("../core/power.zig").policy().video_height_limit
     else
         player.video_h;
-    const render_size = framing.renderSizeForViewport(
+    const max_w: u32 = if (gpu_path) player.gpu_video_max_w else player.video_w * height_limit / player.video_h;
+    const max_h: u32 = if (gpu_path) player.gpu_video_max_h else height_limit;
+    const aspect = state.app.video_aspect_buf[0..state.app.video_aspect_len];
+    const fitted_size = framing.renderSizeForViewport(
         playback.video_width,
         playback.video_height,
-        if (gpu_path) player.gpu_video_max_w else player.video_w * height_limit / player.video_h,
-        if (gpu_path) player.gpu_video_max_h else height_limit,
-        state.app.video_aspect_buf[0..state.app.video_aspect_len],
+        max_w,
+        max_h,
+        aspect,
         .{ .width = viewport_px.w, .height = viewport_px.h },
         frame_mode,
     );
+    const render_size = if (comptime @import("builtin").os.tag == .ios)
+        framing.unscaledWhenCheap(playback.video_width, playback.video_height, max_w, max_h, aspect, fitted_size)
+    else
+        fitted_size;
     chooseSwFormat();
     p.want_w.store(render_size.width, .release);
     p.want_h.store(render_size.height, .release);
@@ -821,7 +828,7 @@ pub fn renderGrid() !void {
                     );
                     const mobile_frame = comptime @import("../core/platform_pure.zig").mobile;
                     const ml = @import("mobile_layout_pure.zig");
-                    const crop = @import("builtin").os.tag == .ios and frame_mode != .fit;
+                    const crop = mobile_frame and frame_mode != .fit;
                     const centred = if (crop) ml.croppedFrame(viewport.w, viewport.h, display.width, display.height) else ml.centeredFrame(viewport.w, viewport.h, display.width, display.height);
                     const previous_clip = if (crop) dvui.clip(cell_overlay.data().contentRectScale().r) else null;
                     var img_wd = dvui.image(@src(), .{
@@ -1108,16 +1115,14 @@ pub fn renderGrid() !void {
                         // Trivia lookup only makes sense for titles Wikipedia
                         // is likely to have an article on.
                         if (p.loading_title_len > 0 and kind != .other) {
-                            @import("../services/wikipedia.zig").fetchTrivia(
-                                p.loading_title[0..p.loading_title_len],
-                                p.loading_is_tv,
-                                &p.loading_trivia,
-                                &p.loading_trivia_len,
-                                &p.loading_trivia_fetching,
-                            );
+                            p.loading_trivia_ticket = @import("../services/wikipedia.zig").fetchTrivia(p.loading_title[0..p.loading_title_len], p.loading_is_tv);
                         }
                     }
                     if (has_meta) {
+                        if (@import("../services/wikipedia.zig").collectTrivia(p.loading_trivia_ticket, &p.loading_trivia)) |n| {
+                            p.loading_trivia_len = n;
+                            p.loading_trivia_ticket = 0;
+                        }
                         _ = @import("../core/poster.zig").uploadIfReady(&p.loading_poster_pixels, p.loading_poster_w, p.loading_poster_h, &p.loading_poster_tex);
                     }
 

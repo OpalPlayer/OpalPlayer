@@ -84,18 +84,22 @@ pub fn ocrCurrentFrame(out_buf: []u8) usize {
     if (out_buf.len == 0) return 0;
 
     // ── Guard active player access (see CLAUDE.md). ──
+    // Callers are workers: the lock keeps the player open until its frame has
+    // been copied. Recognition, the slow part, runs after it is released.
+    if (!ensureOcrInit()) return 0;
+    state.players_mutex.lock();
+    var players_locked = true;
+    defer if (players_locked) state.players_mutex.unlock();
     if (state.app.active_player_idx >= state.app.players.items.len) return 0;
     const p = state.app.players.items[state.app.active_player_idx];
 
     // The GPU video path (player/gpu_video.zig) keeps frames in GPU
     // textures; ask mpv for the decoded frame instead.
     if (p.pixels.len == 0 and p.gpu != null) {
-        if (!ensureOcrInit()) return 0;
-        return ocrViaScreenshot(p.mpv_ctx, out_buf);
+        return ocrViaScreenshot(p.mpv_ctx, out_buf, &players_locked);
     }
     // Pixel buffer must be allocated/ready (headless has none).
     if (p.pixels.len == 0) return 0;
-    if (!ensureOcrInit()) return 0;
 
     // ── Snapshot the live frame so OCR can't race the render worker. ──
     // `p.pixels` is the front buffer and is only stable under `frame_mutex`:
@@ -129,6 +133,8 @@ pub fn ocrCurrentFrame(out_buf: []u8) usize {
     const src_bytes: [*]const u8 = @ptrCast(p.pixels.ptr);
     @memcpy(buf[0..byte_len], src_bytes[0..byte_len]);
     p.frame_mutex.unlock();
+    players_locked = false;
+    state.players_mutex.unlock();
 
     // Opaque video frame: PMA bytes == straight RGBA bytes. Pass the SNAPSHOT
     // (not the live p.pixels) so a concurrent render/realloc can't corrupt us.
@@ -137,10 +143,12 @@ pub fn ocrCurrentFrame(out_buf: []u8) usize {
 
 /// GPU video path: mpv's `screenshot-raw video rgba` returns the decoded frame
 /// (subtitles/OSD excluded) without touching the video output.
-fn ocrViaScreenshot(ctx: *c.mpv.mpv_handle, out_buf: []u8) usize {
+fn ocrViaScreenshot(ctx: *c.mpv.mpv_handle, out_buf: []u8, players_locked: *bool) usize {
     var args = [_][*c]const u8{ "screenshot-raw", "video", "rgba", null };
     var result: c.mpv.mpv_node = undefined;
     if (c.mpv.mpv_command_ret(ctx, @ptrCast(&args), &result) < 0) return 0;
+    players_locked.* = false;
+    state.players_mutex.unlock();
     defer c.mpv.mpv_free_node_contents(&result);
     if (result.format != c.mpv.MPV_FORMAT_NODE_MAP) return 0;
     const map = result.u.list orelse return 0;

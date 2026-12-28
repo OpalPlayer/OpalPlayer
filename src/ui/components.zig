@@ -2,6 +2,7 @@ const std = @import("std");
 const i18n = @import("../core/i18n.zig");
 const builtin = @import("builtin");
 const dvui = @import("dvui");
+const haptics = @import("../mobile/haptics.zig");
 const icons = @import("icons");
 const theme = @import("theme.zig");
 const poster = @import("../core/poster.zig");
@@ -616,6 +617,7 @@ fn toggleRowStyle(src: std.builtin.SourceLocation, label: []const u8, hint: ?[]c
     // Toggle on click anywhere in the row.
     if (dvui.clicked(row.data(), .{ .hovered = &hovered })) {
         value.* = !value.*;
+        haptics.play(.selection);
         if (builtin.mode == .debug) {
             std.debug.print("[components.toggleRow] '{s}' -> {}\n", .{ label, value.* });
         }
@@ -760,6 +762,7 @@ pub fn segment(
             .corners = tk.rad_sm,
             .padding = .{ .x = tk.sp_sm, .y = tk.sp_xs, .w = tk.sp_sm, .h = tk.sp_xs },
             .margin = .{ .x = 1, .y = 1, .w = 1, .h = 1 },
+            .min_size_content = .{ .h = touchHeight(tk.sp_xs) },
         });
 
         // Keyboard: each segment takes a tab stop; Enter/Space selects it.
@@ -777,6 +780,7 @@ pub fn segment(
         }
         if (dvui.clicked(seg.data(), .{ .hovered = &hovered })) {
             clicked_index = i;
+            haptics.play(.selection);
         }
         // Inactive segments get a hover fill so they read as clickable — the
         // background drawn at init couldn't know hover yet (see toggleRow).
@@ -922,9 +926,22 @@ pub fn heroButton(src: std.builtin.SourceLocation, icon: []const u8, label: []co
 pub const dialogOptions = theme.dialogOptions;
 pub const backdropAlpha = theme.backdropAlpha;
 
+var dismiss_sheet = false;
+var sheet_seen_ns: i128 = 0;
+
+/// System Back: close the dialog on top. It clears its own flag while drawing
+/// the next frame. False when none was drawn in the last frame.
+pub fn dismissTopSheet() bool {
+    if (sheet_seen_ns == 0 or sheet_seen_ns != dvui.frameTimeNS()) return false;
+    dismiss_sheet = true;
+    dvui.refresh(null, @src(), null);
+    return true;
+}
+
 /// Phones: present a modal dialog as a floating bottom sheet (thumb reach,
 /// rides above the keyboard) instead of centred mid-screen. Call right after
 /// `dvui.floatingWindow`. Desktop, tablets and landscape-wide windows: no-op.
+/// Dialogs without an `open_flag` (onboarding, PIN) stay until answered.
 pub fn sheet(win: *dvui.FloatingWindowWidget) void {
     if (comptime !@import("../core/platform_pure.zig").mobile) return;
     const nav = @import("phone_nav_pure.zig");
@@ -932,6 +949,25 @@ pub fn sheet(win: *dvui.FloatingWindowWidget) void {
     if (!nav.usePhoneNav(true, screen.w, screen.h)) return;
     win.auto_pos = false; // never centre; this helper owns the position
     const id = win.data().id;
+    if (win.init_options.open_flag) |open| {
+        const stack = dvui.currentWindow().subwindows.stack.items;
+        if (stack.len > 0 and stack[stack.len - 1].id == id) {
+            if (dismiss_sheet) {
+                dismiss_sheet = false;
+                open.* = false;
+            }
+            sheet_seen_ns = dvui.frameTimeNS();
+            // With the keyboard up, the first tap outside only puts it away.
+            if (@import("shell.zig").host_insets.bottom == 0) for (dvui.events()) |*e| {
+                if (e.handled or e.evt != .mouse) continue;
+                const me = e.evt.mouse;
+                if (me.action != .press or !me.button.pointer() or me.floating_win != id) continue;
+                if (win.data().borderRectScale().r.contains(me.p)) continue;
+                e.handle(@src(), win.data());
+                open.* = false;
+            };
+        }
+    }
     const keyboard = @import("shell.zig").host_insets.bottom;
     if (dvui.firstFrame(id)) {
         // The first frame is hidden and not written back: park the window
@@ -1022,6 +1058,17 @@ pub fn iconButtonOverlay(
     return iconButtonExColors(src, icon, tooltip, active, enabled, theme.transparent, theme.playerGlass(42), theme.playerGlass(64));
 }
 
+/// 20pt glyph: 32pt plus a 4pt gap for a pointer, a full 44pt for a finger.
+const icon_pad: f32 = if (@import("../core/platform_pure.zig").mobile) 12 else 6;
+const icon_margin: f32 = if (@import("../core/platform_pure.zig").mobile) 0 else 4;
+
+/// Content height that makes a control with this vertical padding a full
+/// touch target on phones and tablets; no minimum for a pointer.
+fn touchHeight(pad: f32) f32 {
+    if (comptime !@import("../core/platform_pure.zig").mobile) return 0;
+    return @import("mobile_layout_pure.zig").MIN_TOUCH - 2 * pad;
+}
+
 fn iconButtonExColors(
     src: std.builtin.SourceLocation,
     icon: []const u8,
@@ -1037,8 +1084,8 @@ fn iconButtonExColors(
         // our padding 6 + 20px glyph) so layouts don't shift when state flips.
         dvui.icon(src, "iconButtonDisabled", icon, .{}, .{
             .color_text = @import("color_compat.zig").wrap(tk.text_tertiary()),
-            .margin = dvui.Rect.all(4),
-            .padding = dvui.Rect.all(6),
+            .margin = dvui.Rect.all(icon_margin),
+            .padding = dvui.Rect.all(icon_pad),
             .min_size_content = theme.iconSize(.md),
             .gravity_y = 0.5,
         });
@@ -1059,7 +1106,8 @@ fn iconButtonExColors(
         .border = dvui.Rect.all(0),
         .corners = tk.rad_sm,
         .min_size_content = theme.iconSize(.md),
-        .padding = .{ .x = 6, .y = 6, .w = 6, .h = 6 },
+        .margin = dvui.Rect.all(icon_margin),
+        .padding = dvui.Rect.all(icon_pad),
         .label = if (tooltip.len > 0) .{ .text = tooltip } else null,
     });
     if (tooltip.len > 0) {
@@ -1072,7 +1120,7 @@ fn iconButtonExColors(
 /// logical pt, no outer margin) and an accessible label. Mobile Back button.
 pub fn iconButtonTouch(src: std.builtin.SourceLocation, icon: []const u8, label: []const u8, touch: f32, glyph: f32) bool {
     const pad = @max(0, (touch - glyph) / 2);
-    return dvui.buttonIcon(src, "iconButtonTouch", icon, .{}, .{}, .{
+    return haptics.onTap(dvui.buttonIcon(src, "iconButtonTouch", icon, .{}, .{}, .{
         .color_fill = @import("color_compat.zig").wrap(theme.transparent),
         .color_fill_hover = @import("color_compat.zig").wrap(theme.playerGlass(42)),
         .color_fill_press = @import("color_compat.zig").wrap(theme.playerGlass(64)),
@@ -1084,7 +1132,7 @@ pub fn iconButtonTouch(src: std.builtin.SourceLocation, icon: []const u8, label:
         .max_size_content = .{ .w = glyph, .h = glyph },
         .padding = dvui.Rect.all(pad),
         .label = .{ .text = label },
-    });
+    }));
 }
 
 /// Small status pill — info / success / warn / err. Semantic text on its
@@ -1373,7 +1421,7 @@ pub fn actionButtonWithFocus(src: std.builtin.SourceLocation, label: []const u8,
     button.drawFocus();
     if (@import("builtin").is_test) action_bounds_for_test = button.data().borderRectScale().r;
     button.deinit();
-    return clicked;
+    return haptics.onTap(clicked);
 }
 
 /// Rest / hover / press fills for actionButton-family buttons. Primary stays
@@ -1414,11 +1462,12 @@ pub fn iconActionButton(
         .corners = tk.rad_sm,
         .padding = .{ .x = tk.sp_md, .y = tk.sp_xs, .w = tk.sp_md, .h = tk.sp_xs },
         .margin = .{ .x = 0, .y = 0, .w = tk.sp_sm, .h = 0 },
+        .min_size_content = .{ .h = touchHeight(tk.sp_xs) },
     });
     bw.processEvents();
     bw.drawBackground();
     {
-        var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_x = 0.5 });
+        var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_x = 0.5, .gravity_y = 0.5 });
         defer row.deinit();
         dvui.icon(@src(), "", icon, .{}, .{
             .color_text = @import("color_compat.zig").wrap(fg),
@@ -1431,7 +1480,7 @@ pub fn iconActionButton(
     bw.drawFocus();
     const clicked = bw.clicked();
     bw.deinit();
-    return clicked;
+    return haptics.onTap(clicked);
 }
 
 pub fn confirmDangerButton(src: std.builtin.SourceLocation, label: []const u8, id_extra: usize) bool {
@@ -1444,6 +1493,7 @@ pub fn confirmDangerButton(src: std.builtin.SourceLocation, label: []const u8, i
         .border = dvui.Rect.all(0),
         .corners = tk.rad_sm,
         .padding = .{ .x = tk.sp_sm, .y = tk.sp_xs, .w = tk.sp_sm, .h = tk.sp_xs },
+        .min_size_content = .{ .h = touchHeight(tk.sp_xs) },
         .gravity_y = 0.5,
         .margin = dvui.Rect.all(0),
     });

@@ -8,6 +8,7 @@ extern fn opal_ios_resource_dir() [*:0]const u8;
 extern fn opal_ios_safe_area(top: *f32, bottom: *f32, left: *f32, right: *f32, keyboard: *f32) void;
 extern fn opal_ios_ready() void;
 extern fn opal_ios_ui_test() bool;
+extern fn opal_ios_take_back() bool;
 extern fn opal_ios_set_frame_rate(min: c_int, max: c_int, preferred: c_int) void;
 extern fn opal_android_resource_dir() [*:0]const u8;
 extern fn opal_android_safe_area(top: *f32, bottom: *f32, left: *f32, right: *f32, keyboard: *f32) void;
@@ -39,9 +40,9 @@ pub fn pickFile() void {
     if (comptime android) opal_android_pick_file();
 }
 
-/// Android Back key: consume the pending press (always false elsewhere).
+/// Android Back key or iOS edge swipe: consume the pending request.
 pub fn takeBack() bool {
-    if (comptime !android) return false;
+    if (comptime !android) return opal_ios_take_back();
     return @import("android_pure.zig").back_pending.swap(false, .acq_rel);
 }
 pub fn setLandscape(on: bool) void {

@@ -61,10 +61,29 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         if self.path == '/slow':
             time.sleep(3)
+        if self.path == '/drip':
+            # Never idle for as long as the timeout, so only a limit on the
+            # whole transfer can end this.
+            try:
+                for byte in body[:12]:
+                    self.wfile.write(bytes([byte])); self.wfile.flush()
+                    time.sleep(0.3)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            return
         try:
             self.wfile.write(body)
         except (BrokenPipeError, ConnectionResetError):
             pass
+
+
+class KeepAliveHandler(Handler):
+    protocol_version = 'HTTP/1.1'
+    connections = set()
+
+    def do_GET(self):
+        self.connections.add(self.client_address)
+        super().do_GET()
 
 
 @unittest.skipUnless(sys.platform == 'darwin', 'Foundation requires Apple SDK')
@@ -125,9 +144,27 @@ class FoundationHttpTests(unittest.TestCase):
             self.assertEqual(code, 2)
             self.assertLessEqual(len(body), 8)
 
+    def test_sequential_requests_reuse_one_connection(self):
+        # A session per request meant a new TCP/TLS handshake for every poster.
+        KeepAliveHandler.connections.clear()
+        server = LoopbackServer(('127.0.0.1', 0), KeepAliveHandler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        original, type(self).server = self.server, server
+        try:
+            for index in range(5):
+                self.assertEqual(self.fetch(f'/ok?{index}')[:2], (0, 200))
+        finally:
+            type(self).server = original
+            server.shutdown()
+            server.server_close()
+        self.assertEqual(len(KeepAliveHandler.connections), 1)
+
     def test_timeout_cancellation_and_https_policy(self):
         self.assertEqual(self.fetch('/slow')[0], 3)
         self.assertEqual(self.fetch('/slow', cancel_after=0.1)[0], 5)
+        started = time.monotonic()
+        self.assertEqual(self.fetch('/drip')[0], 3)
+        self.assertLess(time.monotonic() - started, 2.5)
         self.assertEqual(self.fetch(https=True)[0], 1)
 
 

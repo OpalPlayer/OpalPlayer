@@ -66,9 +66,10 @@ pub fn count() u32 {
 pub fn tick() void {
     const now_ms = io_g.milliTimestamp();
     if (last_check_ms != 0 and now_ms - last_check_ms < 5 * 60 * 1000) return;
+    // Before the throttle is armed: the first frames always precede the
+    // session, and arming here used to postpone the list by five minutes.
+    if (state.torrentSession() == null) return;
     last_check_ms = now_ms;
-
-    if (state.torrentSession() == null) return; // session not up yet
 
     // A cached list is applied straight away (a few KB read) so the very first
     // magnet of the session already benefits. Skipped while a fetch is running:

@@ -24,6 +24,14 @@ pub fn requestDetail(tab: state.SettingsTab) void {
     requested_detail = @backingInt(tab);
 }
 
+/// Leave the open section, if any (the system Back).
+pub fn dismissDetail() bool {
+    if (comptime !mobile) return false;
+    if (!nav.detail) return false;
+    nav = pure.back(nav);
+    return true;
+}
+
 pub fn active(region_w: f32) bool {
     if (comptime !mobile) return false;
     const window_w = @import("../../core/scale_pure.zig").layoutUnits(dvui.windowRect().w, state.app.ui_scale);

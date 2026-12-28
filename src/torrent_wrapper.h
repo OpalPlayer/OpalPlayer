@@ -38,6 +38,9 @@ int torrent_count(TorrentSession session);
 // Persist modified piece/file/priority state for fast restart. Called only from
 // the torrent watchdog thread; returns the number of updated checkpoints.
 int torrent_checkpoint(TorrentSession session);
+// iOS: discovery/listening runs only while a torrent needs it. No-ops elsewhere.
+void torrent_network_prewarm(TorrentSession session);
+void torrent_network_tick(TorrentSession session);
 
 // Stop and remove a specific torrent
 void torrent_remove(TorrentSession session, int torrent_id);

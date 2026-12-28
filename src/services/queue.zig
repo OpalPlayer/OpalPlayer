@@ -575,7 +575,7 @@ pub fn setRenderFixtureForTest(items: ?[]const QueueItem) void {
 
 var show_collections = false;
 
-const phoneCards = @import("../ui/media_card.zig");
+const phoneCards = page_controls.cards;
 
 fn phoneQueue() bool {
     return @import("builtin").os.tag == .ios and phoneCards.phone();
@@ -729,7 +729,7 @@ pub fn renderContent() void {
         if (queue_count > 0 and page_controls.item(@src(), .{ .id = 92007, .label = "Clear played", .icon = icons.tvg.lucide.@"list-checks" })) clearPlayed();
         if (queue_count > 0 and components.confirmDangerButton(@src(), "Clear queue", 92008)) clearAll();
         var count_buf: [32]u8 = undefined;
-        if (!@import("../ui/media_card.zig").phone()) dvui.labelNoFmt(@src(), std.fmt.bufPrint(&count_buf, "{d} queued", .{queue_count}) catch "", .{}, .{ .color_text = .{ .color = theme.colors.text_tertiary }, .gravity_y = 0.5 });
+        if (!phoneCards.phone()) dvui.labelNoFmt(@src(), std.fmt.bufPrint(&count_buf, "{d} queued", .{queue_count}) catch "", .{}, .{ .color_text = .{ .color = theme.colors.text_tertiary }, .gravity_y = 0.5 });
     }
 
     if (show_collections) renderCollections();

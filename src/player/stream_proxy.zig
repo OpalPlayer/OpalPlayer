@@ -303,6 +303,7 @@ const ConnArgs = struct {
 };
 
 fn acceptLoop(slot: u8) void {
+    var failures: u32 = 0;
     // Each iteration accepts one connection and hands it off; we keep the
     // listener owned by this thread and tear it down when the slot stops.
     while (true) {
@@ -311,7 +312,12 @@ fn acceptLoop(slot: u8) void {
         streams_mutex.unlock();
         if (stop_now) break;
 
-        var conn = streams[slot].listener.?.accept(io_g.io()) catch continue;
+        var conn = streams[slot].listener.?.accept(io_g.io()) catch {
+            io_g.sleep(@as(u64, @import("../core/power_policy_pure.zig").acceptRetryMs(failures)) * std.time.ns_per_ms);
+            failures +|= 1;
+            continue;
+        };
+        failures = 0;
 
         streams_mutex.lock();
         const stop2 = streams[slot].stop;

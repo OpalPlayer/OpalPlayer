@@ -31,6 +31,7 @@ pub fn tickEarly() void {
     @import("services/youtube.zig").updatePreviewRoute();
     @import("services/search.zig").drainMemorySearch();
     @import("services/auto_subs.zig").pollAttach();
+    @import("services/subtitles.zig").pollAttach();
     @import("services/babel.zig").tick(); // live captions / translation / recaps
     @import("player/watch_history.zig").drainUi();
     @import("services/history.zig").drainDownloadHistoryUi();

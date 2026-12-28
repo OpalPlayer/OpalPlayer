@@ -191,8 +191,14 @@ fn hostLoop() void {
     var server = addr.listen(@import("../core/io_global.zig").io(), .{ .reuse_address = true }) catch return;
     defer server.deinit(@import("../core/io_global.zig").io());
 
+    var failures: u32 = 0;
     while (host_running.load(.acquire)) {
-        const conn = server.accept(@import("../core/io_global.zig").io()) catch continue;
+        const conn = server.accept(@import("../core/io_global.zig").io()) catch {
+            @import("../core/io_global.zig").sleep(@as(u64, @import("../core/power_policy_pure.zig").acceptRetryMs(failures)) * std.time.ns_per_ms);
+            failures +|= 1;
+            continue;
+        };
+        failures = 0;
         // Re-check after accept: leaveParty() kicks accept() awake with a
         // throwaway connection — don't register it as a phantom client.
         if (!host_running.load(.acquire)) {

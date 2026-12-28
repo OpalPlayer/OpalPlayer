@@ -176,7 +176,7 @@ fn doSearch(query: []const u8, lang: []const u8) void {
                     best_idx = idx;
                 }
             }
-            if (best_idx) |bi| doDownload(results[bi].file_id) else logs.pushLog("info", "subs", "Auto subtitles: no release matched this title — skipped", false);
+            if (best_idx) |bi| doDownload(results[bi].file_id, auto_target) else logs.pushLog("info", "subs", "Auto subtitles: no release matched this title — skipped", false);
         }
     }
 }
@@ -184,6 +184,8 @@ fn doSearch(query: []const u8, lang: []const u8) void {
 /// Set true by autoFetchForPlayer so the search worker chains straight into
 /// downloading the best result. Reset once consumed.
 var auto_mode: bool = false;
+/// The video an automatic search was started for.
+var auto_target: ?target_policy.Target = null;
 /// Hash of the media path we last auto-fetched for — dedupes repeat FILE_LOADED
 /// events (seeks, track changes) for the same file.
 var last_auto_hash: u64 = 0;
@@ -305,6 +307,52 @@ fn findJsonInt(json: []const u8, key: []const u8) ?i64 {
     return if (found) val else null;
 }
 
+// ── Attaching a finished download ──
+// The download worker must not touch a player: the UI thread may close it, or
+// start another video, while the file is still arriving.
+const target_policy = @import("auto_subs_pure.zig");
+var attach_mutex: @import("../core/sync.zig").Mutex = .{};
+var attach_ready = false;
+var attach_target: target_policy.Target = undefined;
+var attach_path: [1024]u8 = undefined;
+var attach_len: usize = 0;
+
+/// UI thread: which video a download started now is for.
+fn currentTarget() ?target_policy.Target {
+    if (state.app.active_player_idx >= state.app.players.items.len) return null;
+    const p = state.app.players.items[state.app.active_player_idx];
+    return .{ .player_addr = @intFromPtr(p), .load_serial = p.load_serial, .epoch = 0 };
+}
+
+fn queueAttach(path: []const u8, target: ?target_policy.Target) void {
+    const wanted = target orelse return state.showToast("Subtitle downloaded");
+    if (path.len > attach_path.len) return state.showToast("Path error");
+    attach_mutex.lock();
+    @memcpy(attach_path[0..path.len], path);
+    attach_len = path.len;
+    attach_target = wanted;
+    attach_ready = true;
+    attach_mutex.unlock();
+    state.wakeUi();
+}
+
+/// UI thread, every frame: add a finished download to the video it was for.
+pub fn pollAttach() void {
+    attach_mutex.lock();
+    defer attach_mutex.unlock();
+    if (!attach_ready) return;
+    attach_ready = false;
+    for (state.app.players.items) |p| {
+        if (!target_policy.matches(attach_target, @intFromPtr(p), p.load_serial, 0)) continue;
+        _ = c.mpvSubAdd(p.mpv_ctx, attach_path[0..attach_len]);
+        _ = c.mpv.mpv_command_string(p.mpv_ctx, "set sub-visibility yes");
+        state.app.subtitles_enabled = true;
+        state.markConfigDirty();
+        state.showToast("Subtitle loaded");
+        return;
+    }
+}
+
 // ── Download subtitle by file_id ──
 pub fn downloadSubtitle(file_id: i64) void {
     // Atomically claim the download slot — only proceed if we flipped false→true,
@@ -313,22 +361,24 @@ pub fn downloadSubtitle(file_id: i64) void {
 
     const S = struct {
         var fid: i64 = 0;
+        var target: ?target_policy.Target = null;
     };
     S.fid = file_id;
+    S.target = currentTarget();
 
     if (@import("../core/workers.zig").spawnLegacy(struct {
         fn work() void {
             defer {
                 is_downloading.store(false, .release);
             }
-            doDownload(S.fid);
+            doDownload(S.fid, S.target);
         }
     }.work, .{})) |t| @import("../core/workers.zig").release(t) else |_| {
         is_downloading.store(false, .release);
     }
 }
 
-fn doDownload(file_id: i64) void {
+fn doDownload(file_id: i64, target: ?target_policy.Target) void {
     if (state.app.opensub_api_key_len == 0) {
         state.showToast("Set API key in Settings");
         return;
@@ -391,17 +441,8 @@ fn doDownload(file_id: i64) void {
 
     stripAdsInPlace(sub_path);
 
-    // Load into mpv
-    if (state.app.active_player_idx < state.app.players.items.len) {
-        const p = state.app.players.items[state.app.active_player_idx];
-        _ = c.mpvSubAdd(p.mpv_ctx, sub_path);
-        _ = c.mpv.mpv_command_string(p.mpv_ctx, "set sub-visibility yes");
-        state.app.subtitles_enabled = true;
-        state.markConfigDirty();
-    }
-
-    state.showToast("Subtitle loaded");
-    logs.pushLog("info", "subs", "Subtitle downloaded and loaded", false);
+    queueAttach(sub_path, target);
+    logs.pushLog("info", "subs", "Subtitle downloaded", false);
 }
 
 /// Rewrite a downloaded .srt without provider ad cues (sp.stripAdCues). Best
@@ -418,6 +459,7 @@ fn stripAdsInPlace(path: []const u8) void {
 
 // ── Auto-search from currently playing file ──
 pub fn autoSearchFromPlayer(auto: bool) void {
+    auto_target = currentTarget();
     auto_mode = auto; // consumed by doSearch on success; harmless if no search fires
     if (state.app.active_player_idx >= state.app.players.items.len) return;
     const p = state.app.players.items[state.app.active_player_idx];
@@ -606,7 +648,9 @@ pub fn subdlDownload(idx: usize) void {
     const S = struct {
         var url: [512]u8 = undefined;
         var url_len: usize = 0;
+        var target: ?target_policy.Target = null;
     };
+    S.target = currentTarget();
     const r = &subdl_results[idx];
     S.url_len = r.url_len;
     @memcpy(S.url[0..S.url_len], r.url[0..S.url_len]);
@@ -614,14 +658,14 @@ pub fn subdlDownload(idx: usize) void {
     if (@import("../core/workers.zig").spawnLegacy(struct {
         fn work() void {
             defer subdl_is_downloading.store(false, .release);
-            doSubdlDownload(S.url[0..S.url_len]);
+            doSubdlDownload(S.url[0..S.url_len], S.target);
         }
     }.work, .{})) |t| @import("../core/workers.zig").release(t) else |_| {
         subdl_is_downloading.store(false, .release);
     }
 }
 
-fn doSubdlDownload(url_path: []const u8) void {
+fn doSubdlDownload(url_path: []const u8, target: ?target_policy.Target) void {
     if (url_path.len == 0) {
         state.showToast("Bad subtitle link");
         return;
@@ -672,16 +716,8 @@ fn doSubdlDownload(url_path: []const u8) void {
 
     stripAdsInPlace(srt);
 
-    if (state.app.active_player_idx < state.app.players.items.len) {
-        const p = state.app.players.items[state.app.active_player_idx];
-        _ = c.mpvSubAdd(p.mpv_ctx, srt);
-        _ = c.mpv.mpv_command_string(p.mpv_ctx, "set sub-visibility yes");
-        state.app.subtitles_enabled = true;
-        state.markConfigDirty();
-    }
-
-    state.showToast("Subtitle loaded");
-    logs.pushLog("info", "subs", "Subdl subtitle downloaded and loaded", false);
+    queueAttach(srt, target);
+    logs.pushLog("info", "subs", "Subdl subtitle downloaded", false);
 }
 
 /// Extract `zip_path` into a freshly-cleaned `extract_dir` and return the path

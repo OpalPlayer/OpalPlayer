@@ -98,6 +98,15 @@ pub fn chromeOpacity(idle_ms: i64, held: bool, threshold_ms: i64, fade_ms: i64) 
     const t = @as(f32, @floatFromInt(idle_ms - threshold_ms)) / @as(f32, @floatFromInt(@max(1, fade_ms)));
     return std.math.clamp(1.0 - t, 0.0, 1.0);
 }
+/// The iOS build reports a touch the system took over (edge swipe, notification
+/// pull) as a release left of the screen; see patch_touch in ios-device.py.
+pub fn touchCancelled(x: f32) bool {
+    return x < 0;
+}
+test "a cancelled touch is not a seek to the start" {
+    try std.testing.expect(touchCancelled(-402));
+    try std.testing.expect(!touchCancelled(0));
+}
 /// Seek position 0..1 for a touch at `x` over a track starting at `track_x`.
 pub fn seekFraction(x: f32, track_x: f32, track_w: f32) f32 {
     if (!(track_w > 0) or !std.math.isFinite(x)) return 0;

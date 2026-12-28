@@ -1646,6 +1646,13 @@ fn openTvDetail(item: *state.TmdbItem) void {
     @import("omdb.zig").onDetailOpen(item.id, "tv");
 }
 
+/// Leave the open show, if any (the system Back).
+pub fn dismissDetail() bool {
+    if (!state.app.tmdb.tv_detail_open) return false;
+    closeTvDetail();
+    return true;
+}
+
 /// Clear the TV detail view and return to the gallery. Bumps the generation so
 /// any in-flight worker can't repopulate state after we leave.
 pub fn closeTvDetail() void {

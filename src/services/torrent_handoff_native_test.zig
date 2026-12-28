@@ -154,3 +154,19 @@ test "Native torrent handoff rejected real mpv resume remains retryable" {
     try std.testing.expectEqual(@as(?f64, 30), p.provider_resume_position);
     try std.testing.expect(!p.resume_seeked);
 }
+
+test "Native torrent handoff regression: another torrent never inherits a restored position" {
+    const p = try alloc.create(MediaPlayer);
+    defer alloc.destroy(p);
+    @memset(std.mem.asBytes(p), 0);
+    p.current_torrent_id = -1;
+    p.applyRestore(.{ .position = 2262, .paused = true, .speed = 1.5, .file_idx = 3 });
+    p.resume_position_secs = 2262;
+    p.resume_percent = 40;
+    p.requested_file_idx = 3;
+    p.attachTorrent(7);
+    try std.testing.expect(p.restore_session_position == null and p.provider_resume_position == null);
+    try std.testing.expectEqual(@as(f64, 0), p.resume_position_secs);
+    try std.testing.expectEqual(@as(f64, 0), p.resume_percent);
+    try std.testing.expectEqual(@as(i32, -1), p.requested_file_idx);
+}

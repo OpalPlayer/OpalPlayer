@@ -672,6 +672,13 @@ pub fn openChannel(channel_id: []const u8, name: []const u8) void {
 }
 
 /// Leave channel mode and restore the last search (or the default feed).
+/// Leave the open channel, if any (the system Back).
+pub fn dismissDetail() bool {
+    if (!channel_mode.load(.acquire)) return false;
+    exitChannel();
+    return true;
+}
+
 fn exitChannel() void {
     const q = last_fired_query[0..last_fired_len];
     setQuery(q);

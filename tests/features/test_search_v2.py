@@ -106,7 +106,7 @@ def test_search_v2_native_view():
         "one match/sort policy": "search_view.matches(" in refresh and "search_view.lessThan(" in refresh
             and "resolver.sortResultsBy(" not in renderer,
         "sort popup closes on selection": "popup.close();" in _between(search, "fn searchSelectImpl(", "const CONTENT_LABELS"),
-        "compact sort popup": "searchSelectImpl(91300, &SORT_LABELS, @intFromEnum(view_sort), dense)" in controls and "&SORT_LABELS" in controls
+        "compact sort popup": "searchSelectImpl(91300, &SORT_LABELS, @backingInt(view_sort), dense)" in controls and "&SORT_LABELS" in controls
             and "components.segment(" not in controls and "searchSelect(91300" not in renderer,
         "filtered content totals": "resultSummaryProgress(" in renderer and "galleryGroupVisible(group)" in renderer,
         "visible artwork only": "card.cover.stack.data().visible()" in renderer and "components.galleryCoverArt(" in renderer,

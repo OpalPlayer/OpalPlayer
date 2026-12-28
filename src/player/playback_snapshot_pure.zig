@@ -123,6 +123,31 @@ pub fn renderSizeForViewport(
     return renderSize(source.width, source.height, target_w, target_h);
 }
 
+/// iOS software path. FFmpeg converts a decoded frame with NEON only when it is
+/// not resized in the same step; otherwise a scalar loop took half of all the
+/// CPU spent playing a video. Convert at the source size and let the GPU scale
+/// it, unless that shrinks more than 2:1 (which would shimmer) or the source
+/// does not fit the frame buffer.
+pub fn unscaledWhenCheap(video_width: i64, video_height: i64, max_width: u32, max_height: u32, aspect: []const u8, target: RenderSize) RenderSize {
+    if (aspect.len > 0 and !std.mem.eql(u8, aspect, "-1")) return target;
+    if (video_width < 2 or video_height < 2 or video_width > max_width or video_height > max_height) return target;
+    const source: RenderSize = .{ .width = @intCast(video_width), .height = @intCast(video_height) };
+    if (source.width > target.width * 2 or source.height > target.height * 2) return target;
+    return source;
+}
+
+test "regression: iPhone video is converted at its own size, not resized on the CPU" {
+    const portrait: RenderSize = .{ .width = 1216, .height = 684 };
+    try std.testing.expectEqual(RenderSize{ .width = 1920, .height = 1080 }, unscaledWhenCheap(1920, 1080, 1920, 1080, "-1", portrait));
+    try std.testing.expectEqual(RenderSize{ .width = 1280, .height = 720 }, unscaledWhenCheap(1280, 720, 1920, 1080, "", portrait));
+    // Tiny picture, reduced thermal limit, 4K source, forced aspect: as before.
+    const mini: RenderSize = .{ .width = 384, .height = 216 };
+    try std.testing.expectEqual(mini, unscaledWhenCheap(1920, 1080, 1920, 1080, "-1", mini));
+    try std.testing.expectEqual(portrait, unscaledWhenCheap(1920, 1080, 1280, 720, "-1", portrait));
+    try std.testing.expectEqual(portrait, unscaledWhenCheap(3840, 2160, 1920, 1080, "-1", portrait));
+    try std.testing.expectEqual(portrait, unscaledWhenCheap(1920, 1080, 1920, 1080, "4:3", portrait));
+}
+
 fn bucketedExtent(value: f32, maximum: u32) u32 {
     if (!std.math.isFinite(value) or value < 2) return maximum;
     const rounded: u64 = @intFromFloat(@ceil(value));

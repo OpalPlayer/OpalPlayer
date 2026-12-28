@@ -664,7 +664,7 @@ fn renderTopNav(compact: bool, narrow: bool) void {
 fn renderCutoutBand(compact: bool) void {
     const layout_pure = @import("mobile_layout_pure.zig");
     const h = cutout_band / @max(0.1, state.app.ui_scale);
-    const row_h: f32 = 30;
+    const row_h: f32 = if (@import("../core/platform_pure.zig").mobile) 44 else 30;
     // Padding counts toward the box: content height = band - offset, so the
     // strip ends exactly where the cutout's safe edge does.
     const offset = layout_pure.bandOffset(h, row_h);
@@ -757,7 +757,7 @@ fn renderProfileAndMore(compact: bool) void {
         .color_fill_hover = @import("color_compat.zig").wrap(theme.colors.bg_hover),
         .corners = theme.dims.rad_sm,
         .min_size_content = theme.iconSize(.sm),
-        .padding = dvui.Rect.all(6),
+        .padding = dvui.Rect.all(if (@import("../core/platform_pure.zig").mobile) 14 else 6),
     });
     if (@import("builtin").is_test) more_rect = menu_data.borderRectScale().r;
     if (menu_anchor) |r| {
@@ -1192,6 +1192,8 @@ fn omnibox(narrow: bool) void {
     @memcpy(query_buf[0..len], state.app.magnet_buf[0..len]);
     const text = std.mem.trim(u8, query_buf[0..len], " \t\r\n");
     if (text.len == 0) return;
+    // The results are the point now; on a phone the keyboard covers half of them.
+    if (comptime @import("../core/platform_pure.zig").mobile) dvui.focusWidget(null, null, null);
     // A newer assistant/link/source query also supersedes a pending memory
     // lookup; its late publication must not replace this field or search.
     search_mod.cancelPendingMemorySearch();
@@ -1598,7 +1600,10 @@ fn renderPhoneTabBar() void {
     const lit = phone_nav.activeTab(@tagName(state.app.router.current), search_mod.currentScope() != .all, phone_hub);
     for (phone_nav.tabs, 0..) |tab, i| {
         const active = if (lit) |t| t == tab else false;
-        if (phoneTabButton(tab, active, i)) activatePhoneTab(tab);
+        if (phoneTabButton(tab, active, i)) {
+            @import("../mobile/haptics.zig").play(.selection);
+            activatePhoneTab(tab);
+        }
     }
 }
 

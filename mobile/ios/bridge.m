@@ -9,6 +9,7 @@
 #include <SDL3/SDL.h>
 #include <stdio.h>
 #include <stdatomic.h>
+#include <pthread.h>
 #import "OpalShortcuts.h"
 #include <sqlite3.h>
 void opal_ios_prepare_environment(void) {
@@ -266,7 +267,48 @@ void opal_music_schedule(void) {
     });
 }
 
+void opal_ios_haptic(int kind) {
+    static UISelectionFeedbackGenerator *selection;
+    static UIImpactFeedbackGenerator *tap;
+    if (kind == 0) {
+        if (!selection) selection = [UISelectionFeedbackGenerator new];
+        [selection selectionChanged];
+        [selection prepare];
+    } else {
+        if (!tap) tap = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+        [tap impactOccurred];
+        [tap prepare];
+    }
+}
+
+// Swipe from the left edge = the on-screen Back button. Recognising it cancels
+// the touch SDL saw, so a card under the finger is not also tapped.
+static atomic_bool back_pending;
+bool opal_ios_take_back(void) { return atomic_exchange(&back_pending, false); }
+@interface OpalEdgeBack : NSObject
+@end
+@implementation OpalEdgeBack
+- (void)swipe:(UIScreenEdgePanGestureRecognizer *)pan {
+    if (pan.state != UIGestureRecognizerStateEnded) return;
+    CGFloat moved = [pan translationInView:pan.view].x, speed = [pan velocityInView:pan.view].x;
+    if (moved < 60 && speed < 500) return;
+    if (speed < -100) return; // dragged back to the edge: changed their mind
+    atomic_store(&back_pending, true);
+    wake_ui();
+}
+@end
+static void install_edge_back(void) {
+    static OpalEdgeBack *target;
+    UIView *view = app_window().rootViewController.view;
+    if (target || !view) return;
+    target = [OpalEdgeBack new];
+    UIScreenEdgePanGestureRecognizer *pan = [[UIScreenEdgePanGestureRecognizer alloc] initWithTarget:target action:@selector(swipe:)];
+    pan.edges = UIRectEdgeLeft;
+    [view addGestureRecognizer:pan];
+}
+
 void opal_ios_ready(void) {
+    install_edge_back();
     opal_ios_activity(NULL, false, 0, 0);
     SDL_AddEventWatch(opal_shortcut_event, NULL);
     SDL_Event pending[8];
@@ -286,7 +328,7 @@ void opal_ios_ready(void) {
     }];
     hook_display_link();
     observe_power();
-    fprintf(stderr, "OPAL_IOS_UI_READY Zig/DVUI device build\n"); fflush(stderr);
+    fprintf(stderr, "OPAL_IOS_UI_READY Zig/DVUI device build stack=%zuK\n", pthread_get_stacksize_np(pthread_self()) / 1024); fflush(stderr);
     smoke_test = [NSProcessInfo.processInfo.arguments containsObject:@"--smoke-test"];
     if (smoke_test) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ opal_ios_open_demo(); });
 }

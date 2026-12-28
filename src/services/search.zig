@@ -1377,7 +1377,7 @@ fn searchIconButton(id: usize, icon: []const u8, tooltip: []const u8, active: bo
         .corners = theme.dims.rad_sm,
         .min_size_content = .{ .w = 16, .h = 16 },
         .max_size_content = .{ .w = 16, .h = 16 },
-        .padding = dvui.Rect.all(5),
+        .padding = if (@import("../core/platform_pure.zig").mobile) .{ .x = 9, .y = 14, .w = 9, .h = 14 } else dvui.Rect.all(5),
         .gravity_y = 0.5,
     });
     components.tip(@src(), data, tooltip);
@@ -3191,7 +3191,7 @@ fn renderCompactRowMain(idx: usize, item: *const @import("resolver.zig").Resolve
     row.drawBackground();
     const card = resolver.identityCard(item);
     const queueable = card.targets.queue;
-    const actions_width: f32 = (if (queueable) @as(f32, 72) else 36) + (if (sources > 1) @as(f32, 120) else 0);
+    const actions_width: f32 = (if (@import("../core/platform_pure.zig").mobile) (if (queueable) @as(f32, 88) else 44) else if (queueable) @as(f32, 72) else 36) + (if (sources > 1) @as(f32, 120) else 0);
     const text_width = @max(0, row.data().contentRect().w - actions_width - theme.spacing.sm);
     var content = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal });
     searchRowLine(row_key +% 1, safeUtf8(item.name[0..item.name_len]), body, text_width, theme.colors.text_primary);
@@ -3231,12 +3231,13 @@ fn renderCompactRowMain(idx: usize, item: *const @import("resolver.zig").Resolve
         .details, .open_audio => icons.tvg.lucide.info,
         else => icons.tvg.lucide.play,
     };
+    const action_pad: f32 = if (@import("../core/platform_pure.zig").mobile) 14 else 8;
     const action_name = card.primary.label();
     var button_data: dvui.WidgetData = undefined;
-    if (dvui.buttonIcon(@src(), action_name, action_icon, .{}, .{}, .{ .id_extra = row_key +% 4, .data_out = &button_data, .color_fill = .{ .color = theme.transparent }, .color_fill_hover = .{ .color = theme.colors.bg_hover }, .color_text = .{ .color = if (risk.risk == .block) theme.colors.text_tertiary else theme.colors.accent }, .border = dvui.Rect.all(0), .padding = dvui.Rect.all(8), .min_size_content = .{ .w = 16, .h = 16 } })) pending.* = .{ .idx = idx };
+    if (dvui.buttonIcon(@src(), action_name, action_icon, .{}, .{}, .{ .id_extra = row_key +% 4, .data_out = &button_data, .color_fill = .{ .color = theme.transparent }, .color_fill_hover = .{ .color = theme.colors.bg_hover }, .color_text = .{ .color = if (risk.risk == .block) theme.colors.text_tertiary else theme.colors.accent }, .border = dvui.Rect.all(0), .margin = dvui.Rect.all(0), .padding = dvui.Rect.all(action_pad), .min_size_content = .{ .w = 16, .h = 16 } })) pending.* = .{ .idx = idx };
     components.tip(@src(), button_data, action_name);
     if (queueable) {
-        if (dvui.buttonIcon(@src(), "queue", icons.tvg.lucide.plus, .{}, .{}, .{ .id_extra = row_key +% 5, .data_out = &button_data, .color_fill = .{ .color = theme.transparent }, .color_fill_hover = .{ .color = theme.colors.bg_hover }, .color_text = .{ .color = theme.colors.text_secondary }, .border = dvui.Rect.all(0), .padding = dvui.Rect.all(8), .min_size_content = .{ .w = 16, .h = 16 } })) pending.* = .{ .idx = idx, .queue = true };
+        if (dvui.buttonIcon(@src(), "queue", icons.tvg.lucide.plus, .{}, .{}, .{ .id_extra = row_key +% 5, .data_out = &button_data, .color_fill = .{ .color = theme.transparent }, .color_fill_hover = .{ .color = theme.colors.bg_hover }, .color_text = .{ .color = theme.colors.text_secondary }, .border = dvui.Rect.all(0), .margin = dvui.Rect.all(0), .padding = dvui.Rect.all(action_pad), .min_size_content = .{ .w = 16, .h = 16 } })) pending.* = .{ .idx = idx, .queue = true };
         components.tip(@src(), button_data, @import("media_identity_pure.zig").Action.queue.label());
     }
     if (dvui.clicked(row.data(), .{})) pending.* = .{ .idx = idx };
@@ -3447,6 +3448,7 @@ fn attachTorrentToPlayer(tid: c_int, source: []const u8) void {
 }
 fn attachTorrentToPlayerOwned(tid: c_int, source: []const u8, metadata: state.PendingPlay) void {
     const logs = @import("../core/logs.zig");
+    const playermod = @import("../player/player.zig");
 
     if (state.app.active_player_idx >= state.app.players.items.len) return;
 
@@ -3498,6 +3500,14 @@ fn attachTorrentToPlayerOwned(tid: c_int, source: []const u8, metadata: state.Pe
         p.source_url_len = url_len;
         @memcpy(p.current_url[0..url_len], source[0..url_len]);
         p.current_url_len = url_len;
+
+        if (@import("../player/playback_load_pure.zig").claimRestore(&playermod.pending_session_restore, source)) |restore| {
+            p.applyRestore(restore);
+            p.resume_position_secs = restore.position;
+            // Requested, not selected: selection also sets the file priorities
+            // and refuses torrents that carry executables.
+            if (restore.file_idx >= 0) p.requested_file_idx = restore.file_idx;
+        }
 
         logs.pushLog("info", "search", "Torrent added, waiting for metadata...", false);
 

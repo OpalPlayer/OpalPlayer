@@ -661,6 +661,17 @@ pub fn checkServerHealth() bool {
 }
 
 /// Render the interactive subtitle bar below the video.
+fn learningButton(id: usize) dvui.Options {
+    return .{
+        .id_extra = id,
+        .min_size_content = .{ .w = 32, .h = 32 },
+        .color_fill = .{ .color = theme.colors.bg_elevated },
+        .color_fill_hover = .{ .color = theme.colors.bg_hover },
+        .color_fill_press = .{ .color = theme.colors.bg_pressed },
+        .color_text = .{ .color = theme.colors.text_primary },
+    };
+}
+
 fn renderIosLearningBar() void {
     if (current_sub_len == 0) {
         _ = dvui.label(@src(), "Waiting for subtitles…", .{}, .{});
@@ -677,15 +688,15 @@ fn renderIosLearningBar() void {
         defer row.deinit();
         for (0..word_count) |i| {
             const word = words[i][0..word_lens[i]];
-            if (dvui.button(@src(), word, .{}, .{ .id_extra = i, .min_size_content = .{ .w = 32, .h = 32 } })) {
+            if (dvui.button(@src(), word, .{}, learningButton(i))) {
                 opal_ios_speak(word.ptr, word.len, &current_sub_text, current_sub_len, state.app.tts_speed);
             }
         }
     }
     var actions = dvui.box(@src(), .{ .dir = .horizontal }, .{});
     defer actions.deinit();
-    if (dvui.button(@src(), "Speak line", .{}, .{})) opal_ios_speak(&current_sub_text, current_sub_len, &current_sub_text, current_sub_len, state.app.tts_speed);
-    if (dvui.button(@src(), "Save flashcard", .{}, .{})) saveSubtitleFlashcard();
+    if (dvui.button(@src(), "Speak line", .{}, learningButton(0))) opal_ios_speak(&current_sub_text, current_sub_len, &current_sub_text, current_sub_len, state.app.tts_speed);
+    if (dvui.button(@src(), "Save flashcard", .{}, learningButton(1))) saveSubtitleFlashcard();
 }
 
 pub fn renderSubtitleBar() void {

@@ -130,7 +130,42 @@ struct SessionContext {
     // get_node() (see the SAFETY note above torrent_destroy). torrent_destroy is
     // currently unwired, so in practice this flag never flips.
     std::atomic<bool> closing{false};
+    // Peer discovery and listening sockets are running (see session_network_on).
+    std::mutex network_mtx;
+    bool network_on = true;
+    std::chrono::steady_clock::time_point network_wanted{};
 };
+
+// ─── Idle networking (iOS) ───
+// DHT, LSD, UPnP and listening sockets keep the radio and a network thread
+// awake even with no transfer. On iOS they run only while a torrent needs them;
+// torrent_network_tick() turns them off again after NETWORK_IDLE.
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+static constexpr auto NETWORK_IDLE = std::chrono::seconds(90);
+static const char* const LISTEN_ON = "0.0.0.0:6881,[::]:6881";
+static void network_settings(lt::settings_pack& pack, bool on) {
+    pack.set_bool(lt::settings_pack::enable_dht, on);
+    pack.set_bool(lt::settings_pack::enable_lsd, on);
+    pack.set_bool(lt::settings_pack::enable_upnp, on);
+    pack.set_bool(lt::settings_pack::enable_natpmp, on);
+    pack.set_str(lt::settings_pack::listen_interfaces, on ? LISTEN_ON : "");
+    pack.set_int(lt::settings_pack::tick_interval, on ? 500 : 1000);
+}
+#endif
+
+static void session_network_on(SessionContext* ctx) {
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+    std::lock_guard<std::mutex> lk(ctx->network_mtx);
+    ctx->network_wanted = std::chrono::steady_clock::now();
+    if (ctx->network_on) return;
+    lt::settings_pack pack;
+    network_settings(pack, true);
+    ctx->ses->apply_settings(std::move(pack));
+    ctx->network_on = true;
+#else
+    (void)ctx;
+#endif
+}
 
 // ─── Helper: snapshot a torrent node under the lock ───
 // The torrents map is mutated (insert/erase) under mtx. Every reader entry
@@ -474,6 +509,11 @@ extern "C" TorrentSession torrent_init() {
         "router.utorrent.com:6881,"
         "dht.aelitis.com:6881");
 
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+    network_settings(pack, false);
+    ctx->network_on = false;
+#endif
+
     lt::session_params params(pack);
     params.disk_io_constructor = [registry = ctx->memory_registry](lt::io_context& io,
         lt::settings_interface const& settings, lt::counters& counters) {
@@ -525,6 +565,7 @@ static int reuse_transfer(SessionContext* ctx, const lt::add_torrent_params& atp
                 existing->handle.set_metadata(atp.ti->info_section());
                 for (auto const& tracker : atp.ti->trackers()) existing->handle.add_tracker(tracker);
             }
+            session_network_on(ctx);
             existing->handle.resume();
         }
         return id;
@@ -600,6 +641,7 @@ static int add_magnet(TorrentSession session, const char* magnet_url, const char
         atp.flags |= lt::torrent_flags::paused;
         atp.flags &= ~lt::torrent_flags::auto_managed;
     }
+    if (!paused) session_network_on(ctx);
     {
         std::lock_guard<std::mutex> lk(ctx->mtx);
         node->handle = ctx->ses->add_torrent(atp, ec);
@@ -696,6 +738,7 @@ extern "C" int torrent_add_file(TorrentSession session, const char* torrent_path
         settings.set_bool(lt::settings_pack::close_redundant_connections, false);
         ctx->ses->apply_settings(settings);
     }
+    session_network_on(ctx);
     {
         std::lock_guard<std::mutex> lk(ctx->mtx);
         node->handle = ctx->ses->add_torrent(atp, ec);
@@ -1456,6 +1499,52 @@ extern "C" long long torrent_disk_free_bytes(const char* path) {
 
 // ─── TORRENT MANAGEMENT ───
 
+// A source search is likely to be followed by a torrent. Bootstrapping DHT now
+// keeps time-to-first-piece unchanged. No-op outside iOS.
+extern "C" void torrent_network_prewarm(TorrentSession session) {
+    if (!session) return;
+    try { session_network_on(static_cast<SessionContext*>(session)); } catch (...) {}
+}
+
+// Called by the watchdog. Stops discovery once nothing has needed it for a
+// while: no torrents, or every one of them paused by the user.
+extern "C" void torrent_network_tick(TorrentSession session) {
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+    if (!session) return;
+    SessionContext* ctx = static_cast<SessionContext*>(session);
+    {
+        std::lock_guard<std::mutex> lk(ctx->network_mtx);
+        if (!ctx->network_on) return;
+    }
+    std::vector<std::shared_ptr<TorrentNode>> snap;
+    {
+        std::lock_guard<std::mutex> lk(ctx->mtx);
+        for (auto const& item : ctx->torrents) snap.push_back(item.second);
+    }
+    try {
+        for (auto const& node : snap) {
+            if (!node || !node->alive || !node->handle.is_valid()) continue;
+            auto const flags = node->handle.flags();
+            // Queued torrents are paused AND auto-managed; they still count.
+            if ((flags & lt::torrent_flags::paused) && !(flags & lt::torrent_flags::auto_managed)) continue;
+            std::lock_guard<std::mutex> lk(ctx->network_mtx);
+            ctx->network_wanted = std::chrono::steady_clock::now();
+            return;
+        }
+        // One lock for the check and the change: an add racing with this either
+        // refreshes network_wanted first or turns networking back on after.
+        std::lock_guard<std::mutex> lk(ctx->network_mtx);
+        if (!ctx->network_on || std::chrono::steady_clock::now() - ctx->network_wanted < NETWORK_IDLE) return;
+        lt::settings_pack pack;
+        network_settings(pack, false);
+        ctx->ses->apply_settings(std::move(pack));
+        ctx->network_on = false;
+    } catch (...) {}
+#else
+    (void)session;
+#endif
+}
+
 extern "C" void torrent_pause(TorrentSession session, int torrent_id) {
     if (!session || torrent_id < 0) return;
     SessionContext* ctx = static_cast<SessionContext*>(session);
@@ -1472,7 +1561,10 @@ extern "C" void torrent_resume(TorrentSession session, int torrent_id) {
     auto node = get_node(ctx, torrent_id);
     if (!node) return;
     try {
-        if (node->alive && node->handle.is_valid()) node->handle.resume();
+        if (node->alive && node->handle.is_valid()) {
+            session_network_on(ctx);
+            node->handle.resume();
+        }
     } catch (...) {}
 }
 
@@ -1509,6 +1601,7 @@ extern "C" void torrent_force_recheck(TorrentSession session, int torrent_id) {
     try {
         if (!node->alive || !node->handle.is_valid()) return;
         node->ready_flag = false;
+        session_network_on(ctx);
         node->handle.force_recheck();
         node->handle.resume();
     } catch (...) {}
@@ -1535,6 +1628,7 @@ extern "C" void torrent_set_streaming(TorrentSession session, int torrent_id) {
     auto node = get_node(ctx, torrent_id);
     if (!node || !node->alive || !node->handle.is_valid()) return;
     try {
+        session_network_on(ctx);
         node->handle.unset_flags(lt::torrent_flags::auto_managed);
         node->handle.resume();
     } catch (...) {}

@@ -14,49 +14,45 @@ const state = @import("../core/state.zig");
 // a disambiguated title first, then fall back to the bare title.
 // ══════════════════════════════════════════════════════════
 
-/// Fetch a short trivia blurb for `title` and write it into `out_buf`.
-/// Spawns a detached worker; `fetching_flag` guards against re-entry and is
-/// cleared when the worker finishes (success or failure). On any failure
-/// `out_len` is simply left at 0 — callers already have a TMDB overview to
-/// show as a fallback while (or if) this never lands.
-pub fn fetchTrivia(title: []const u8, is_tv: bool, out_buf: *[400]u8, out_len: *usize, fetching_flag: *bool) void {
-    if (title.len == 0 or fetching_flag.*) return;
-    fetching_flag.* = true;
+const Mailbox = @import("trivia_mailbox.zig").Mailbox;
+var mailbox: Mailbox = .{};
+var mailbox_mutex: @import("../core/sync.zig").Mutex = .{};
 
-    const Ctx = struct {
-        title: [128]u8,
-        title_len: usize,
-        is_tv: bool,
-        out_buf: *[400]u8,
-        out_len: *usize,
-        fetching_flag: *bool,
-    };
+/// Fetch a short trivia blurb for `title` on a detached worker. Returns a
+/// ticket for `collectTrivia`, or 0 when nothing was started. The worker never
+/// sees the player: it can be closed at any point during the request. On
+/// failure no result arrives and callers keep showing the TMDB overview.
+pub fn fetchTrivia(title: []const u8, is_tv: bool) u64 {
+    if (title.len == 0) return 0;
+    const Ctx = struct { title: [128]u8, title_len: usize, is_tv: bool, ticket: u64 };
     var ctx: Ctx = undefined;
     ctx.title_len = @min(title.len, ctx.title.len);
     @memcpy(ctx.title[0..ctx.title_len], title[0..ctx.title_len]);
     ctx.is_tv = is_tv;
-    ctx.out_buf = out_buf;
-    ctx.out_len = out_len;
-    ctx.fetching_flag = fetching_flag;
+    mailbox_mutex.lock();
+    ctx.ticket = mailbox.issue();
+    mailbox_mutex.unlock();
 
-    if (@import("../core/workers.zig").spawnLegacy(struct {
+    const th = @import("../core/workers.zig").spawnLegacy(struct {
         fn worker(c: Ctx) void {
-            defer c.fetching_flag.* = false;
-            const t = c.title[0..c.title_len];
-
             var resp_buf: [8192]u8 = undefined;
-            if (fetchSummary(t, c.is_tv, &resp_buf)) |extract| {
-                const n = @min(extract.len, c.out_buf.len);
-                @memcpy(c.out_buf[0..n], extract[0..n]);
-                c.out_len.* = n;
-                state.wakeUi();
-            }
+            const extract = fetchSummary(c.title[0..c.title_len], c.is_tv, &resp_buf) orelse return;
+            mailbox_mutex.lock();
+            mailbox.post(c.ticket, extract);
+            mailbox_mutex.unlock();
+            state.wakeUi();
         }
-    }.worker, .{ctx})) |th| {
-        @import("../core/workers.zig").release(th);
-    } else |_| {
-        fetching_flag.* = false;
-    }
+    }.worker, .{ctx}) catch return 0;
+    @import("../core/workers.zig").release(th);
+    return ctx.ticket;
+}
+
+/// UI thread. Copies a finished blurb out once.
+pub fn collectTrivia(ticket: u64, out: *[400]u8) ?usize {
+    if (ticket == 0) return null;
+    mailbox_mutex.lock();
+    defer mailbox_mutex.unlock();
+    return mailbox.collect(ticket, out);
 }
 
 fn fetchSummary(title: []const u8, is_tv: bool, resp_buf: []u8) ?[]const u8 {

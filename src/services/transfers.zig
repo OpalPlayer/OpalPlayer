@@ -133,7 +133,7 @@ pub fn setRenderFixtureForTest(items: ?[]const tp.Row, http: []const httpdl.engi
     row_heights = @splat(0);
 }
 
-const phone_cards = @import("../ui/media_card.zig");
+const phone_cards = page_controls.cards;
 fn phoneDownloads() bool {
     return @import("builtin").os.tag == .ios and phone_cards.phone();
 }
@@ -400,9 +400,7 @@ fn phoneDownloadBar(chips: []const page_controls.Item, limits: []const i32, labe
     if (browse_subdir_len == 0) {
         var menu = dvui.menu(@src(), .horizontal, .{ .gravity_y = 0.5 });
         defer menu.deinit();
-        var buf: [48]u8 = undefined;
-        const caption = std.fmt.bufPrint(&buf, "{s}  ▾", .{chips[@backingInt(filter)].label}) catch "Downloads";
-        if (dvui.menuItemLabel(@src(), caption, .{ .submenu = true }, .{
+        if (page_controls.dropdownTrigger(@src(), chips[@backingInt(filter)].label, .{
             .background = true,
             .color_fill = .{ .color = theme.colors.bg_surface },
             .color_text = .{ .color = theme.colors.text_primary },

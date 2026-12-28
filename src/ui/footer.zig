@@ -443,6 +443,7 @@ pub fn playlistDropdownMenu(p: *player.MediaPlayer) void {
                         c.mpv.torrent_set_file_priority(state.torrentSession(), p.current_torrent_id, old_idx, 0);
                     }
                     p.selected_file_idx = @as(i32, @intCast(i));
+                    p.forgetResume();
                     // 7 = "play this now", the same priority the auto-pick path
                     // uses. It is also the only value that clears ready_flag so
                     // apply_streaming_window re-runs for the new file; at 4 the
@@ -1000,6 +1001,11 @@ fn mobileSeekInput(fraction: *f32, now_ms: i64) bool {
         } else if (me.action == .release and me.button.pointer() and dvui.captured(hit.data().id)) {
             dvui.captureMouse(null, e.num);
             dvui.dragEnd(me.button);
+            // iOS took the touch away mid-drag: keep playing where we were.
+            if (ml.touchCancelled(me.p.x)) {
+                e.handle(@src(), hit.data());
+                return false;
+            }
             commit = true;
         } else if (me.action != .motion or !dvui.captured(hit.data().id)) continue;
         e.handle(@src(), hit.data());
@@ -3471,17 +3477,18 @@ pub fn renderResumePrompt() void {
         if (state.app.resume_prompt_session) {
             if (state.app.session_restore_count > 0) {
                 @import("../services/tmdb.zig").armStoredEpisode(state.app.session_tv_id, state.app.session_tv_season, state.app.session_tv_episode, state.app.session_restore_urls[0][0..state.app.session_restore_lens[0]]);
-                @import("../services/browser.zig").resumePlayback(state.app.session_restore_urls[0][0..state.app.session_restore_lens[0]]);
-                if (state.app.active_player_idx < state.app.players.items.len) {
-                    const p = state.app.players.items[state.app.active_player_idx];
-                    p.restore_session_position = state.app.session_position;
-                    p.resume_position_secs = state.app.session_position;
-                    if (p.is_torrent and state.app.session_file_idx >= 0)
-                        p.selected_file_idx = state.app.session_file_idx;
-                    p.restore_session_paused = state.app.session_paused;
-                    p.restore_session_speed = state.app.session_speed;
-                    p.resume_seeked = false;
-                }
+                const url = state.app.session_restore_urls[0][0..state.app.session_restore_lens[0]];
+                // Hand the state to the load itself: on a cold start the open is
+                // queued and there is no player here yet to write it to. The
+                // phone prompt asks "Resume playback?", so yes means play.
+                @import("../player/player.zig").pending_session_restore = @import("../player/playback_load_pure.zig").SessionRestore.init(
+                    url,
+                    state.app.session_position,
+                    state.app.session_paused and !compact_prompt,
+                    state.app.session_speed,
+                    state.app.session_file_idx,
+                );
+                @import("../services/browser.zig").resumePlayback(url);
             }
             state.app.router.navigate(state.app.session_route);
         } else {
@@ -3660,10 +3667,22 @@ fn renderToastBody() void {
     // @min-truncated at 127 bytes — validate a snapshot copy so a non-UTF-8 or
     // mid-codepoint byte can't panic dvui.
     var tb: [128]u8 = undefined;
-    _ = dvui.label(@src(), "{s}", .{@import("../core/text.zig").safeUtf8Buf(state.app.toast_buf[0..state.app.toast_len], &tb)}, .{
-        .color_text = @import("color_compat.zig").wrap(theme.colors.text_primary),
+    const message = @import("../core/text.zig").safeUtf8Buf(state.app.toast_buf[0..state.app.toast_len], &tb);
+    const font = theme.mediaTitleFont(message, dvui.themeGet().font_body);
+    const available = dvui.windowRect().w / @max(0.1, state.app.ui_scale) - 96;
+    const width = @max(1, @min(520, available, @ceil(font.textSizeEx(message, .{}).w) + 2));
+    var copy = dvui.textLayout(@src(), .{ .break_lines = true }, .{
+        .min_size_content = .{ .w = width, .h = 0 },
+        .max_size_content = .{ .w = width, .h = std.math.floatMax(f32) },
         .gravity_y = 0.5,
+        .font = font,
+        .color_text = @import("color_compat.zig").wrap(theme.colors.text_primary),
+        .padding = .{},
+        .margin = .{},
+        .background = false,
     });
+    copy.addText(message, .{});
+    copy.deinit();
 }
 
 /// Stats for Nerds — semi-transparent HUD in top-left corner.

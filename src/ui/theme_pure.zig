@@ -41,7 +41,7 @@ pub const radius = struct {
 /// used to render at the dvui default 10 while components.zig used 13 — two
 /// visibly different "body" sizes side by side. Unified DOWN to the compact
 /// end: a media player's chrome should stay quiet at 1x scale.
-pub const font_size = struct {
+const desktop_font_size = struct {
     pub const micro: f32 = 9;
     pub const small: f32 = 10;
     pub const body: f32 = 11;
@@ -51,6 +51,22 @@ pub const font_size = struct {
     pub const display: f32 = 22; // hero titles (dvui font_title)
     pub const hero: f32 = 30; // title over artwork on detail pages
 };
+
+/// Phones and tablets are read at arm's length and touched, and iOS itself
+/// never goes below 11pt. Same roles as the desktop ramp.
+const touch_font_size = struct {
+    pub const micro: f32 = 11;
+    pub const small: f32 = 12;
+    pub const body: f32 = 14;
+    pub const subtitle: f32 = 16;
+    pub const title: f32 = 18;
+    pub const headline: f32 = 20;
+    pub const display: f32 = 24;
+    pub const hero: f32 = 30;
+};
+
+const builtin = @import("builtin");
+pub const font_size = if (builtin.os.tag == .ios or builtin.abi.isAndroid()) touch_font_size else desktop_font_size;
 
 fn expectAscending(steps: []const f32) !void {
     for (steps[1..], steps[0 .. steps.len - 1]) |v, prev| try std.testing.expect(v > prev);
@@ -70,6 +86,9 @@ test "radius steps ascend so nested shapes can step down one" {
 test "font_size ramp ascends and body sits at the compact 11" {
     try expectAscending(&.{ font_size.micro, font_size.small, font_size.body, font_size.subtitle, font_size.title, font_size.headline, font_size.display, font_size.hero });
     try std.testing.expectEqual(@as(f32, 11), font_size.body);
+    const touch = touch_font_size;
+    try expectAscending(&.{ touch.micro, touch.small, touch.body, touch.subtitle, touch.title, touch.headline, touch.display, touch.hero });
+    try std.testing.expect(touch.micro >= 11);
 }
 
 /// Cubic ease-in-out over a normalized t in [0,1].

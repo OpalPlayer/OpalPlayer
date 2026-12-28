@@ -54,8 +54,14 @@ pub fn ensure() u16 {
 fn acceptLoop(server_in: std.Io.net.Server) void {
     var server = server_in;
     defer server.deinit(io_g.io());
+    var failures: u32 = 0;
     while (!workers.isQuitting()) {
-        const conn = server.accept(io_g.io()) catch continue;
+        const conn = server.accept(io_g.io()) catch {
+            io_g.sleep(@as(u64, @import("../core/power_policy_pure.zig").acceptRetryMs(failures)) * std.time.ns_per_ms);
+            failures +|= 1;
+            continue;
+        };
+        failures = 0;
         if (connections.fetchAdd(1, .acq_rel) >= MAX_CONNECTIONS) {
             _ = connections.fetchSub(1, .acq_rel);
             io_g.streamWriteAll(conn, "HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n") catch {};

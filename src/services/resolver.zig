@@ -447,6 +447,8 @@ fn startResolve(query: []const u8, intent: []const u8, scope: SearchScope, movie
         m.poster_pixels = null;
     }
     movie_cancelled = false;
+    // iOS stops DHT while idle; bootstrap it before a torrent is picked.
+    c.mpv.torrent_network_prewarm(state.torrentSession());
 
     // Save query — normalize "season X episode Y" → "SXXEYY"
     var norm_buf: [256]u8 = undefined;

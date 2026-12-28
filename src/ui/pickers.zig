@@ -810,6 +810,7 @@ pub fn renderPlaylistPickerPopover(active_p: *player.MediaPlayer) void {
                     c.mpv.torrent_set_file_priority(state.torrentSession(), active_p.current_torrent_id, old_idx, 0);
                 }
                 active_p.selected_file_idx = @as(i32, @intCast(i));
+                active_p.forgetResume();
                 // 7, not 4 (normal): this is "play THIS file now". Only priority
                 // 7 makes torrent_set_file_priority clear ready_flag, which is
                 // what re-runs apply_streaming_window for the new file — at 4 the

@@ -2931,7 +2931,7 @@ fn buildSupported(b: *std.Build) void {
     test_step.dependOn(&b.addRunArtifact(test_rail_autohide).step);
     const test_ios_uitest = addBoundTest(b, .{ .root_module = b.createModule(.{ .root_source_file = b.path("src/ui/ios_uitest_pure.zig"), .target = target, .optimize = optimize }) });
     test_step.dependOn(&b.addRunArtifact(test_ios_uitest).step);
-    inline for (.{ "platform_pure", "sdl_result_pure" }) |name| {
+    inline for (.{ "platform_pure", "sdl_result_pure", "container_move_pure" }) |name| {
         const mobile_test = addBoundTest(b, .{ .root_module = b.createModule(.{ .root_source_file = b.path("src/core/" ++ name ++ ".zig"), .target = target, .optimize = optimize }) });
         test_step.dependOn(&b.addRunArtifact(mobile_test).step);
     }
@@ -3056,6 +3056,26 @@ fn buildSupported(b: *std.Build) void {
         }),
     });
     test_step.dependOn(&b.addRunArtifact(test_watch_history_pure).step);
+
+    // Loading-screen trivia is handed over by ticket, never by player pointer.
+    const test_trivia_mailbox = addBoundTest(b, .{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/services/trivia_mailbox.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
+    });
+    test_step.dependOn(&b.addRunArtifact(test_trivia_mailbox).step);
+
+    // iOS touch momentum (injected into dvui by scripts/ios-device.py).
+    const test_fling = addBoundTest(b, .{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/mobile/fling.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
+    });
+    test_step.dependOn(&b.addRunArtifact(test_fling).step);
 
     const test_secret_store = addBoundTest(b, .{
         .root_module = b.createModule(.{
