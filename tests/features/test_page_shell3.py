@@ -139,7 +139,7 @@ def test_tv_tracking():
         # The page.
         "watching route": "watching," in rt and ".watching =>" in sh,
         # Both chip rows and the visibility rule come from the tested pure module.
-        "filter chips from pure": ".selected = @intFromEnum(filter)" in lib and "tp.visible(" in lib,
+        "filter chips from pure": ".selected = @backingInt(filter)" in lib and "tp.visible(" in lib,
         # Each row costs 2 queries; polling 200 shows at 2Hz would be ~800 q/s.
         "snapshot is dirty-driven, not polled": ("library_dirty" in lib
                                                  and "last_build_ms" not in lib),
@@ -229,8 +229,9 @@ def test_player_dropups():
             and "dvui.renderTriangles(" in ft
         ),
         "chips share 30px geometry": (
-            ".min_size_content = .{ .w = 0, .h = 30 }" in ft
-            and ".max_size_content = .{ .w = std.math.floatMax(f32), .h = 30 }" in ft
+            'const row_height: f32 = if (in_menu and @import("../core/platform_pure.zig").mobile) ml_pure.MIN_TOUCH else 30;' in ft
+            and ".min_size_content = .{ .w = 0, .h = row_height }" in ft
+            and ".max_size_content = .{ .w = std.math.floatMax(f32), .h = row_height }" in ft
         ),
         # Popovers carry the same visual language as their toolbar trigger:
         # icon-led header, measured rows and a trailing SVG check state.

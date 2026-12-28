@@ -467,12 +467,13 @@ pub fn renderModal() void {
         pollProbes();
     }
 
+    const dialog_size = theme.fitWindowSize(.{ .w = 520, .h = 200 }, .{ .w = 260, .h = 180 });
     var win = dvui.floatingWindow(@src(), .{
         .modal = true,
         .modal_alpha = theme.backdropAlpha(),
         .open_flag = &modal_open,
     }, theme.dialogOptions(.{
-        .min_size_content = .{ .w = 520, .h = 200 },
+        .min_size_content = .{ .w = dialog_size.w, .h = dialog_size.h },
         .max_size_content = .{ .w = 700, .h = 600 },
         .color_fill = .{ .color = theme.colors.bg_elevated },
         .color_border = .{ .color = theme.colors.border_subtle },

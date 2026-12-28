@@ -36,6 +36,7 @@ noinline fn updateBeforeRender() void {
     @import("../app_services.zig").tickServices();
     @import("ui.zig").pollFileOpen();
     if (comptime @import("builtin").os.tag == .ios) {
+        power.keeps_video = @import("ios_pip.zig").active;
         @import("../services/ai_chat.zig").ensureInit();
         const shortcut = opal_ios_take_shortcut();
         const targeted = shortcut != 0 or state.app.dropped_file_ready.load(.acquire) or host.uiTest();
@@ -44,7 +45,10 @@ noinline fn updateBeforeRender() void {
         @import("ui_restore.zig").tick(targeted);
         if (shortcut != 0) handleShortcut(shortcut);
         @import("../services/handoff.zig").tick();
-        @import("../services/recorder.zig").tick();
+        const recorder = @import("../services/recorder.zig");
+        recorder.tick();
+        if (recorder.next_wake_us) |us| dvui.timer(dvui.Id.extendId(null, @src(), 0), us);
+        recorder.next_wake_us = null;
     }
     drainOpenRequest();
     @import("../app_services.zig").tickPlayers();
@@ -74,11 +78,17 @@ noinline fn updateBeforeRender() void {
     @import("../app_services.zig").tickPlayback();
     @import("../player/media_remote.zig").frameTick();
     if (comptime @import("builtin").os.tag == .ios) @import("input.zig").processGlobalInputs();
+    // A flick outlives the touch: keep the touch rate until the list stops,
+    // instead of dropping it to the idle rate while it is still moving.
+    if (comptime @hasDecl(dvui.ScrollContainerWidget, "takeCoasting"))
+        if (dvui.ScrollContainerWidget.takeCoasting()) power.noteInput(io.monotonicMilliTimestamp());
     // Sample once after input and player events, before drawing.
     host.setFrameRate(power.update().frames);
+    if (power.recheck_ms) |ms| dvui.timer(dvui.Id.extendId(null, @src(), 0), ms * 1000);
     if (comptime @import("builtin").os.tag == .ios) {
         @import("ios_pip.zig").tick();
         adaptVideo();
+        scheduleEventPoll();
     }
     if (comptime host.ui_test_supported) if (host.uiTest()) @import("ios_uitest.zig").tick();
     @import("../main.zig").flushPendingWrites();
@@ -152,22 +162,49 @@ pub fn frame() !dvui.App.Result {
 /// .torrent, comics, playlists); it creates the player on demand.
 /// Android Back: same navigation as the on-screen back button, else background.
 fn handleBack() void {
+    if (goBack()) @import("../mobile/haptics.zig").play(.tap);
+}
+
+/// One level up. False when there was nowhere to go.
+fn goBack() bool {
     const r = &state.app.router;
+    // A dialog covers everything else, so it goes first.
+    if (@import("components.zig").dismissTopSheet()) return true;
     // Back dismisses an open playback popover before navigating.
     if (@import("footer.zig").pickerOpen()) {
         @import("footer.zig").closePickers();
-        return;
+        return true;
     }
     // ...and an open Browse/More hub (phone tab bar).
-    if (@import("shell.zig").closePhoneHub()) return;
+    if (@import("shell.zig").closePhoneHub()) return true;
     // ...and an open comic: the phone tab bar is hidden while reading, so Back
     // has to be a way out of the reader, not out of the app.
-    if (r.current == .browse and state.app.browse_source == .Comics and @import("../services/comics.zig").dismissReader()) return;
+    if (r.current == .browse and state.app.browse_source == .Comics and @import("../services/comics.zig").dismissReader()) return true;
+    // ...and an open title, channel or Settings section: these are drawn inside
+    // their page, so the router does not know about them.
+    const dismissed = switch (r.current) {
+        .browse => switch (state.app.browse_source) {
+            .TMDB => @import("../services/tmdb.zig").dismissDetail(),
+            .Anime => @import("../services/anime.zig").dismissDetail(),
+            .Drama => @import("../services/drama.zig").dismissDetail(),
+            .Podcasts => @import("../services/podcasts.zig").dismissDetail(),
+            .Novels => @import("../services/novels.zig").dismissDetail(),
+            .YouTube => @import("../services/youtube.zig").dismissDetail(),
+            else => false,
+        },
+        .settings => @import("settings/phone.zig").dismissDetail(),
+        else => false,
+    };
+    if (dismissed) return true;
     switch (@import("../mobile/android_pure.zig").backAction(r.current == .player, r.canGoBack())) {
         .leave_player => r.leavePlayer(),
         .go_back => r.goBack(),
-        .background => host.moveTaskToBack(),
+        .background => {
+            host.moveTaskToBack();
+            return false;
+        },
     }
+    return true;
 }
 
 fn drainOpenRequest() void {
@@ -296,6 +333,24 @@ fn handleShortcut(action: c_int) void {
         else => return,
     }
     app.last_mouse_move_ms = io.milliTimestamp();
+}
+
+/// Bound redraws while only audio is advancing (see eventPollMs). The timer is
+/// armed before the deadline is published, so suppressed events always drain.
+fn scheduleEventPoll() void {
+    const app = &state.app;
+    var wait: ?i32 = null;
+    if (app.active_player_idx < app.players.items.len) {
+        const p = app.players.items[app.active_player_idx];
+        const now = io.monotonicMilliTimestamp();
+        const visible = @import("../core/power_policy_pure.zig").playingVideo(now, p.last_frame_publish_ms.load(.acquire), p.cached_paused);
+        wait = @import("../core/power_policy_pure.zig").eventPollMs(p.current_url_len > 0 and !p.cached_paused, p.is_loading or p.cached_paused_for_cache or p.load_error_len > 0, visible, app.router.current == .player);
+        if (wait) |ms| dvui.timer(dvui.Id.extendId(null, @src(), 0), ms * 1000);
+    }
+    const deadline: i64 = if (wait) |ms| io.monotonicMilliTimestamp() + ms else 0;
+    const previous = @import("../player/player.zig").event_poll_deadline_ms.swap(deadline, .acq_rel);
+    // No timer follows this frame: drain an event suppressed while it ran.
+    if (deadline == 0 and previous != 0) dvui.refresh(null, @src(), null);
 }
 
 extern fn opal_ios_battery_low() bool;

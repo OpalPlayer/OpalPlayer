@@ -32,6 +32,8 @@ var mutex: Mutex = .{};
 var loaded = false;
 var next_id: u32 = 1;
 var last_tick_s: i64 = 0;
+/// UI thread; the iOS frame owner turns it into a timer.
+pub var next_wake_us: ?i32 = null;
 
 fn listPath(buf: []u8) ?[]const u8 {
     var dir_buf: [512]u8 = undefined;
@@ -214,8 +216,7 @@ pub fn tick() void {
             next = @min(next orelse slot.job.start_s, slot.job.start_s);
         }
         if (next) |start| {
-            const dvui = @import("dvui");
-            dvui.timer(dvui.Id.extendId(null, @src(), 0), @intCast(std.math.clamp(start - now, 1, 2000) * 1_000_000));
+            next_wake_us = @intCast(std.math.clamp(start - now, 1, 2000) * 1_000_000);
         }
     }
 }

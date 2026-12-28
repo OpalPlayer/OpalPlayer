@@ -61,6 +61,8 @@ targets:
         LSRequiresIPhoneOS: true
         UILaunchScreen: {}
         UIApplicationSupportsIndirectInputEvents: true
+        # Without this key iPhones cap every display link at 60 Hz.
+        CADisableMinimumFrameDurationOnPhone: true
         UIStatusBarHidden: true
         UIViewControllerBasedStatusBarAppearance: false
         UIRequiresFullScreen: true
@@ -83,6 +85,9 @@ targets:
         MARKETING_VERSION: "0.0.0"
         CURRENT_PROJECT_VERSION: "1"
         TARGETED_DEVICE_FAMILY: "1,2"
+        # The shared UI is written for desktop's 8 MB main stack. iOS defaults to
+        # 1 MB, which resume, Jellyfin and lyrics overflowed (SIGSEGV on the UI thread).
+        OTHER_LDFLAGS: "$(inherited) -Wl,-stack_size,0x800000"
     dependencies:
       - framework: ../../zig-out/ios/lib/libopal_ios.a
         embed: false

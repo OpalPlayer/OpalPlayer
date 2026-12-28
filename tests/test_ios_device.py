@@ -20,6 +20,95 @@ deps_spec.loader.exec_module(deps)
 
 
 class NativeLibraryTests(unittest.TestCase):
+    def test_main_thread_stack_fits_the_shared_ui(self):
+        """Resume, Jellyfin and lyrics overflowed the 1 MB iOS default."""
+        project = (Path(__file__).resolve().parents[1] / 'mobile/ios/project.yml').read_text()
+        size = re.search(r'-Wl,-stack_size,(0x[0-9a-fA-F]+)', project)
+        self.assertIsNotNone(size, 'the app must set its main-thread stack size')
+        self.assertGreaterEqual(int(size[1], 16), 8 << 20)
+
+    def test_scroll_patch_applies_to_the_pinned_dvui(self):
+        """A flick must not take one touch event's distance as its speed."""
+        pin = re.search(r'\.hash = "(dvui-[^"]+)"', (ROOT / 'build.zig.zon').read_text())[1]
+        source = ROOT / 'zig-pkg' / pin / 'src/widgets/ScrollContainerWidget.zig'
+        if not source.is_file():
+            self.skipTest('dvui has not been fetched')
+        original = source.read_text()
+        patched = ios.patch_scroll(original)
+        self.assertNotIn('velocity.y = -motion.y', patched)
+        self.assertNotIn('velocity.y * 50', patched)
+        self.assertEqual(patched.count('fling.follow('), 2)
+        self.assertIn('pub fn takeCoasting() bool', patched)
+        self.assertEqual(source.read_text(), original)
+        with self.assertRaises((RuntimeError, ValueError)):
+            ios.patch_scroll(patched)
+
+    def test_moved_app_folder_keeps_download_resume_positions(self):
+        """Run the shipped repair against the shipped tables. The old folder is
+        never told to it: phones moved before the repair existed have no record."""
+        import sqlite3
+        schema = (ROOT / 'src/core/db.zig').read_text()
+        source = (ROOT / 'src/core/container_move_pure.zig').read_text()
+        statements = re.findall(r'^    "((?:UPDATE|INSERT) .*)",$', source, re.M)
+        find_stale = re.search(r'^    "(SELECT DISTINCT .*)";$', source, re.M)[1]
+        self.assertEqual(len(statements), 8)
+        db = sqlite3.connect(':memory:')
+        for table in ('watch_history', 'library_items', 'local_media', 'local_library_roots', 'download_history', 'config'):
+            body = re.search(r'CREATE TABLE IF NOT EXISTS ' + table + r' \(.*?\n    \);', schema, re.S)[0]
+            db.execute('\n'.join(line.strip().lstrip('\\') for line in body.splitlines()[:-1]))
+        db.execute(re.search(r'CREATE TABLE IF NOT EXISTS dismissed_downloads [^"]*', schema)[0])
+        for column in ("deleted INTEGER DEFAULT 0", "seq INTEGER DEFAULT 0", "origin TEXT DEFAULT ''"):
+            self.assertIn('ALTER TABLE library_items ADD COLUMN ' + column, schema)
+            db.execute('ALTER TABLE library_items ADD COLUMN ' + column)
+        marker = '/Containers/Data/Application/'
+        older, old, new, other = (marker + letter * 36 + '/' for letter in 'ABCD')
+        def film(tag, name='film'): return '/var/mobile' + tag + f'Documents/Downloads/{name}.mkv'
+        for path, seconds in ((film(old), 900), (film(older, 'first'), 300)):
+            db.execute('INSERT INTO watch_history(name,file_key,link,position_secs) VALUES(?,?,?,?)', (path, path, path, seconds))
+        db.execute("INSERT INTO watch_history(name,link,position_secs) VALUES('magnet','magnet:?x',5)")
+        db.execute("INSERT INTO library_items(kind,item_id,deep_link,resume_secs) VALUES('watch',?,?,900)", (film(old), film(old)))
+        db.execute("INSERT INTO library_items(kind,item_id,deep_link,origin) VALUES('watch',?,?,'peer')", (film(other), film(other)))
+        stale = [row[0] for row in db.execute(find_stale, (marker, new))]
+        self.assertEqual(sorted(stale), [older, old])
+        for tag in stale:
+            for statement in statements:
+                db.execute(statement, (tag, new))
+        for name, seconds in (('film', 900), ('first', 300)):
+            self.assertEqual(db.execute('SELECT position_secs FROM watch_history WHERE file_key=? AND link=?', (film(new, name),) * 2).fetchone(), (seconds,))
+        # Paired devices must see the old entry end, not a second one appear.
+        self.assertEqual(sorted(db.execute('SELECT item_id,deep_link,resume_secs,deleted FROM library_items')),
+                         sorted([(film(new), film(new), 900, 0), (film(old), film(old), 900, 1), (film(other), film(other), 0, 0)]))
+        self.assertEqual(db.execute("SELECT link FROM watch_history WHERE name='magnet'").fetchone(), ('magnet:?x',))
+        self.assertEqual(db.execute(find_stale, (marker, new)).fetchall(), [])
+
+    def test_cancelled_touch_releases_without_clicking(self):
+        """An edge swipe cancels the touch; without a release the pressed widget
+        kept its grab and swallowed the next tap."""
+        pin = re.search(r'\.hash = "(dvui-[^"]+)"', (ROOT / 'build.zig.zon').read_text())[1]
+        source = ROOT / 'zig-pkg' / pin / 'src/backends/sdl.zig'
+        if not source.exists():
+            self.skipTest('pinned dvui not fetched')
+        patched = ios.patch_touch(source.read_text())
+        self.assertRegex(patched, r'(?s)SDL_EVENT_FINGER_CANCELED => \{.*?\.action = \.release, \.xynorm = \.\{ \.x = -1')
+        self.assertIn('SDL_PROP_TEXTINPUT_AUTOCORRECT_BOOLEAN, false', patched)
+        with self.assertRaises(RuntimeError):
+            ios.patch_touch(patched)
+
+    def test_system_back_closes_details_before_leaving_the_page(self):
+        """Swiping back inside a show used to leave the whole tab."""
+        back = (ROOT / 'src/ui/ios_frame.zig').read_text().split('fn goBack() bool {')[1].split('\nfn ')[0]
+        router = back.index('backAction(')
+        for step in ('dismissTopSheet()', 'closePhoneHub()', *(f'{page}.zig").dismissDetail()' for page in ('tmdb', 'anime', 'drama', 'podcasts', 'novels', 'youtube', 'settings/phone'))):
+            self.assertLess(back.index(step), router, step)
+
+    def test_phone_can_run_above_60_hz(self):
+        self.assertIn('CADisableMinimumFrameDurationOnPhone: true', (ROOT / 'mobile/ios/project.yml').read_text())
+
+    def test_trivia_worker_never_holds_a_player_pointer(self):
+        """A worker that outlived its player wrote into freed memory."""
+        source = (Path(__file__).resolve().parents[1] / 'src/services/wikipedia.zig').read_text()
+        self.assertRegex(source, r'pub fn fetchTrivia\(title: \[\]const u8, is_tv: bool\) u64')
+
     def test_only_physical_arm64_ios_slice_is_selected(self):
         device = {'SupportedPlatform': 'ios', 'SupportedArchitectures': ['arm64'], 'LibraryIdentifier': 'ios-arm64', 'LibraryPath': 'Player.framework'}
         simulator = {**device, 'LibraryIdentifier': 'ios-arm64_x86_64-simulator', 'SupportedPlatformVariant': 'simulator'}

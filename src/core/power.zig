@@ -51,6 +51,10 @@ pub fn policy() pure.Policy {
 
 /// Once per UI frame. Cheap: a few atomics, one player read, no syscalls
 /// except the minute-level battery probe on desktop.
+/// UI thread: when the policy should be evaluated again, for the frame owner
+/// to arm a timer. Only written on iOS.
+pub var recheck_ms: ?i32 = null;
+
 pub fn update() pure.Policy {
     const state = @import("state.zig");
     const now = @import("io_global.zig").monotonicMilliTimestamp();
@@ -87,10 +91,7 @@ pub fn update() pure.Policy {
     if (comptime @import("builtin").os.tag == .ios) {
         // DVUI may stop drawing immediately after a touch or the last frame
         // of a stalled stream. Recheck once when the boost expires.
-        const dvui = @import("dvui");
-        if (pure.recheckMs(now, last_input_ms, if (playing) last_publish else 0)) |ms| {
-            dvui.timer(dvui.Id.extendId(null, @src(), 0), ms * 1000);
-        }
+        recheck_ms = pure.recheckMs(now, last_input_ms, if (playing) last_publish else 0);
     }
     logDeviceChange();
     reduce_motion.store(current.reduceMotion(), .release);
@@ -140,12 +141,16 @@ const MAX_SUSPENDED = 8;
 const Suspended = struct { player: usize = 0, serial: u64 = 0, vid: [16]u8 = @splat(0) };
 var suspended: [MAX_SUSPENDED]Suspended = @splat(.{});
 
+/// Set by the iOS frame owner: a player whose video is still on screen while
+/// the app is in the background (Picture in Picture).
+pub var keeps_video: ?*const fn (*const @import("../player/player.zig").MediaPlayer) bool = null;
+
 pub fn suspendBackgroundVideo() void {
     const state = @import("state.zig");
     const mpv = @import("c.zig").mpv;
     for (state.app.players.items) |p| {
         if (comptime @import("builtin").os.tag == .ios) {
-            if (@import("../ui/ios_pip.zig").active(p)) continue;
+            if (keeps_video) |keep| if (keep(p)) continue;
         }
         // A paused video can be resumed from Control Center while locked.
         if (p.cached_vid_no or p.provider != .mpv) continue;

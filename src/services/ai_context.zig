@@ -1281,6 +1281,8 @@ pub fn generateResponse() void {
     // Fresh bounds check (not the stale `has_player` from above): this runs on
     // the generation worker thread and the UI thread can shrink players in
     // between — indexing on a stale length is an OOB/UAF. CLAUDE.md mandate.
+    // The lock keeps the player alive while its fields are read.
+    state.players_mutex.lock();
     if (state.app.active_player_idx < state.app.players.items.len) {
         const p = state.app.players.items[state.app.active_player_idx];
         if (p.loading_label_len > 0 and p.loading_label_len <= 128) {
@@ -1292,6 +1294,7 @@ pub fn generateResponse() void {
     } else {
         w.print("No media playing.\\n", .{}) catch {};
     }
+    state.players_mutex.unlock();
 
     // 2. Search Context
     if (chat.last_show_len > 0 and chat.last_show_len <= 128) {

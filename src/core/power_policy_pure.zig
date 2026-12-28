@@ -64,8 +64,10 @@ pub const Policy = struct {
     }
 };
 
-/// Phones never get a 120 Hz UI, even on ProMotion iPads/iPhones.
+/// Everything but a finger on the glass (or a list still coasting from one).
 pub const MOBILE_MAX_FPS: u8 = 60;
+/// Scrolling on a cool ProMotion screen. 60 Hz panels clamp it themselves.
+pub const MOBILE_TOUCH_FPS: u8 = 120;
 pub const INTERACTION_WINDOW_MS: i64 = 1200;
 pub const PLAYING_FRAME_WINDOW_MS: i64 = 500;
 /// Fallback pace while a video plays but its rate is not measured yet.
@@ -117,7 +119,10 @@ fn frameRange(in: Inputs) FrameRange {
         }
         return .{ .min = v, .max = vceil, .preferred = v };
     }
-    if (in.interacting) return .{ .min = @min(idle, ui), .max = ui, .preferred = ui };
+    if (in.interacting) {
+        const touch = if (in.thermal == .nominal and !in.low_power_mode) MOBILE_TOUCH_FPS else ui;
+        return .{ .min = @min(idle, ui), .max = touch, .preferred = touch };
+    }
     return .{ .min = idle, .max = idle, .preferred = idle };
 }
 
@@ -210,7 +215,7 @@ fn allInputs(buf: []Inputs) usize {
     return n;
 }
 
-test "regression: ProMotion devices never request a 120 Hz UI" {
+test "120 Hz only while touching a cool phone with no video playing" {
     var buf: [2 * 2 * 4 * 2 * 5 * 2 * 2]Inputs = undefined;
     const n = allInputs(&buf);
     for (buf[0..n]) |in| {
@@ -219,7 +224,9 @@ test "regression: ProMotion devices never request a 120 Hz UI" {
             try std.testing.expect(r.uncapped());
             continue;
         }
-        try std.testing.expect(r.max <= MOBILE_MAX_FPS);
+        const boost = in.interacting and !in.playing_video and in.thermal == .nominal and !in.low_power_mode;
+        try std.testing.expectEqual(boost, r.max > MOBILE_MAX_FPS);
+        try std.testing.expect(r.max <= MOBILE_TOUCH_FPS);
         try std.testing.expect(r.min > 0 and r.min <= r.preferred and r.preferred <= r.max);
     }
 }
@@ -252,8 +259,9 @@ test "regression: 60 fps video under serious thermal pressure is capped to 30" {
     try std.testing.expect(crit.frames.max <= 30 and crit.frames.min == 24);
 }
 
-test "touch runs at 60, idle animation drops to 20, thermal degrades further" {
-    try std.testing.expectEqual(@as(u8, 60), evaluate(.{ .mobile = true, .interacting = true }).frames.preferred);
+test "touch runs at 120, idle animation drops to 20, thermal degrades further" {
+    try std.testing.expectEqual(@as(u8, 120), evaluate(.{ .mobile = true, .interacting = true }).frames.preferred);
+    try std.testing.expectEqual(@as(u8, 60), evaluate(.{ .mobile = true, .thermal = .fair, .interacting = true }).frames.preferred);
     try std.testing.expectEqual(FrameRange{ .min = 20, .max = 20, .preferred = 20 }, evaluate(.{ .mobile = true }).frames);
     try std.testing.expectEqual(@as(u8, 15), evaluate(.{ .mobile = true, .low_power_mode = true }).frames.preferred);
     try std.testing.expectEqual(@as(u8, 30), evaluate(.{ .mobile = true, .thermal = .serious, .interacting = true }).frames.max);
@@ -337,6 +345,24 @@ test "mobile software rendering falls back in stages and recovers" {
     try std.testing.expectEqual(@as(u8, 30), saving.frames.max);
 }
 
+/// Playback without visible video (audio, or video behind another page) emits
+/// a client event per audio frame. Each one used to redraw the whole UI. The
+/// host polls at this pace instead; null = let every event wake the UI, so
+/// loading, pause and end-of-file transitions are never delayed or lost.
+pub fn eventPollMs(playing: bool, loading: bool, video_visible: bool, on_player: bool) ?i32 {
+    if (!playing or loading or video_visible) return null;
+    return if (on_player) 100 else 500;
+}
+
+test "regression: audio playback does not redraw the UI for every mpv event" {
+    try std.testing.expectEqual(@as(?i32, 500), eventPollMs(true, false, false, false));
+    // The player page keeps its scrubber and synced lyrics responsive.
+    try std.testing.expectEqual(@as(?i32, 100), eventPollMs(true, false, false, true));
+    try std.testing.expect(eventPollMs(false, false, false, false) == null);
+    try std.testing.expect(eventPollMs(true, true, false, false) == null);
+    try std.testing.expect(eventPollMs(true, false, true, true) == null);
+}
+
 pub fn recheckMs(now: i64, input: i64, video: i64) ?i32 {
     var wait: ?i64 = null;
     if (interacting(now, input)) wait = INTERACTION_WINDOW_MS - (now - input);
@@ -364,4 +390,17 @@ test "warm UHD playback scales earlier without reducing film cadence" {
     try std.testing.expect(evaluate(input).video_height_limit < 540);
     input.thermal = .critical;
     try std.testing.expectEqual(@as(u32, 360), evaluate(input).video_height_limit);
+}
+
+/// Wait before retrying a failed accept(). A listener iOS invalidated while the
+/// app was suspended fails instantly and forever, which spun a whole core.
+pub fn acceptRetryMs(failures: u32) u32 {
+    return @min(@as(u32, 5) << @intCast(@min(failures, 6)), 250);
+}
+
+test "regression: a dead listener retries at most four times a second" {
+    try std.testing.expectEqual(@as(u32, 5), acceptRetryMs(0));
+    try std.testing.expect(acceptRetryMs(1) > acceptRetryMs(0));
+    try std.testing.expectEqual(@as(u32, 250), acceptRetryMs(40));
+    try std.testing.expectEqual(@as(u32, 250), acceptRetryMs(std.math.maxInt(u32)));
 }

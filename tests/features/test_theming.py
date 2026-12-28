@@ -353,7 +353,14 @@ def test_no_tofu_glyphs():
                 continue
             path = os.path.join(root, f)
             rel = os.path.relpath(path, PROJECT_DIR)
+            in_test = False
             for i, line in enumerate(open(path, encoding="utf-8", errors="replace"), 1):
+                # Fixtures in a top-level `test "..." {}` block never ship.
+                if line.startswith('test "'):
+                    in_test = True
+                if in_test:
+                    in_test = line.rstrip() != "}"
+                    continue
                 if line.lstrip().startswith("//"):
                     continue
                 for m in lit.finditer(line):

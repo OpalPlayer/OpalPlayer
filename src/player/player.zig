@@ -563,6 +563,7 @@ pub const MediaPlayer = struct {
     youtube_quality_fallback_pending: bool = false,
     resume_seeked: bool = false,
     restore_session_position: ?f64 = null,
+    resume_attempts: u8 = 0,
     provider_resume_position: ?f64 = null,
     provider_start_intent: playback_load.ProviderStartIntent = .{},
     restore_session_paused: bool = true,
@@ -661,7 +662,7 @@ pub const MediaPlayer = struct {
     loading_poster_tex: ?dvui.Texture = null,
     loading_trivia: [400]u8 = std.mem.zeroes([400]u8),
     loading_trivia_len: usize = 0,
-    loading_trivia_fetching: bool = false,
+    loading_trivia_ticket: u64 = 0,
     /// Verified TMDB movie identity copied through the pending-play handoff.
     /// Playback must accumulate real viewed time before account sync fires.
     catalog_tmdb_id: i32 = 0,
@@ -1102,7 +1103,7 @@ pub const MediaPlayer = struct {
         self.loading_poster_tex = null;
         self.loading_trivia_len = 0;
         @memset(&self.loading_trivia, 0);
-        self.loading_trivia_fetching = false;
+        self.loading_trivia_ticket = 0;
         self.catalog_tmdb_id = 0;
         self.catalog_movie_committed = false;
         self.catalog_played_seconds = 0;
@@ -1175,6 +1176,10 @@ pub const MediaPlayer = struct {
         };
         const hw_val = @import("hwdec_feedback_pure.zig").optionValue(state.app.hwdec_enabled, @import("builtin").abi.isAndroid(), true);
         _ = c.mpv.mpv_set_option_string(self.mpv_ctx, "hwdec", hw_val);
+        // The iOS libmpv has no zimg, and swscale's exact mode has no NEON
+        // path to RGB (see unscaledWhenCheap).
+        if (comptime @import("builtin").os.tag == .ios)
+            _ = c.mpv.mpv_set_option_string(self.mpv_ctx, "sws-fast", "yes");
         if (comptime @import("builtin").os.tag == .ios) {
             // A bad HEVC reference can make VideoToolbox reject dependent
             // pictures until the next keyframe. Three failures (mpv default)
@@ -1889,6 +1894,13 @@ pub const MediaPlayer = struct {
         var restore_buf: [MAX_LOAD_URL]u8 = undefined;
         const safe_restore = @import("watch_history_pure.zig").persistedTarget(requested_restore, &restore_buf).reopen;
         const restore_len = @min(safe_restore.len, self.restore_target.len);
+        // A torrent claimed its restore on attach, under its magnet. Everything
+        // else claims here; a retry of the same item keeps an unused position.
+        if (request.origin != .torrent) {
+            if (!std.mem.eql(u8, self.restore_target[0..self.restore_target_len], safe_restore[0..restore_len]))
+                self.restore_session_position = null;
+            if (playback_load.claimRestore(&pending_session_restore, safe_restore)) |restore| self.applyRestore(restore);
+        }
         @memcpy(self.restore_target[0..restore_len], safe_restore[0..restore_len]);
         self.restore_target_len = restore_len;
         const user_agent = playback_load.effectiveUserAgent(request);
@@ -1932,8 +1944,15 @@ pub const MediaPlayer = struct {
         self.youtube_fast_active = false;
         self.youtube_quality_fallback_pending = false;
         self.resume_seeked = false;
+        self.resume_attempts = 0;
         self.provider_resume_position = playback_load.saneResumePosition(request.resume_position_secs);
-        self.provider_start_intent.arm(request.resume_position_secs);
+        if (self.provider_resume_position) |position| if (self.restore_session_position != null) {
+            // The provider knows the newer position; the session still knows
+            // whether it was paused and how fast it played.
+            self.restore_session_position = position;
+            self.provider_resume_position = null;
+        };
+        self.provider_start_intent.arm(if (self.restore_session_position == null) request.resume_position_secs else null);
 
         // Anime-Skip: consume a one-shot arm from the anime play flow. Every
         // load starts non-anime; the anime episode load flow arms just before
@@ -2154,6 +2173,13 @@ pub const MediaPlayer = struct {
         if (self.current_url_len == 0) return;
         @import("../services/youtube_player.zig").invalidateCached(self.current_url[0..self.current_url_len]);
         self.youtube_fast_active = false;
+        // The fallback below is mpv's yt-dlp hook, which cannot run on a phone:
+        // it left the loading screen up forever with no way to retry.
+        if (comptime @import("builtin").os.tag == .ios) {
+            self.youtube_default_retry_pending = false;
+            self.setLoadError("Could not load this YouTube video. Check your connection and try again.");
+            return;
+        }
         self.youtube_default_retry_pending = true;
         self.applyYtdlRawOptions(true, true);
         self.commitPlayback(.{ .url = self.current_url[0..self.current_url_len] });
@@ -2493,6 +2519,33 @@ pub const MediaPlayer = struct {
         return snapshot;
     }
 
+    /// The player is about to open something else: a different torrent, or
+    /// another file of this one. A waiting position belongs to the old item.
+    pub fn forgetResume(self: *MediaPlayer) void {
+        self.restore_session_position = null;
+        self.provider_resume_position = null;
+        self.resume_position_secs = 0;
+        self.resume_percent = 0;
+    }
+
+    pub fn applyRestore(self: *MediaPlayer, restore: playback_load.SessionRestore) void {
+        self.restore_session_position = restore.position;
+        self.restore_session_paused = restore.paused;
+        self.restore_session_speed = restore.speed;
+        self.resume_seeked = false;
+        self.resume_attempts = 0;
+    }
+
+    /// Send a resume seek. Leaves the resume armed when mpv is not ready yet.
+    fn resumeSeek(self: *MediaPlayer, position: f64) bool {
+        var command: [80]u8 = undefined;
+        const seek = @import("opal-fmt").bufPrintZ(&command, "seek {d:.3} absolute", .{position}) catch return false;
+        self.resume_attempts +|= 1;
+        const accepted = c.mpv.mpv_command_string(self.mpv_ctx, seek.ptr) >= 0;
+        self.resume_seeked = playback_load.resumeSettled(accepted, self.resume_attempts);
+        return accepted;
+    }
+
     /// Check for and apply saved resume position (called after first frame renders)
     pub fn tryResumePosition(self: *MediaPlayer) void {
         // The grid can present a clearing frame during async resolution.
@@ -2540,15 +2593,12 @@ pub const MediaPlayer = struct {
             @import("../services/tv_library.zig").markDirty();
         }
         if (self.restore_session_position) |position| {
-            self.restore_session_position = null;
             var paused: c_int = if (self.restore_session_paused) 1 else 0;
             var speed = if (std.math.isFinite(self.restore_session_speed) and self.restore_session_speed > 0) self.restore_session_speed else 1.0;
             _ = c.mpv.mpv_set_property(self.mpv_ctx, "pause", c.mpv.MPV_FORMAT_FLAG, &paused);
             _ = c.mpv.mpv_set_property(self.mpv_ctx, "speed", c.mpv.MPV_FORMAT_DOUBLE, &speed);
-            if (!playback_load.validMediaSeconds(position)) return;
-            var command: [80]u8 = undefined;
-            const seek = @import("opal-fmt").bufPrintZ(&command, "seek {d:.3} absolute", .{position}) catch return;
-            _ = c.mpv.mpv_command_string(self.mpv_ctx, seek.ptr);
+            if (playback_load.validMediaSeconds(position)) _ = self.resumeSeek(position);
+            if (self.resume_seeked) self.restore_session_position = null;
             return;
         }
         const history = @import("../services/history.zig");
@@ -2576,9 +2626,7 @@ pub const MediaPlayer = struct {
         var dur: f64 = 0;
         _ = c.mpv.mpv_get_property(self.mpv_ctx, "duration", c.mpv.MPV_FORMAT_DOUBLE, &dur);
         if (playback_load.validMediaSeconds(saved_pos) and @import("watch_history_pure.zig").resumeEligible(saved_pos, dur)) {
-            var seek_buf: [64]u8 = undefined;
-            const seek_cmd = @import("opal-fmt").bufPrintZ(&seek_buf, "seek {d:.1} absolute", .{saved_pos}) catch return;
-            _ = c.mpv.mpv_command_string(self.mpv_ctx, seek_cmd.ptr);
+            if (!self.resumeSeek(saved_pos)) return;
             var ts_buf: [16]u8 = undefined;
             const ts = @import("../services/youtube_pure.zig").formatDuration(@intFromFloat(saved_pos), &ts_buf);
             var toast_buf: [64]u8 = undefined;
@@ -2625,6 +2673,7 @@ pub const MediaPlayer = struct {
         if (self.current_torrent_id != id) self.releaseMemoryTorrent();
         self.current_torrent_id = id;
         self.loading_metadata_serial = null;
+        self.forgetResume();
         self.requested_file_idx = -1; // a request belongs to one attach; search.zig sets it after
         @import("../services/transfer_policy.zig").markInteractive(id);
     }
@@ -3062,10 +3111,19 @@ fn mpvRenderUpdateCallback(ctx: ?*anyopaque) callconv(.c) void {
     p.render_wake.set(@import("../core/io_global.zig").io());
 }
 
+/// Saved-session state waiting for the load that reopens it. UI thread only.
+pub var pending_session_restore: ?playback_load.SessionRestore = null;
+
+/// Set by a host that has a frame timer armed for this time (iOS, see
+/// power_policy_pure.eventPollMs). 0 = every client event wakes the UI.
+pub var event_poll_deadline_ms: std.atomic.Value(i64) = std.atomic.Value(i64).init(0);
+
 /// Invoked when mpv queues client events, including audio-only streams and
 /// property changes that do not produce a render frame. Redundant wakeups are
 /// coalesced here before they reach the UI event loop.
 fn mpvWakeupCallback(ctx: ?*anyopaque) callconv(.c) void {
+    // A frame is already scheduled at this deadline and will drain the queue.
+    if (@import("../core/io_global.zig").monotonicMilliTimestamp() < event_poll_deadline_ms.load(.acquire)) return;
     // A playing video produces two notifications for the same presentation:
     // the render callback and a client event (usually observed `time-pos`).
     // The render worker publishes the actual pixels and wakes dvui, so a
@@ -4443,7 +4501,9 @@ pub fn updateTorrentBackgroundTasks() void {
 
             // Five-second wall-time cadence. Explicit close/switch paths still
             // save immediately, so a quieter hot path does not lose progress.
-            if (p.current_url_len > 0 and
+            // Never while a resume is still being retried: the first seconds of
+            // the file would replace the position it is about to seek to.
+            if (p.current_url_len > 0 and (p.resume_seeked or p.cached_duration <= 5) and
                 (p.last_position_save_ms == 0 or now_ms - p.last_position_save_ms >= 5000))
             {
                 p.last_position_save_ms = now_ms;

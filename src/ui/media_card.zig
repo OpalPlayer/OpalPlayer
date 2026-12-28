@@ -23,6 +23,7 @@ const icons = @import("icons");
 const theme = @import("theme.zig");
 const components = @import("components.zig");
 const cc = @import("color_compat.zig");
+pub const detailTitle = @import("detail_phone.zig").title;
 pub const pure = @import("media_card_pure.zig");
 /// Artwork tint (anime_images.tint / components.ambientFill input).
 pub const Tint = @import("../core/artwork_tint_pure.zig").Rgb;

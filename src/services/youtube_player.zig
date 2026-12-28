@@ -229,6 +229,28 @@ fn resolveWorker(job: Job) void {
     }
     visitor_mutex.unlock();
     if (visitor_len == 0) {
+        var request: [256]u8 = undefined;
+        var reply: [8192]u8 = undefined;
+        if (pure.buildVisitorBody(&request)) |visitor_body| {
+            @import("../core/rate_limit.zig").acquireUrl(pure.VISITOR_URL, 5.0);
+            if (@import("reliable_fetch.zig").fetch(pure.VISITOR_URL, &reply, .{
+                .user_agent = pure.APPLE_USER_AGENT,
+                .headers = &.{.{ .name = "Content-Type", .value = "application/json" }},
+                .timeout_secs = 6,
+                .impersonate = false,
+                .post_body = visitor_body,
+            })) |payload| {
+                if (pure.visitorData(payload, &visitor)) |value| {
+                    visitor_len = value.len;
+                    visitor_mutex.lock();
+                    visitor_cache_len = value.len;
+                    @memcpy(visitor_cache[0..value.len], value);
+                    visitor_mutex.unlock();
+                }
+            }
+        }
+    }
+    if (visitor_len == 0) {
         var watch_url_buf: [96]u8 = undefined;
         const watch_url = std.fmt.bufPrint(&watch_url_buf, "https://www.youtube.com/watch?v={s}", .{job.id}) catch {
             publish(job, null);

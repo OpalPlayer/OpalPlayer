@@ -976,6 +976,7 @@ fn createTables() void {
 
     // Watch-history v1→v2 (seconds + file-identity key), gated on user_version.
     @import("../player/watch_history.zig").migrateSchema();
+    if (comptime @import("builtin").os.tag == .ios) followMovedContainer();
 
     // A show tracked keyless and later re-tracked under its TMDB id is one show.
     tvMergeDuplicates();
@@ -1076,6 +1077,59 @@ pub fn tableExists(name: []const u8) bool {
 pub fn execChecked(sql: [*:0]const u8) !void {
     const connection = db_handle orelse return error.DatabaseUnavailable;
     if (c.sqlite3_exec(connection, sql, null, null, null) != c.SQLITE_OK) return error.SqlFailed;
+}
+
+/// Repoint saved paths after iOS moved the app's data folder. The folder is
+/// recorded only once every statement succeeded, so a failure is retried.
+fn followMovedContainer() void {
+    const move = @import("container_move_pure.zig");
+    var tag_buf: [move.TAG_LEN]u8 = undefined;
+    const current = move.containerTag(paths.homeDir(), &tag_buf) orelse return;
+    {
+        const stmt = prepare("SELECT 1 FROM config WHERE key='container_tag' AND value=?1") orelse return;
+        defer finalize(stmt);
+        bindText(stmt, 1, current);
+        if (step(stmt) == c.SQLITE_ROW) return;
+    }
+    execChecked("BEGIN IMMEDIATE") catch return;
+    repointContainer(current) catch {
+        exec("ROLLBACK");
+        @import("logs.zig").pushLog("warn", "db", "Could not update saved file locations; will retry next launch", true);
+        return;
+    };
+    execChecked("COMMIT") catch exec("ROLLBACK");
+}
+
+fn repointContainer(current: []const u8) !void {
+    const move = @import("container_move_pure.zig");
+    var stale: [move.MAX_STALE][move.TAG_LEN]u8 = undefined;
+    var count: usize = 0;
+    {
+        const stmt = prepare(move.stale_tags) orelse return error.SqlFailed;
+        defer finalize(stmt);
+        bindText(stmt, 1, move.marker);
+        bindText(stmt, 2, current);
+        while (count < stale.len) {
+            const rc = step(stmt);
+            if (rc == c.SQLITE_DONE) break;
+            if (rc != c.SQLITE_ROW) return error.SqlFailed;
+            const tag = columnText(stmt, 0) orelse continue;
+            if (tag.len != move.TAG_LEN) continue;
+            @memcpy(&stale[count], tag);
+            count += 1;
+        }
+    }
+    for (stale[0..count]) |*old| for (move.statements) |sql| {
+        const stmt = prepare(sql) orelse return error.SqlFailed;
+        defer finalize(stmt);
+        bindText(stmt, 1, old);
+        bindText(stmt, 2, current);
+        if (step(stmt) != c.SQLITE_DONE) return error.SqlFailed;
+    };
+    const save = prepare("INSERT OR REPLACE INTO config(key,value) VALUES('container_tag',?1)") orelse return error.SqlFailed;
+    defer finalize(save);
+    bindText(save, 1, current);
+    if (step(save) != c.SQLITE_DONE) return error.SqlFailed;
 }
 
 pub fn exec(sql: [*:0]const u8) void {

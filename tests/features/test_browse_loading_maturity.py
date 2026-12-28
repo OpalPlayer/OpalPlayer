@@ -111,7 +111,8 @@ def test_catalog_cards_use_media_card():
         src = _src("src/services/" + name + ".zig")
         card = section(src, fn, "\n}\n")
         assert '@import("../ui/media_card.zig")' in src, name
-        assert "media_card.begin(@src()" in card and ".footer = " + footer in card, name
+        used = "novelFooter()" if name == "novels" else footer
+        assert "media_card.begin(@src()" in card and ".footer = " + used in card, name
         assert "card.endCover()" in card and "media_card.title(" in card, name
         # Grid pitch and skeletons come from the same measured footer.
         assert "media_card.rowPitch(" in src and "media_card.skeletonGrid(" in src, name
@@ -138,6 +139,8 @@ def test_catalog_cards_use_media_card():
     vndb = _src("src/services/vndb.zig")
     assert "CARD_COVER_H" not in vndb and "CARD_FOOTER_H" not in vndb
     novels = _src("src/services/novels.zig")
+    assert "return if (media_card.phone()) .{ .title_lines = 2, .meta_lines = 1 } else NOVEL_FOOTER;" in novels
+    assert "rowPitch(grid.card_w, .poster, novelFooter())" in novels and "grid.card_w, .poster, novelFooter(), 2)" in novels
     assert "const row_h: f32 = 126" not in novels and "native_card_rects[index] = card.outer" in novels
     assert "components.coverArt(@src(), 54500 + index" in novels
     return "pass", "Four catalog screens use media_card begin/endCover/title with measured footers and shared row pitch"

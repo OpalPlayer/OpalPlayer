@@ -92,7 +92,6 @@ const S = struct {
         // Re-guard the active player on the worker thread (state may have
         // changed between the event and now).
         if (!(state.app.active_player_idx < state.app.players.items.len)) return;
-        const p = state.app.players.items[state.app.active_player_idx];
 
         const kind = @This().trigger_kind;
 
@@ -101,25 +100,53 @@ const S = struct {
         const on = @import("frame_ocr.zig").ocrCurrentFrame(&ocr_buf);
         const ocr_text = ocr_buf[0..on];
 
+        // Copy everything needed from the player now. The rest of this worker
+        // makes model requests, and the player may be closed meanwhile.
+        const Snapshot = struct {
+            subtitle: [@typeInfo(@FieldType(@import("../player/player.zig").MediaPlayer, "cached_sub_text")).array.len]u8 = undefined,
+            subtitle_len: usize = 0,
+            dialogue: [4096]u8 = undefined,
+            dialogue_len: usize = 0,
+            title: [256]u8 = undefined,
+            title_len: usize = 0,
+            pos: f64 = 0,
+            dur: f64 = 0,
+        };
+        var snap: Snapshot = .{};
+        {
+            state.players_mutex.lock();
+            defer state.players_mutex.unlock();
+            if (!(state.app.active_player_idx < state.app.players.items.len)) return;
+            const p = state.app.players.items[state.app.active_player_idx];
+            if (p.cached_sub_text_len <= snap.subtitle.len) {
+                snap.subtitle_len = p.cached_sub_text_len;
+                @memcpy(snap.subtitle[0..snap.subtitle_len], p.cached_sub_text[0..snap.subtitle_len]);
+            }
+            snap.dialogue_len = p.getRecentDialogue(&snap.dialogue);
+            // Title MUST match what recall_scene queries with (ai_tools uses
+            // loading_label) so the per-title spoiler clamp lines up — prefer
+            // loading_label, fall back to mpv media-title only if it's empty.
+            if (p.loading_label_len > 0 and p.loading_label_len <= 128) {
+                snap.title_len = p.loading_label_len;
+                @memcpy(snap.title[0..snap.title_len], p.loading_label[0..snap.title_len]);
+            } else snap.title_len = p.getMediaTitle(&snap.title);
+            _ = c.mpv.mpv_get_property(p.mpv_ctx, "time-pos", c.mpv.MPV_FORMAT_DOUBLE, &snap.pos);
+            _ = c.mpv.mpv_get_property(p.mpv_ctx, "duration", c.mpv.MPV_FORMAT_DOUBLE, &snap.dur);
+        }
+
         // (b) Current subtitle.
-        const sub_text = if (p.cached_sub_text_len <= p.cached_sub_text.len)
-            p.cached_sub_text[0..p.cached_sub_text_len]
-        else
-            p.cached_sub_text[0..0];
+        const sub_text = snap.subtitle[0..snap.subtitle_len];
 
         // (c) Recent dialogue.
-        var dlg_buf: [4096]u8 = undefined;
-        const dn = p.getRecentDialogue(&dlg_buf);
-        const dlg_text = dlg_buf[0..dn];
+        const dn = snap.dialogue_len;
+        const dlg_text = snap.dialogue[0..dn];
 
         // Nothing to work with — stay silent.
         if (on == 0 and sub_text.len == 0 and dn == 0) return;
 
         // (d) Progress percent (spoiler boundary).
-        var pos: f64 = 0;
-        var dur: f64 = 0;
-        _ = c.mpv.mpv_get_property(p.mpv_ctx, "time-pos", c.mpv.MPV_FORMAT_DOUBLE, &pos);
-        _ = c.mpv.mpv_get_property(p.mpv_ctx, "duration", c.mpv.MPV_FORMAT_DOUBLE, &dur);
+        const pos = snap.pos;
+        const dur = snap.dur;
         const percent: f64 = if (dur > 0) (pos / dur) * 100.0 else 0;
 
         // ── Total Recall: persist this moment as a SCENE memory (T1) ─────────
@@ -128,14 +155,7 @@ const S = struct {
         // hand it to scene_memory, which dedups, junk-filters, embeds, and
         // persists. Degrades silently; never blocks the remark path.
         {
-            // Title MUST match what recall_scene queries with (ai_tools uses
-            // loading_label) so the per-title spoiler clamp lines up — prefer
-            // loading_label, fall back to mpv media-title only if it's empty.
-            var title_buf: [256]u8 = undefined;
-            const title = if (p.loading_label_len > 0 and p.loading_label_len <= 128)
-                p.loading_label[0..p.loading_label_len]
-            else
-                title_buf[0..p.getMediaTitle(&title_buf)];
+            const title = snap.title[0..snap.title_len];
 
             var scene_buf: [9216]u8 = undefined;
             var sfbs = std.Io.Writer.fixed(&scene_buf);

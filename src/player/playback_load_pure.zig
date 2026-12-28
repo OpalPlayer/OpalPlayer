@@ -99,6 +99,66 @@ pub fn saneResumePosition(value: ?f64) ?f64 {
     return position;
 }
 
+/// FILE_LOADED can precede seek readiness, so a rejected resume seek is retried
+/// on later ticks. Bounded: a live stream never becomes seekable.
+pub const MAX_RESUME_ATTEMPTS: u8 = 60;
+pub fn resumeSettled(seek_accepted: bool, attempts: u8) bool {
+    return seek_accepted or attempts >= MAX_RESUME_ATTEMPTS;
+}
+
+test "regression: a rejected resume seek is retried, then abandoned" {
+    try std.testing.expect(!resumeSettled(false, 1));
+    try std.testing.expect(resumeSettled(true, 1));
+    try std.testing.expect(resumeSettled(false, MAX_RESUME_ATTEMPTS));
+}
+
+/// The state to restore with a saved session. It is keyed by what is reopened,
+/// because the player that will play it may not exist yet: on a cold start the
+/// open is queued until libmpv or the torrent engine is ready.
+pub const SessionRestore = struct {
+    target: [2048]u8 = undefined,
+    len: usize = 0,
+    position: f64 = 0,
+    paused: bool = true,
+    speed: f64 = 1,
+    file_idx: i32 = -1,
+
+    pub fn init(url: []const u8, position: f64, paused: bool, speed: f64, file_idx: i32) ?SessionRestore {
+        var out: SessionRestore = .{ .position = position, .paused = paused, .speed = speed, .file_idx = file_idx };
+        if (url.len == 0 or url.len > out.target.len) return null;
+        @memcpy(out.target[0..url.len], url);
+        out.len = url.len;
+        return out;
+    }
+    pub fn owns(self: *const SessionRestore, opened: []const u8) bool {
+        return self.len > 0 and std.mem.eql(u8, self.target[0..self.len], opened);
+    }
+};
+
+/// One claim per restore. Opening anything else abandons it, so its position
+/// can never be applied to a different item.
+pub fn claimRestore(pending: *?SessionRestore, opened: []const u8) ?SessionRestore {
+    const restore = pending.* orelse return null;
+    pending.* = null;
+    return if (restore.owns(opened)) restore else null;
+}
+
+test "regression: a restore queued before any player exists keeps its position and file" {
+    var pending: ?SessionRestore = SessionRestore.init("magnet:?xt=urn:btih:abc", 2262, false, 1.25, 4);
+    const claimed = claimRestore(&pending, "magnet:?xt=urn:btih:abc").?;
+    try std.testing.expectEqual(@as(f64, 2262), claimed.position);
+    try std.testing.expectEqual(@as(i32, 4), claimed.file_idx);
+    try std.testing.expect(!claimed.paused);
+    try std.testing.expect(claimRestore(&pending, "magnet:?xt=urn:btih:abc") == null);
+}
+
+test "opening something else abandons a pending restore" {
+    var pending: ?SessionRestore = SessionRestore.init("https://a.example/one", 900, true, 1, -1);
+    try std.testing.expect(claimRestore(&pending, "https://a.example/two") == null);
+    try std.testing.expect(claimRestore(&pending, "https://a.example/one") == null);
+    try std.testing.expect(SessionRestore.init("", 1, true, 1, -1) == null);
+}
+
 test "provider resume positions reject invalid and absurd values" {
     try std.testing.expect(validMediaSeconds(0));
     for ([_]f64{ std.math.nan(f64), std.math.inf(f64), -std.math.inf(f64), 1e100, -1 }) |invalid| {

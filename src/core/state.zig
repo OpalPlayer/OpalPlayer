@@ -1961,7 +1961,7 @@ pub fn applyPendingPlay(p: *MediaPlayer, metadata: PendingPlay) void {
     p.loading_poster_fetching = false;
     p.loading_meta_fetch_started = false;
     p.loading_trivia_len = 0;
-    p.loading_trivia_fetching = false;
+    p.loading_trivia_ticket = 0;
     p.loading_card_manual = 0;
     p.loading_card_since_ms = 0;
 

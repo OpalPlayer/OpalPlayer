@@ -178,12 +178,18 @@ pub fn url(handle: Handle, quality_idx: usize, audio: bool, out: []u8) ?[]const 
 const ConnArgs = struct { slot: u8, id: u32, conn: std.Io.net.Stream };
 
 fn acceptLoop(slot: u8) void {
+    var failures: u32 = 0;
     while (true) {
         mutex.lock();
         const done = slots[slot].stop or !slots[slot].in_use;
         mutex.unlock();
         if (done) break;
-        var conn = slots[slot].listener.?.accept(io_g.io()) catch continue;
+        var conn = slots[slot].listener.?.accept(io_g.io()) catch {
+            io_g.sleep(@as(u64, @import("../core/power_policy_pure.zig").acceptRetryMs(failures)) * std.time.ns_per_ms);
+            failures +|= 1;
+            continue;
+        };
+        failures = 0;
         mutex.lock();
         const id = slots[slot].id;
         const stopping = slots[slot].stop;

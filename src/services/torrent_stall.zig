@@ -41,6 +41,8 @@ var watches: [MAX_WATCH]pure.Watch = @as([MAX_WATCH]pure.Watch, @splat(.{}));
 const TH = pure.Thresholds{};
 
 var last_tick_ms: i64 = 0;
+/// Counted by tick(): torrent_count() is an id bound that never goes down.
+var live_torrents: usize = 0;
 
 /// Find (or claim) the watch slot for `id`. Returns null when the table is full
 /// — a full table simply means that torrent is not watched, never a crash.
@@ -113,7 +115,10 @@ fn loop() void {
     // second per shutdown, and tick() throttles itself to 2 Hz anyway.
     while (running.load(.acquire)) {
         tick();
-        io_g.sleep(250 * std.time.ns_per_ms);
+        // Phones: nothing to watch without a torrent, so wake the CPU less.
+        const idle = @import("../core/platform_pure.zig").mobile and !state.torrent_handoff_pending.load(.acquire) and
+            (state.torrentSession() == null or live_torrents == 0);
+        io_g.sleep(@as(u64, if (idle) 1000 else 250) * std.time.ns_per_ms);
     }
     // Final only-if-modified checkpoint after the window is hidden. This keeps
     // a clean close from forcing a full file recheck on the next launch.
@@ -136,6 +141,7 @@ pub fn tick() void {
 
     const ses = state.torrentSession() orelse return;
     const now_s = io_g.timestamp();
+    c.mpv.torrent_network_tick(ses);
 
     // Same thread, same cadence: stop and blocklist torrents whose file list
     // holds an executable, and mark finished files as downloaded.
@@ -155,9 +161,11 @@ pub fn tick() void {
     }
 
     const total = c.mpv.torrent_count(ses);
+    live_torrents = 0;
     var i: i32 = 0;
     while (i < total) : (i += 1) {
         if (c.mpv.torrent_is_alive(ses, i) == 0) continue;
+        live_torrents += 1;
 
         const w = slotFor(i) orelse continue;
 

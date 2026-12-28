@@ -74,6 +74,9 @@ def playback_smoke(command, stop_command, timeout=30, *, phone_check=False, musi
                     for step, status in steps:
                         print(step, status, flush=True)
                     for line in transcript.splitlines():
+                        if re.search(r'OPAL_UITEST \w+ fail\b', line):
+                            print(line[line.index('OPAL_UITEST '):], flush=True)
+                    for line in transcript.splitlines():
                         if 'OPAL_POWER thermal=' in line:
                             print(line[line.index('OPAL_POWER thermal='):], flush=True)
                     required = {'home', 'week_open', 'week_close', 'tabs_hide', 'tabs_reveal',
@@ -162,6 +165,98 @@ def zig_library():
     if not match:
         raise RuntimeError('Could not find the Zig 0.17 library directory.')
     return prepare_zig_library(Path(match[1]), ROOT / '.zig-cache/ios-zig-lib')
+
+
+def patch_scroll(text):
+    """Give dvui's scroll container time-based touch momentum (src/mobile/fling.zig)."""
+    start = text.index('    if (!self.finger_down and self.si.velocity.nonZero()) {')
+    end = text.index('    // bounce back if we went too far and finger is up', start)
+    text = text[:start] + '''    const dt = dvui.secondsSinceLastFrame();
+    const was_down = dvui.dataGet(null, self.data().id, "_fling_down", bool) orelse false;
+    dvui.dataSet(null, self.data().id, "_fling_down", self.finger_down);
+    if (self.finger_down or was_down) {
+        self.si.velocity.x = fling.follow(self.si.velocity.x, self.finger_moved.x, dt, self.finger_down);
+        self.si.velocity.y = fling.follow(self.si.velocity.y, self.finger_moved.y, dt, self.finger_down);
+        if (!self.finger_down) dvui.refresh(null, @src(), self.data().id);
+    } else if (self.si.velocity.nonZero()) {
+        const before = self.si.viewport.topLeft();
+        const x = fling.coast(self.si.velocity.x, dt);
+        const y = fling.coast(self.si.velocity.y, dt);
+        self.si.viewport.x += x.moved;
+        self.si.viewport.y += y.moved;
+        self.si.velocity = .{ .x = x.speed, .y = y.speed };
+        if (self.si.velocity.nonZero()) {
+            coasting = true;
+            dvui.refresh(null, @src(), self.data().id);
+        }
+        if (self.init_opts.user_scroll) |us| us.* = us.*.plus(self.si.viewport.topLeft().diff(before));
+    }
+
+''' + text[end:]
+    for old, new in (
+        ('            self.si.velocity.y = -motion.y / rs.s;\n', '            self.finger_moved.y -= motion.y / rs.s;\n'),
+        ('            self.si.velocity.x = -motion.x / rs.s;\n', '            self.finger_moved.x -= motion.x / rs.s;\n'),
+        ('finger_down: bool = false,\n', '''finger_down: bool = false,
+finger_moved: Point = Point{},
+
+const fling = @import("fling.zig");
+var coasting: bool = false;
+/// True once per frame drawn while a flicked list is still moving.
+pub fn takeCoasting() bool {
+    defer coasting = false;
+    return coasting;
+}
+'''),
+    ):
+        if text.count(old) != 1:
+            raise RuntimeError('dvui scroll container changed; review the iOS momentum patch.')
+        text = text.replace(old, new)
+    return text
+
+
+def patch_touch(text):
+    """A touch iOS takes over (edge swipe, notification pull) is cancelled, not
+    lifted. dvui ignored that, so the pressed widget swallowed the next tap.
+    Releasing off the left edge ends the press without clicking anything."""
+    anchor = '        if (sdl3) c.SDL_EVENT_FINGER_MOTION else c.SDL_FINGERMOTION => {'
+    if text.count(anchor) != 1 or 'FINGER_CANCELED' in text:
+        raise RuntimeError('dvui touch input changed; review the iOS cancelled-touch patch.')
+    # Search words, links and logins are what gets typed here, so no automatic
+    # capitals or corrections.
+    keyboard = 'toErr(c.SDL_StartTextInput(self.window), "SDL_StartTextInput in textInputRect") catch return;'
+    if text.count(keyboard) != 1:
+        raise RuntimeError('dvui keyboard start changed; review the iOS keyboard patch.')
+    text = text.replace(keyboard, '''const traits = c.SDL_CreateProperties();
+            defer c.SDL_DestroyProperties(traits);
+            _ = c.SDL_SetNumberProperty(traits, c.SDL_PROP_TEXTINPUT_CAPITALIZATION_NUMBER, c.SDL_CAPITALIZE_NONE);
+            _ = c.SDL_SetBooleanProperty(traits, c.SDL_PROP_TEXTINPUT_AUTOCORRECT_BOOLEAN, false);
+            toErr(c.SDL_StartTextInputWithProperties(self.window, traits), "SDL_StartTextInputWithProperties in textInputRect") catch return;''')
+    return text.replace(anchor, '''        c.SDL_EVENT_FINGER_CANCELED => {
+            _, const y = self.rotation.mapPoint(event.tfinger.x, event.tfinger.y, 1, 1);
+            return try win.addEventPointer(.{ .button = .touch0, .action = .release, .xynorm = .{ .x = -1, .y = y } });
+        },
+''' + anchor)
+
+
+def patched_dvui():
+    """Copy the pinned dvui with Opal's touch momentum. The pinned package,
+    which every other platform builds against, is never modified."""
+    pin = re.search(r'\.hash = "(dvui-[^"]+)"', (ROOT / 'build.zig.zon').read_text())[1]
+    source = ROOT / 'zig-pkg' / pin
+    if not source.is_dir():
+        run(['zig', 'build', '--fetch'])
+    scroll, touch = Path('src/widgets/ScrollContainerWidget.zig'), Path('src/backends/sdl.zig')
+    text, physics = patch_scroll((source / scroll).read_text()), (ROOT / 'src/mobile/fling.zig').read_text()
+    target = ROOT / '.zig-cache/ios-dvui' / pin
+    if not target.is_dir():
+        partial = target.with_name(pin + '.partial')
+        shutil.rmtree(partial, ignore_errors=True)
+        shutil.copytree(source, partial)
+        partial.rename(target)
+    for path, content in ((scroll, text), (touch, patch_touch((source / touch).read_text())), (scroll.with_name('fling.zig'), physics)):
+        if not (target / path).exists() or (target / path).read_text() != content:
+            (target / path).write_text(content)
+    return target
 
 
 def physical_device(requested=None):
@@ -327,7 +422,7 @@ def build(simulator=False, widgets=False):
     output = 'zig-out/ios-simulator' if simulator else 'zig-out/ios'
     sdk = capture(['xcrun', '--sdk', sdk_name, '--show-sdk-path']).strip()
     run(['python3', 'scripts/ios-deps.py', *(['--simulator'] if simulator else [])])
-    run(['zig', 'build', '--build-file', 'build-ios.zig', 'lib', '--release=fast', '-Dsimulator=' + str(simulator).lower(), '-Dsdk-root=' + sdk, '--prefix', output], env={**os.environ, 'ZIG_LIB_DIR': str(zig_library())})
+    run(['zig', 'build', '--build-file', 'build-ios.zig', '--fork=' + str(patched_dvui()), 'lib', '--release=fast', '-Dsimulator=' + str(simulator).lower(), '-Dsdk-root=' + sdk, *(['-Dsymbols=true'] if os.environ.get('OPAL_IOS_SYMBOLS') else []), '--prefix', output], env={**os.environ, 'ZIG_LIB_DIR': str(zig_library())})
     build_host(simulator, widgets)
 
 

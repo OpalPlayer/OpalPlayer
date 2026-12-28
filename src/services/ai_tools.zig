@@ -679,7 +679,12 @@ fn executePlayerInfo(alloc: std.mem.Allocator) ?[]u8 {
 fn executeLookAtScreen(alloc: std.mem.Allocator) ?[]u8 {
     const c = @import("../core/c.zig");
 
-    // Worker thread — hold players_mutex for the whole function: p.cached_sub_text /
+    // (a) OCR the current frame, before the lock below: it takes the same one.
+    var ocr_buf: [4096]u8 = undefined;
+    const on = @import("frame_ocr.zig").ocrCurrentFrame(&ocr_buf);
+    const ocr_text = ocr_buf[0..on];
+
+    // Worker thread — hold players_mutex for the rest of the function: p.cached_sub_text /
     // getRecentDialogue / mpv_ctx are all used (and sliced into the result) below,
     // and the UI thread frees players under this lock.
     state.players_mutex.lock();
@@ -687,11 +692,6 @@ fn executeLookAtScreen(alloc: std.mem.Allocator) ?[]u8 {
     if (!(state.app.active_player_idx < state.app.players.items.len))
         return std.fmt.allocPrint(alloc, "No player active", .{}) catch null;
     const p = state.app.players.items[state.app.active_player_idx];
-
-    // (a) OCR the current frame
-    var ocr_buf: [4096]u8 = undefined;
-    const on = @import("frame_ocr.zig").ocrCurrentFrame(&ocr_buf);
-    const ocr_text = ocr_buf[0..on];
 
     // (b) Current subtitle
     const sub_text = if (p.cached_sub_text_len <= p.cached_sub_text.len)
@@ -868,11 +868,11 @@ fn executeQueueManage(alloc: std.mem.Allocator, tc: *const ToolCall) ?[]u8 {
         return std.fmt.allocPrint(alloc, "Error: missing 'action'", .{}) catch null;
 
     if (std.mem.eql(u8, action, "play_next")) {
+        // Worker thread — hold players_mutex across the length check, lookup
+        // and use so the UI thread can't free the player mid-call.
+        state.players_mutex.lock();
+        defer state.players_mutex.unlock();
         if (state.app.players.items.len > 0) {
-            // Worker thread — hold players_mutex across the *MediaPlayer lookup +
-            // use so the UI thread can't free it mid-call.
-            state.players_mutex.lock();
-            defer state.players_mutex.unlock();
             const idx = @min(state.app.active_player_idx, state.app.players.items.len - 1);
             queue.playNextUnplayed(state.app.players.items[idx]);
             return std.fmt.allocPrint(alloc, "Playing next in queue", .{}) catch null;

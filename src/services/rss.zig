@@ -286,7 +286,7 @@ fn formatSize(bytes: u64) [12]u8 {
 // ══════════════════════════════════════════════════════════
 
 pub fn renderContent() void {
-    const phone = @import("../ui/media_card.zig").phone();
+    const phone = browse_filters.cards.phone();
     // Full-page root so loading/empty branches fill width/height.
     var page = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .both });
     defer page.deinit();

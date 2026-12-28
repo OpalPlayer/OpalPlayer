@@ -1196,7 +1196,7 @@ fn renderLibraryItemsRail(items: []const library_pure.LibraryItem, heading: []co
                 }
                 if (dvui.menuItemLabel(@src(), "Hide all and keep progress", .{}, .{}) != null) {
                     library_store.hideAllContinue();
-                    state.showToast("Continue hidden. Restore from Settings → General.");
+                    state.showToast("Continue hidden. Restore from Settings > General.");
                     popup.close();
                     dvui.refresh(null, @src(), null);
                     return true;

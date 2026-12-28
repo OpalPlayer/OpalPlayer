@@ -517,8 +517,14 @@ fn localLoop() void {
     var server = addr.listen(io_g.io(), .{}) catch return;
     defer server.deinit(io_g.io());
 
+    var failures: u32 = 0;
     while (local_running.load(.acquire)) {
-        const conn = server.accept(io_g.io()) catch continue;
+        const conn = server.accept(io_g.io()) catch {
+            io_g.sleep(@as(u64, @import("../core/power_policy_pure.zig").acceptRetryMs(failures)) * std.time.ns_per_ms);
+            failures +|= 1;
+            continue;
+        };
+        failures = 0;
         if (local_connections.fetchAdd(1, .acq_rel) >= MAX_LOCAL_CONNECTIONS) {
             _ = local_connections.fetchSub(1, .acq_rel);
             var rejected = conn;
@@ -733,11 +739,17 @@ fn serverLoop() void {
 
     std.debug.print("[remote] web UI + JSON API on http://{s}:{d}\n", .{ ip, port });
 
+    var failures: u32 = 0;
     // Thread-per-connection: a video stream or slow API client must not freeze
     // unrelated status/playback requests. Feature handlers own their snapshot
     // locks; socket writes are bounded in remote_http and happen afterwards.
     while (running.load(.acquire)) {
-        const conn = server.accept(io_g.io()) catch continue;
+        const conn = server.accept(io_g.io()) catch {
+            io_g.sleep(@as(u64, @import("../core/power_policy_pure.zig").acceptRetryMs(failures)) * std.time.ns_per_ms);
+            failures +|= 1;
+            continue;
+        };
+        failures = 0;
         if (remote_connections.fetchAdd(1, .acq_rel) >= MAX_REMOTE_CONNECTIONS) {
             _ = remote_connections.fetchSub(1, .acq_rel);
             var rejected = conn;
@@ -3472,6 +3484,8 @@ fn settingApply(k: sap.Key, raw: []const u8) bool {
                 state.app.hwdec_enabled = v;
                 // Push to every live player, exactly like the desktop toggle.
                 const hw: []const u8 = if (v) "auto" else "no";
+                state.players_mutex.lock();
+                defer state.players_mutex.unlock();
                 for (state.app.players.items) |p| {
                     var cmd: [64]u8 = undefined;
                     if (@import("opal-fmt").bufPrintZ(&cmd, "set hwdec {s}", .{hw})) |z| {

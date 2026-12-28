@@ -2917,6 +2917,19 @@ fn retryScraperEpisodesWhenDue(idx: usize) void {
     }
 }
 
+/// Leave the open title, if any (its Back button, and the system Back).
+pub fn dismissDetail() bool {
+    if (state.app.anime.selected_idx == null) return false;
+    _ = scraper_episode_gen.fetchAdd(1, .acq_rel);
+    clearScraperEpisodeFailure();
+    state.app.anime.is_loading.store(false, .release);
+    state.app.anime.selected_idx = null;
+    cancelPlayback();
+    episode_request.cancel(&state.app.anime.episodes_loading);
+    state.app.anime.episode_count = 0;
+    return true;
+}
+
 var native_loading_fixture = false;
 pub fn setLoadingFixtureForTest(enabled: bool) void {
     if (!@import("builtin").is_test) @compileError("Browse loading fixture is test-only");
@@ -3021,13 +3034,7 @@ pub fn renderContent() void {
                 else
                     components.iconButton(@src(), icons.tvg.lucide.@"arrow-left", "Back to anime", false);
                 if (back) {
-                    _ = scraper_episode_gen.fetchAdd(1, .acq_rel);
-                    clearScraperEpisodeFailure();
-                    state.app.anime.is_loading.store(false, .release);
-                    state.app.anime.selected_idx = null;
-                    cancelPlayback();
-                    episode_request.cancel(&state.app.anime.episodes_loading);
-                    state.app.anime.episode_count = 0;
+                    _ = dismissDetail();
                     return;
                 }
                 _ = dvui.label(@src(), "Anime", .{}, .{ .color_text = .{ .color = theme.colors.text_tertiary }, .gravity_y = 0.5 });
@@ -3086,7 +3093,7 @@ pub fn renderContent() void {
 
                     var tn_buf: [160]u8 = undefined;
                     const title = safeUtf8Buf(r.name[0..r.name_len], &tn_buf);
-                    if (phone) @import("../ui/detail_phone.zig").title(title) else components.heroTitle(@src(), title, compact);
+                    if (phone) media_card.detailTitle(title) else components.heroTitle(@src(), title, compact);
 
                     // "TV · 2024 · 24 eps · 8.1 · Airing" — one quiet line.
                     {

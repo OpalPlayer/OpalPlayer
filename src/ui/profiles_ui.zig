@@ -275,7 +275,7 @@ pub fn avatarMenu() void {
         .color_fill_hover = @import("color_compat.zig").wrap(theme.colors.bg_hover),
         .corners = theme.dims.rad_sm,
         .min_size_content = theme.iconSize(.sm),
-        .padding = dvui.Rect.all(6),
+        .padding = dvui.Rect.all(if (@import("../core/platform_pure.zig").mobile) 14 else 6),
     })) |r| {
         var fw = dvui.floatingMenu(@src(), .{ .from = r }, .{
             .color_fill = @import("color_compat.zig").wrap(theme.colors.bg_surface),

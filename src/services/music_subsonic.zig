@@ -1557,7 +1557,6 @@ const TRACK_ART: f32 = 54;
 const TRACK_H: f32 = TRACK_ART + 12;
 
 fn renderPhoneTrack(i: usize, width: f32, song: *const pure.MusicSong, source: u8) void {
-    const cc = @import("../ui/color_compat.zig");
     var name_buf: [160]u8 = undefined;
     const title = safeUtf8Buf(song.title[0..@min(song.title_len, song.title.len)], &name_buf);
     var artist_buf: [128]u8 = undefined;
@@ -1576,9 +1575,9 @@ fn renderPhoneTrack(i: usize, width: f32, song: *const pure.MusicSong, source: u
         .padding = .{ .x = 8, .y = 6, .w = 8, .h = 6 },
         .margin = dvui.Rect.all(0),
         .border = dvui.Rect.all(0),
-        .color_fill = cc.wrap(theme.transparent),
-        .color_fill_hover = cc.wrap(theme.transparent),
-        .color_fill_press = cc.wrap(theme.colors.bg_pressed),
+        .color_fill = .{ .color = theme.transparent },
+        .color_fill_hover = .{ .color = theme.transparent },
+        .color_fill_press = .{ .color = theme.colors.bg_pressed },
         .corners = theme.dims.rad_md,
     });
     play.processEvents();
@@ -1597,13 +1596,13 @@ fn renderPhoneTrack(i: usize, width: f32, song: *const pure.MusicSong, source: u
         dvui.labelNoFmt(@src(), title, .{}, .{
             .expand = .horizontal,
             .font = theme.mediaTitleFont(title, dvui.themeGet().font_body.withSize(16).withWeight(.bold)),
-            .color_text = cc.wrap(theme.colors.text_primary),
+            .color_text = .{ .color = theme.colors.text_primary },
             .padding = dvui.Rect.all(0),
         });
         if (artist.len > 0 and !std.mem.eql(u8, artist, title)) dvui.labelNoFmt(@src(), artist, .{}, .{
             .expand = .horizontal,
             .font = dvui.themeGet().font_body.withSize(13),
-            .color_text = cc.wrap(theme.colors.text_secondary),
+            .color_text = .{ .color = theme.colors.text_secondary },
             .padding = .{ .y = theme.spacing.xxs },
         });
     }

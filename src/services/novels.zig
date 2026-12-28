@@ -1004,6 +1004,13 @@ pub fn loadingMoreResults() bool {
     return loading_more.load(.acquire);
 }
 
+/// Leave the open chapter or novel, if any (the system Back).
+pub fn dismissDetail() bool {
+    if (state.app.novels.view == .search) return false;
+    back();
+    return true;
+}
+
 /// Return through retained reader/catalog snapshots instead of re-opening a
 /// stale search row or issuing an empty search after a universal-search open.
 pub fn back() void {
@@ -2477,7 +2484,7 @@ fn renderChaptersView() void {
         var title_buf: [256]u8 = undefined;
         const title = safeUtf8Buf(state.app.novels.work_title[0..state.app.novels.work_title_len], &title_buf);
         if (phone) {
-            @import("../ui/detail_phone.zig").title(title);
+            media_card.detailTitle(title);
         } else _ = dvui.label(@src(), "{s}", .{title}, .{
             .color_text = .{ .color = theme.colors.text_primary },
             .gravity_y = 0.5,
@@ -2724,7 +2731,7 @@ fn renderReaderView() void {
     defer column.deinit();
 
     if (phone and label.len > 0) {
-        @import("../ui/detail_phone.zig").title(label);
+        media_card.detailTitle(label);
         var space = dvui.box(@src(), .{}, .{ .min_size_content = .{ .h = theme.spacing.lg } });
         space.deinit();
     }

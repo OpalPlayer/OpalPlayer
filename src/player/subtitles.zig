@@ -713,6 +713,7 @@ pub fn downloadIndex(engine: *SubtitleEngine, idx: usize) void {
     engine.state = .downloading;
 
     if (engine.thread) |t| @import("../core/workers.zig").release(t);
+    engine.thread = null; // a failed spawn must not leave the released handle
     engine.thread = @import("../core/workers.zig").spawnLegacy(downloadThread, .{engine}) catch {
         engine.state = .failed;
         logs.pushLog("error", "subs", "Failed to spawn download thread", true);

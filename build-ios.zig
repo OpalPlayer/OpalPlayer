@@ -52,7 +52,9 @@ pub fn build(b: *std.Build) void {
     const lib = b.addLibrary(.{ .name = "opal_ios", .root_module = mod });
     lib.bundle_compiler_rt = true;
     lib.bundle_ubsan_rt = false;
-    lib.root_module.strip = true;
+    // Local symbols name Zig frames in crash reports and profiles. Release IPAs
+    // strip them again (scripts/ios-device.py release_bytes).
+    lib.root_module.strip = !(b.option(bool, "symbols", "Keep Zig symbols for profiling and crash reports") orelse false);
     const step = b.step("lib", "Build Opal and SDL3 static libraries for an iPhone/iPad");
     alignedLibrary(b, lib, "libopal_ios.a", step);
     alignedLibrary(b, dep.artifact("SDL3"), "libSDL3.a", step);

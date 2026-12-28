@@ -5,6 +5,24 @@ const dvui = @import("dvui");
 const theme = @import("theme.zig");
 const components = @import("components.zig");
 const icons = @import("icons");
+pub const cards = @import("media_card.zig");
+
+/// A menu trigger with a drawn chevron (the UI font has no arrow glyphs).
+pub fn dropdownTrigger(src: std.builtin.SourceLocation, label: []const u8, opts: dvui.Options) ?dvui.Rect.Natural {
+    var trigger = dvui.menuItem(src, .{ .submenu = true }, opts);
+    defer trigger.deinit();
+    var row = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_y = 0.5 });
+    defer row.deinit();
+    const child = trigger.data().options.strip().override(trigger.style());
+    dvui.labelNoFmt(@src(), label, .{}, child.override(.{ .gravity_y = 0.5 }));
+    dvui.icon(@src(), "Open menu", icons.tvg.lucide.@"chevron-down", .{}, child.override(.{
+        .min_size_content = .{ .w = 12, .h = 12 },
+        .max_size_content = .{ .w = 12, .h = 12 },
+        .gravity_y = 0.5,
+        .margin = .{ .x = 6 },
+    }));
+    return trigger.activeRect();
+}
 
 pub const Item = struct {
     /// Stable within a menu, independent of display order and visibility.
