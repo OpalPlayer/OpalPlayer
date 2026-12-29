@@ -1,0 +1,15 @@
+{
+  "tag": "v0.9.11",
+  "items": [
+    {
+      "path": "assets/releases/v0.9.11/this-week.png",
+      "alt": "Home with a This week calendar: one tab per day, today selected, and a grid of episodes and movies with their times and channels above the watchlist.",
+      "caption": "Home now shows what comes out each day this week. Native UI capture with staged titles and placeholder posters."
+    },
+    {
+      "path": "assets/releases/v0.9.11/end-of-chapter.png",
+      "alt": "The comic reader at the end of chapter 5, naming the next chapter, warning that chapters 6 to 8 are missing from this source, and offering to find chapter 6 elsewhere.",
+      "caption": "At the end of a chapter, the reader shows what comes next and offers to find missing chapters on your other sources. Native UI capture with staged data."
+    }
+  ]
+}
